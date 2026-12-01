@@ -18,7 +18,7 @@ end
 gem 'mysql2', '>= 0.5' if ENV['DB_ADAPTER'] == 'mysql2'
 # ActiveSupport < 8.1 passes quirks_mode to JSON.generate, which json 3 rejects
 # (ArgumentError from every #to_json), and does not cap json itself.
-gem 'json', '< 3' if rails_version && Gem::Version.new(rails_version) < Gem::Version.new('8.1')
+gem 'json', '< 3' if rails_version && rails_version != 'edge' && Gem::Version.new(rails_version) < Gem::Version.new('8.1')
 
 gem 'rake', '>= 13.0'
 
