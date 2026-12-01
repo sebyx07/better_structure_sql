@@ -21,7 +21,7 @@ name: CI
 # `docs/`, `site/`, which deploy-docs.yml grades) skips every job below
 # `workflows` (the `changes` job decides; "CI OK" still reports). A pull request
 # runs the floor and the newest row of the Ruby/Rails/PostgreSQL matrices and
-# the newest MySQL plus MariaDB (MySQL 8.0, the floor, runs on main); the full
+# current MySQL LTS and innovation lines plus MariaDB (MySQL 8.0, the floor, runs on main); the full
 # matrices run on every push to main that is not docs-only, on a manual run and
 # when release.yml calls this workflow.
 on:
@@ -242,8 +242,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Supported MySQL lines: the second list. A pull request runs the newest (and MariaDB below).
-        database: ${{ fromJSON(github.event_name == 'pull_request' && '["mysql:8.4"]' || '["mysql:8.0", "mysql:8.4"]') }}
+        # Pull requests exercise the current LTS and innovation candidates, plus MariaDB below.
+        database: ${{ fromJSON(github.event_name == 'pull_request' && '["mysql:9.7", "mysql:26.10"]' || '["mysql:8.0", "mysql:8.4", "mysql:9.7", "mysql:26.10"]') }}
         db_adapter: [mysql2, trilogy]
         health_cmd: ['mysqladmin ping -h 127.0.0.1 -proot']
         include:
