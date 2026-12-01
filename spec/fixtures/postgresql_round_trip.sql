@@ -46,6 +46,15 @@ CREATE TABLE accounts (
 );
 ALTER TABLE accounts ADD CONSTRAINT accounts_balance_check CHECK (balance >= 0) NOT VALID;
 
+CREATE TABLE array_cast_checks (
+  format_type varchar NOT NULL,
+  output_mode varchar NOT NULL,
+  literal_value text NOT NULL,
+  CONSTRAINT format_type_check CHECK (((format_type)::text = ANY ((ARRAY['sql'::character varying, 'rb'::character varying])::text[]))),
+  CONSTRAINT output_mode_check CHECK (((output_mode)::text = ANY ((ARRAY['single_file'::character varying, 'multi_file'::character varying])::text[]))),
+  CONSTRAINT literal_value_check CHECK (literal_value = ANY (ARRAY['a::text[]', 'it''s, (quoted)']::text[]))
+);
+
 CREATE TABLE orders (
   id bigserial PRIMARY KEY,
   user_id bigint NOT NULL,

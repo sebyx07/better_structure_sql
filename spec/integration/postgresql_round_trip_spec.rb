@@ -118,6 +118,22 @@ RSpec.describe 'PostgreSQL dump round-trip' do
     BetterStructureSql::Dumper.new(config, connection).dump(store_version: false)
   end
 
+  def expect_array_cast_checks(connection)
+    names = connection.select_values(<<~SQL)
+      SELECT conname FROM pg_constraint
+      WHERE conrelid = 'array_cast_checks'::regclass AND contype = 'c'
+      ORDER BY conname
+    SQL
+    expect(names).to eq(%w[format_type_check literal_value_check output_mode_check])
+    connection.execute("INSERT INTO array_cast_checks VALUES ('sql', 'multi_file', 'it''s, (quoted)')")
+    expect do
+      connection.execute("INSERT INTO array_cast_checks VALUES ('invalid', 'multi_file', 'a::text[]')")
+    end.to raise_error(ActiveRecord::StatementInvalid)
+    expect do
+      connection.execute("INSERT INTO array_cast_checks VALUES ('sql', 'multi_file', 'invalid')")
+    end.to raise_error(ActiveRecord::StatementInvalid)
+  end
+
   it 'reloads the dump into an empty database and dumps it again identically' do
     source, target = @connection_classes.map(&:connection)
 
@@ -127,6 +143,7 @@ RSpec.describe 'PostgreSQL dump round-trip' do
 
     expect(second_dump).to eq(first_dump)
     expect(target.select_values(catalog_fingerprint_sql)).to eq(source.select_values(catalog_fingerprint_sql))
+    expect_array_cast_checks(target)
   end
 
   it 'reloads a multi-file dump in directory order and dumps it again identically' do
@@ -141,6 +158,7 @@ RSpec.describe 'PostgreSQL dump round-trip' do
 
     expect(second_dump).to eq(first_dump)
     expect(target.select_values(catalog_fingerprint_sql)).to eq(source.select_values(catalog_fingerprint_sql))
+    expect_array_cast_checks(target)
   end
 
   it 'creates functions, views and materialized views after everything they depend on' do
