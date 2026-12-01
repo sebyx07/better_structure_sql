@@ -151,13 +151,14 @@ jobs:
         include: >-
           ${{ fromJSON(github.event_name == 'pull_request' && '[
             { "ruby": "3.3", "rails": "7.1", "postgres": "14" },
-            { "ruby": "4.0", "rails": "8.1", "postgres": "18" }
+            { "ruby": "4.0", "rails": "8.1", "postgres": "19" }
           ]' || '[
             { "ruby": "3.3", "rails": "7.1", "postgres": "14" },
             { "ruby": "3.3", "rails": "7.2", "postgres": "15" },
             { "ruby": "3.4", "rails": "8.0", "postgres": "16" },
             { "ruby": "4.0", "rails": "8.1", "postgres": "17" },
-            { "ruby": "4.0", "rails": "8.1", "postgres": "18" }
+            { "ruby": "4.0", "rails": "8.1", "postgres": "18" },
+            { "ruby": "4.0", "rails": "8.1", "postgres": "19" }
           ]') }}
     services:
       postgres:
@@ -198,7 +199,7 @@ jobs:
       fail-fast: false
       matrix:
         # Supported majors: the second list. A pull request runs the oldest and the newest.
-        postgres: ${{ fromJSON(github.event_name == 'pull_request' && '["14", "18"]' || '["14", "15", "16", "17", "18"]') }}
+        postgres: ${{ fromJSON(github.event_name == 'pull_request' && '["14", "19"]' || '["14", "15", "16", "17", "18", "19"]') }}
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
