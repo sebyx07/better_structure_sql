@@ -24,7 +24,7 @@
 #
 #  index_active_products_unique_sku         (sku) UNIQUE WHERE (is_active = true)
 #  index_products_fulltext_search           (to_tsvector('english'::regconfig, (((COALESCE(name, ''::character varying))::text || ' '::text) || COALESCE(description, ''::text)))) USING gin
-#  index_products_metadata_path             (metadata) USING gin
+#  index_products_metadata_path             (metadata jsonb_path_ops) USING gin
 #  index_products_on_available_items        (category_id,is_active,price) WHERE ((is_active = true) AND (stock_quantity > 0))
 #  index_products_on_category_id            (category_id)
 #  index_products_on_category_id_and_price  (category_id,price)

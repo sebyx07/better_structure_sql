@@ -50,9 +50,11 @@ CREATE TABLE array_cast_checks (
   format_type varchar NOT NULL,
   output_mode varchar NOT NULL,
   literal_value text NOT NULL,
-  CONSTRAINT format_type_check CHECK (((format_type)::text = ANY ((ARRAY['sql'::character varying, 'rb'::character varying])::text[]))),
-  CONSTRAINT output_mode_check CHECK (((output_mode)::text = ANY ((ARRAY['single_file'::character varying, 'multi_file'::character varying])::text[]))),
-  CONSTRAINT literal_value_check CHECK (literal_value = ANY (ARRAY['a::text[]', 'it''s, (quoted)']::text[]))
+  varchar_literal varchar NOT NULL,
+  CONSTRAINT format_type_check CHECK (format_type IN ('sql', 'rb')),
+  CONSTRAINT output_mode_check CHECK (output_mode IN ('single_file', 'multi_file')),
+  CONSTRAINT literal_value_check CHECK (literal_value = ANY (ARRAY['a::text[]', 'it''s, (quoted)']::text[])),
+  CONSTRAINT varchar_literal_check CHECK (varchar_literal IN ('it''s, (quoted)::character varying', 'a::text[]', E'path\\name'))
 );
 
 CREATE TABLE orders (
