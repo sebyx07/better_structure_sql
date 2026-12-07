@@ -128,6 +128,8 @@ MySQL works with the `mysql2` and `trilogy` drivers and with MariaDB servers. Ro
 | Materialized views, extensions, enum / composite / range types, domains, sequences | yes | no (`enum(...)` / `set(...)` are column types) | no (PRAGMAs `application_id`, `auto_vacuum`, `user_version` are dumped when non-zero) |
 | Comments | yes | table comments | no |
 
+PostgreSQL table `CHECK` constraints that deparse a literal `varchar` `IN` list as an array with an outer `::text[]` cast are dumped with per-element `::text` casts instead. Affected SQL may change once on upgrade, then stays stable across dump, load and redump. This is not a general expression rewrite.
+
 ## Not supported
 
 - PostgreSQL aggregates, rules, row-level security policies.

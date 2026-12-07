@@ -24,6 +24,12 @@ function PostgreSQL() {
               partitioned tables and table inheritance are dumped.
             </div>
 
+            <p>
+              The first dump after upgrading may show a one-time SQL diff for table <code>CHECK</code>{' '}
+              constraints with affected <code>varchar</code> literal <code>IN</code> lists. The checks accept
+              the same values, and dumps keep the new spelling after reload.
+            </p>
+
             <div className="alert alert-warning">
               <i className="bi bi-download me-2" />
               <strong>Getting Started:</strong>{' '}
