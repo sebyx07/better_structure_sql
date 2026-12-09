@@ -114,6 +114,36 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
         ])
       end
 
+      it 'canonicalizes only the deparsed literal varchar array cast in table CHECK rows' do
+        first = %q{CHECK ((("Mode, ()""x")::text = ANY ((ARRAY['it''s, (quoted)::character varying'::character varying, 'a::text[]'::character varying])::text[])))}
+        stable = %q{CHECK ((("Mode, ()""x")::text = ANY (ARRAY[('it''s, (quoted)::character varying'::character varying)::text, ('a::text[]'::character varying)::text])))}
+        text_array = "CHECK ((mode = ANY (ARRAY['a::text[]'::text, 'b'::text])))"
+        expression = "CHECK (((mode)::text = ANY ((ARRAY[other_mode, 'b'::character varying])::text[])))"
+        compound = "CHECK ((((mode)::text = ANY ((ARRAY['a'::character varying, 'b'::character varying])::text[])) OR (mode IS NULL)))"
+        tables_result = [{ 'oid' => 1, 'table_name' => 'settings', 'table_schema' => 'public', 'partition' => false }]
+        constraints_result = [
+          ['first', "#{first} NO INHERIT NOT VALID", 'c', false],
+          ['replayed', "#{stable} NO INHERIT NOT VALID", 'c', false],
+          ['text_array', text_array, 'c', true],
+          ['expression', expression, 'c', true],
+          ['compound', compound, 'c', true],
+          ['other_type', first, 'x', true]
+        ].map do |name, definition, type, validated|
+          { 'table_oid' => 1, 'name' => name, 'definition' => definition, 'type' => type,
+            'validated' => validated, 'columns' => '["Mode, ()\"x"]' }
+        end
+        allow(connection).to receive(:select_all).and_return(tables_result, [], constraints_result, [])
+
+        expect(adapter.fetch_tables(connection).first[:constraints]).to eq([
+          { name: 'first', definition: "#{stable} NO INHERIT NOT VALID", type: :check, validated: false, columns: ['Mode, ()"x'] },
+          { name: 'replayed', definition: "#{stable} NO INHERIT NOT VALID", type: :check, validated: false, columns: ['Mode, ()"x'] },
+          { name: 'text_array', definition: text_array, type: :check, validated: true, columns: ['Mode, ()"x'] },
+          { name: 'expression', definition: expression, type: :check, validated: true, columns: ['Mode, ()"x'] },
+          { name: 'compound', definition: compound, type: :check, validated: true, columns: ['Mode, ()"x'] },
+          { name: 'other_type', definition: first, type: :exclusion, validated: true, columns: ['Mode, ()"x'] }
+        ])
+      end
+
       it 'keeps only the locally defined columns, persistence and storage parameters of an inheritance child' do
         tables_result = [
           { 'oid' => 2, 'table_name' => 'cars', 'table_schema' => 'public', 'partition' => false,
