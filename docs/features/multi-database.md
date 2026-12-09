@@ -29,7 +29,7 @@ An unsupported object type yields an empty list, so the matching `include_*` opt
 
 ## PostgreSQL
 
-Reads `pg_catalog` and uses the server's own deparse functions (`pg_get_indexdef`, `pg_get_constraintdef`, `pg_get_functiondef`, `pg_get_triggerdef`, `format_type`), so the SQL is what the server itself would print. Objects owned by an extension are skipped: `CREATE EXTENSION` recreates them.
+Reads `pg_catalog` and uses the server's own deparse functions (`pg_get_indexdef`, `pg_get_constraintdef`, `pg_get_functiondef`, `pg_get_triggerdef`, `format_type`), with a narrow normalization for certain table checks. Objects owned by an extension are skipped: `CREATE EXTENSION` recreates them.
 
 | Object | Output |
 |---|---|
@@ -59,7 +59,13 @@ Not supported:
 - Schemas other than `public`: every object is read from `public` only (an extension may live in any schema).
 - Comments on types, sequences, constraints and triggers.
 
-Known limitation: a `CHECK` written as `col IN ('a', 'b')` on a `varchar` column can change text once. PostgreSQL stores it as `= ANY ((ARRAY['a'::character varying, 'b'::character varying])::text[])`, and when that text is loaded it normalizes it again to `= ANY (ARRAY[('a'::character varying)::text, ('b'::character varying)::text])`. So the first dump of a database created from a dump differs from the dump that created it in those constraints; from then on the text is stable. The two forms mean the same, and `pg_dump` behaves the same way, because both print the server's `pg_get_constraintdef` output.
+### CHECK constraint output
+
+For a table `CHECK` such as `col IN ('a', 'b')` on a `varchar` column, PostgreSQL's `pg_get_constraintdef` can report `= ANY ((ARRAY['a'::character varying, 'b'::character varying])::text[])`. If you load that SQL, PostgreSQL can report the equivalent test with a `::text` cast on each element instead. The raw catalog text can therefore differ before and after a reload even though the constraint behaves the same.
+
+BetterStructureSql writes the replay-stable form from the first dump: `= ANY (ARRAY[('a'::character varying)::text, ('b'::character varying)::text])`. This applies only to table `CHECK` definitions that match this standalone literal-list pattern. Other expressions are not rewritten.
+
+The first dump after upgrading may show a one-time SQL diff for affected checks in both single-file and directory output. Existing dumps still load, and the accepted values and validation status do not change. For matching checks, loading a new dump into an empty database and dumping again produces byte-identical constraint SQL, even if the raw `pg_get_constraintdef` output differs between the databases.
 
 ## MySQL
 

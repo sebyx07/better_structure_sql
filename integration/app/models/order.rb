@@ -30,7 +30,7 @@
 #  index_orders_on_shipped_at          (shipped_at) WHERE (shipped_at IS NOT NULL)
 #  index_orders_on_status              (status)
 #  index_orders_on_user_id             (user_id)
-#  index_orders_shipping_address_path  (shipping_address) USING gin
+#  index_orders_shipping_address_path  (shipping_address jsonb_path_ops) USING gin
 #
 # Foreign Keys
 #
