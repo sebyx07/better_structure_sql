@@ -9,10 +9,6 @@ class RoundTripSourceRecord < ActiveRecord::Base
   self.abstract_class = true
 end
 
-class RoundTripTargetRecord < ActiveRecord::Base
-  self.abstract_class = true
-end
-
 RSpec.describe 'PostgreSQL dump round-trip' do
   # Catalog facts the dump must preserve, one sorted text line per object
   let(:catalog_fingerprint_sql) do
@@ -26,10 +22,6 @@ RSpec.describe 'PostgreSQL dump round-trip' do
       JOIN pg_namespace n ON n.oid = c.relnamespace
       LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
       WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'c') AND a.attnum > 0 AND NOT a.attisdropped
-      UNION ALL
-      SELECT 'constraint ' || conrelid::regclass::text || coalesce(contypid::regtype::text, '') || ' ' || conname || ' '
-             || pg_get_constraintdef(oid) || ' validated=' || convalidated
-      FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype <> 'n'
       UNION ALL
       SELECT 'index ' || indexdef FROM pg_indexes WHERE schemaname = 'public'
       UNION ALL
@@ -86,30 +78,53 @@ RSpec.describe 'PostgreSQL dump round-trip' do
       c.output_path = File.join(temp_dir, 'structure.sql')
     end
   end
+  let(:array_cast_definitions) do
+    checks = {
+      'format_type_check' => ['format_type', ["'sql'", "'rb'"]],
+      'output_mode_check' => ['output_mode', ["'single_file'", "'multi_file'"]],
+      'varchar_literal_check' => ['varchar_literal', ["'it''s, (quoted)::character varying'", "'a::text[]'", "'path\\name'"]]
+    }
+    checks['format_type_unenforced_check'] = ['format_type', ["'other'", "'else'"], ' NOT ENFORCED'] if @supports_not_enforced
+    checks.to_h do |name, (column, literals, suffix)|
+      varchar = literals.map { |literal| "#{literal}::character varying" }
+      first = "CHECK (((#{column})::text = ANY ((ARRAY[#{varchar.join(', ')}])::text[])))#{suffix}"
+      stable = "CHECK (((#{column})::text = ANY (ARRAY[#{varchar.map { |element| "(#{element})::text" }.join(', ')}])))#{suffix}"
+      [name, [first, stable]]
+    end
+  end
 
   before(:all) do
     skip 'requires a PostgreSQL DATABASE_URL' unless ActiveRecord::Base.connection.adapter_name.match?(/postg/i)
 
     base_config = ActiveRecord::Base.connection_db_config.configuration_hash
-    @connection_classes = [RoundTripSourceRecord, RoundTripTargetRecord]
     @database_names = %w[source target].map { |role| "#{base_config[:database]}_round_trip_#{role}" }
-    @connection_classes.zip(@database_names).each do |connection_class, database|
+    @database_names.each do |database|
       ActiveRecord::Base.connection.drop_database(database)
       ActiveRecord::Base.connection.create_database(database)
-      connection_class.establish_connection(base_config.merge(database:))
     end
-    RoundTripSourceRecord.connection.execute(File.read(File.expand_path('../fixtures/postgresql_round_trip.sql', __dir__)))
+    RoundTripSourceRecord.establish_connection(base_config.merge(database: @database_names.first))
+    with_target { ActiveRecord::Base.establish_connection(base_config.merge(database: @database_names.last)) }
+    source = RoundTripSourceRecord.connection
+    source.execute(File.read(File.expand_path('../fixtures/postgresql_round_trip.sql', __dir__)))
+    @supports_not_enforced = source.select_value('SHOW server_version_num').to_i >= 180_000
+    if @supports_not_enforced
+      source.execute(<<~SQL)
+        ALTER TABLE array_cast_checks ADD CONSTRAINT format_type_unenforced_check
+          CHECK (format_type IN ('other', 'else')) NOT ENFORCED
+      SQL
+    end
   end
 
   after(:all) do
-    next unless @connection_classes
+    next unless @database_names
 
-    @connection_classes.each(&:remove_connection)
+    RoundTripSourceRecord.remove_connection
+    with_target { ActiveRecord::Base.remove_connection }
     @database_names.each { |database| ActiveRecord::Base.connection.drop_database(database) }
   end
 
   before do
-    @connection_classes.last.connection.execute('DROP SCHEMA public CASCADE; CREATE SCHEMA public;')
+    with_target { ActiveRecord::Base.connection.execute('DROP SCHEMA public CASCADE; CREATE SCHEMA public;') }
   end
 
   after { FileUtils.rm_rf(temp_dir) }
@@ -118,51 +133,126 @@ RSpec.describe 'PostgreSQL dump round-trip' do
     BetterStructureSql::Dumper.new(config, connection).dump(store_version: false)
   end
 
-  def expect_array_cast_checks(connection)
-    names = connection.select_values(<<~SQL)
-      SELECT conname FROM pg_constraint
-      WHERE conrelid = 'array_cast_checks'::regclass AND contype = 'c'
-      ORDER BY conname
+  def with_target(&)
+    ActiveRecord::Base.connected_to(role: :round_trip_target, &)
+  end
+
+  def directory_bytes(path)
+    Dir.glob('**/*', File::FNM_DOTMATCH, base: path).select do |relative|
+      File.file?(File.join(path, relative))
+    end.index_with { |relative| File.binread(File.join(path, relative)) }
+  end
+
+  def constraint_fingerprint(connection)
+    connection.select_all(<<~SQL).map do |row|
+      SELECT conrelid::regclass::text AS relation_name, contypid::regtype::text AS domain_name,
+             conname, contype, convalidated, connoinherit, conislocal, coninhcount,
+             CASE WHEN conrelid = 'array_cast_checks'::regclass THEN conkey::text END AS check_columns,
+             pg_get_constraintdef(oid) AS definition
+      FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype <> 'n'
+      ORDER BY relation_name, domain_name, conname
     SQL
-    expect(names).to eq(%w[format_type_check literal_value_check output_mode_check])
-    connection.execute("INSERT INTO array_cast_checks VALUES ('sql', 'multi_file', 'it''s, (quoted)')")
-    expect do
-      connection.execute("INSERT INTO array_cast_checks VALUES ('invalid', 'multi_file', 'a::text[]')")
-    end.to raise_error(ActiveRecord::StatementInvalid)
-    expect do
-      connection.execute("INSERT INTO array_cast_checks VALUES ('sql', 'multi_file', 'invalid')")
-    end.to raise_error(ActiveRecord::StatementInvalid)
+      first, stable = array_cast_definitions[row['conname']]
+      # Accept only the known alternate spellings for these fixture constraints.
+      if row['relation_name'] == 'array_cast_checks' && row['contype'] == 'c' && row['definition'] == first
+        row.merge('definition' => stable)
+      else
+        row
+      end
+    end
+  end
+
+  def expect_emitted_array_checks(sql)
+    names = array_cast_definitions.keys.join('|')
+    actual = sql.lines.grep(/\A(?:  |ALTER TABLE "array_cast_checks" ADD )CONSTRAINT "(?:#{names})" /)
+                .map { |line| line.strip.delete_suffix(',') }
+    expected = array_cast_definitions.map do |name, (_, stable)|
+      clause = %(CONSTRAINT "#{name}" #{stable})
+      name == 'format_type_unenforced_check' ? %(ALTER TABLE "array_cast_checks" ADD #{clause};) : clause
+    end
+    expect(actual).to eq(expected)
+  end
+
+  def insert_check_row(connection, values)
+    quoted = values.map { |value| connection.quote(value) }.join(', ')
+    connection.execute("INSERT INTO array_cast_checks VALUES (#{quoted})")
+  end
+
+  def expect_array_cast_checks(connection)
+    valid_row = ['sql', 'multi_file', "it's, (quoted)", "it's, (quoted)::character varying"]
+    connection.transaction do
+      insert_check_row(connection, valid_row)
+      insert_check_row(connection, ['rb', 'single_file', 'a::text[]', 'a::text[]'])
+      insert_check_row(connection, ['sql', 'single_file', 'a::text[]', 'path\name'])
+      raise ActiveRecord::Rollback
+    end
+
+    %w[format_type_check output_mode_check literal_value_check varchar_literal_check].each_with_index do |name, index|
+      invalid_row = valid_row.dup
+      invalid_row[index] = 'invalid'
+      expect { insert_check_row(connection, invalid_row) }.to raise_error(ActiveRecord::StatementInvalid) do |error|
+        expect(error.cause).to be_a(PG::CheckViolation)
+        expect(error.cause.result.error_field(PG::Result::PG_DIAG_CONSTRAINT_NAME)).to eq(name)
+      end
+    end
+  end
+
+  def expect_unenforced_check(connection)
+    enforced = connection.select_value(<<~SQL)
+      SELECT conenforced FROM pg_constraint
+      WHERE conrelid = 'array_cast_checks'::regclass AND conname = 'format_type_unenforced_check'
+    SQL
+    expect(enforced).to be(false)
+  end
+
+  def expect_matching_catalogs(source, target)
+    expect(target.select_values(catalog_fingerprint_sql)).to eq(source.select_values(catalog_fingerprint_sql))
+    expect(constraint_fingerprint(target)).to eq(constraint_fingerprint(source))
+    expect_array_cast_checks(source)
+    expect_array_cast_checks(target)
+    expect_unenforced_check(target) if @supports_not_enforced
   end
 
   it 'reloads the dump into an empty database and dumps it again identically' do
-    source, target = @connection_classes.map(&:connection)
+    source = RoundTripSourceRecord.connection
+    dump(source)
+    first_dump = File.binread(config.output_path)
 
-    first_dump = dump(source)
-    target.execute(first_dump)
-    second_dump = dump(target)
+    with_target do
+      BetterStructureSql::SchemaLoader.new(config).load
+      config.output_path = File.join(temp_dir, 'reloaded.sql')
+      target = ActiveRecord::Base.connection
+      dump(target)
 
-    expect(second_dump).to eq(first_dump)
-    expect(target.select_values(catalog_fingerprint_sql)).to eq(source.select_values(catalog_fingerprint_sql))
-    expect_array_cast_checks(target)
+      expect(File.binread(config.output_path)).to eq(first_dump)
+      expect_emitted_array_checks(first_dump)
+      expect_matching_catalogs(source, target)
+    end
   end
 
   it 'reloads a multi-file dump in directory order and dumps it again identically' do
-    source, target = @connection_classes.map(&:connection)
+    source = RoundTripSourceRecord.connection
     config.output_path = File.join(temp_dir, 'schema')
     config.max_lines_per_file = 20
 
-    first_dump = dump(source)
-    allow(ActiveRecord::Base).to receive(:connection).and_return(target)
-    BetterStructureSql::SchemaLoader.new(config).load
-    second_dump = dump(target)
+    dump(source)
+    first_dump = directory_bytes(config.output_path)
+    expect(first_dump).to have_key('_manifest.json')
 
-    expect(second_dump).to eq(first_dump)
-    expect(target.select_values(catalog_fingerprint_sql)).to eq(source.select_values(catalog_fingerprint_sql))
-    expect_array_cast_checks(target)
+    with_target do
+      BetterStructureSql::SchemaLoader.new(config).load
+      config.output_path = File.join(temp_dir, 'reloaded')
+      target = ActiveRecord::Base.connection
+      dump(target)
+
+      expect(directory_bytes(config.output_path)).to eq(first_dump)
+      expect_emitted_array_checks(first_dump.values_at(*first_dump.keys.grep(%r{\A05_tables/})).join("\n"))
+      expect_matching_catalogs(source, target)
+    end
   end
 
   it 'creates functions, views and materialized views after everything they depend on' do
-    statements = dump(@connection_classes.first.connection)
+    statements = dump(RoundTripSourceRecord.connection)
     position = ->(fragment) { statements.index(fragment) || raise("#{fragment} not dumped") }
 
     expect(statements).to include('SET check_function_bodies = false;')
@@ -177,7 +267,7 @@ RSpec.describe 'PostgreSQL dump round-trip' do
   end
 
   it 'creates custom types after the types and functions they use, and inheritance parents before children' do
-    statements = dump(@connection_classes.first.connection)
+    statements = dump(RoundTripSourceRecord.connection)
     position = ->(fragment) { statements.index(fragment) || raise("#{fragment} not dumped") }
 
     expect(position['TYPE "z_kind"']).to be < position['TYPE "a_pair"']

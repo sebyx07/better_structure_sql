@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- PostgreSQL: standalone varchar literal `IN`-list table `CHECK` constraints matching the supported pattern now dump in a replay-stable form. Affected dumps have a one-time SQL text change, with no change in constraint behavior.
+
 ## [0.3.0] - 2026-11-23
 
 ### Upgrading

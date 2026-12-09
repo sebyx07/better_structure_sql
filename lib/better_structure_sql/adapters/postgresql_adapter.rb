@@ -24,6 +24,11 @@ module BetterStructureSql
         [/\Atime(\(\d+\))? without time zone/, 'time\1']
       ].freeze
 
+      # With standard_conforming_strings on, only doubled quotes escape a character.
+      VARCHAR_LITERAL = /'(?:[^']++|'')*+'::character varying/
+      VARCHAR_ARRAY_CHECK = /\A(CHECK \(\(\((?:[a-z_][a-z_0-9$]*|"(?:[^"]++|"")*+")\)::text = ANY \()\(ARRAY\[(#{VARCHAR_LITERAL}(?:, #{VARCHAR_LITERAL})*+)\]\)::text\[\](\)\)\)(?: NO INHERIT)?(?: NOT (?:VALID|ENFORCED))?)\z/
+      private_constant :VARCHAR_LITERAL, :VARCHAR_ARRAY_CHECK
+
       # Fetch all extensions from the database
       #
       # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
@@ -621,13 +626,24 @@ module BetterStructureSql
         connection.select_all(query).each do |row|
           result[row['table_oid']] << {
             name: row['name'],
-            definition: row['definition'],
+            definition: row['type'] == 'c' ? normalize_check_definition(row['definition']) : row['definition'],
             type: constraint_type(row['type']),
             validated: row['validated'],
             columns: row['columns'] ? JSON.parse(row['columns']) : []
           }
         end
         result
+      end
+
+      # PostgreSQL reparses this outer array cast as a cast on each element.
+      # Match only the complete deparsed CHECK and keep each quoted token intact.
+      def normalize_check_definition(definition)
+        match = VARCHAR_ARRAY_CHECK.match(definition)
+        return definition unless match
+
+        prefix, literals, suffix = match.captures
+        elements = literals.scan(VARCHAR_LITERAL).map { |literal| "(#{literal})::text" }
+        "#{prefix}ARRAY[#{elements.join(', ')}]#{suffix}"
       end
 
       # Batch fetch serial sequences owned by table columns (OWNED BY)
