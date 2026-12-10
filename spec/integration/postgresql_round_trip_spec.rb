@@ -45,7 +45,7 @@ RSpec.describe 'PostgreSQL dump round-trip' do
                                             AND refclassid = 'pg_class'::regclass AND deptype <> 'n'), '')
       FROM pg_sequences WHERE schemaname = 'public'
       UNION ALL
-      SELECT 'trigger ' || pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal
+      SELECT 'trigger ' || pg_get_triggerdef(oid) || ' enabled=' || tgenabled::text FROM pg_trigger WHERE NOT tgisinternal
       UNION ALL
       SELECT 'routine ' || pg_get_functiondef(p.oid) FROM pg_proc p
       WHERE p.pronamespace = 'public'::regnamespace AND p.prokind IN ('f', 'p')

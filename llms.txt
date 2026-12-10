@@ -123,7 +123,7 @@ MySQL works with the `mysql2` and `trilogy` drivers and with MariaDB servers. Ro
 | Indexes | full definition (method, partial, expression) | full definition (unique, FULLTEXT, SPATIAL, prefix lengths, DESC, functional, INVISIBLE) | original statement (partial, expression) |
 | Foreign keys (composite included) | `ALTER TABLE` | `ALTER TABLE` | inline in `CREATE TABLE` |
 | Views | `CREATE OR REPLACE VIEW`, dependency-ordered | `CREATE OR REPLACE VIEW` from `SHOW CREATE VIEW` (no database name), dependency-ordered | original `CREATE VIEW` statement |
-| Triggers | yes | yes, firing order kept | yes |
+| Triggers | yes, firing modes kept | yes, firing order kept | yes |
 | Functions and procedures | yes | yes | no |
 | Materialized views, extensions, enum / composite / range types, domains, sequences | yes | no (`enum(...)` / `set(...)` are column types) | no (PRAGMAs `application_id`, `auto_vacuum`, `user_version` are dumped when non-zero) |
 | Comments | yes | table comments | no |

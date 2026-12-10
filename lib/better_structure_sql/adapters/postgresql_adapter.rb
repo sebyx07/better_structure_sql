@@ -267,17 +267,19 @@ module BetterStructureSql
 
       # Fetch all user triggers from the database
       #
-      # Triggers cloned onto partitions are skipped; the parent's trigger recreates them.
+      # The parent recreates partition clones; only non-origin clones need mode-only statements.
       #
       # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-      # @return [Array<Hash>] Array of trigger hashes with :schema, :name, :table_name, :definition
+      # @return [Array<Hash>] Array of trigger hashes with :schema, :name, :table_name, :definition, :enabled, :inherited
       def fetch_triggers(connection)
         query = <<~SQL.squish
           SELECT
             n.nspname as schema,
             t.tgname as name,
             c.relname as table_name,
-            pg_get_triggerdef(t.oid) as definition
+            pg_get_triggerdef(t.oid) as definition,
+            t.tgenabled as enabled,
+            (t.tgparentid <> 0) as inherited
           FROM pg_trigger t
           JOIN pg_class c ON c.oid = t.tgrelid
           JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -285,9 +287,10 @@ module BetterStructureSql
             AND n.nspname = '#{DUMPED_SCHEMA}'
             AND NOT EXISTS (
               SELECT 1 FROM pg_depend d
-              WHERE d.classid = 'pg_trigger'::regclass AND d.objid = t.oid AND d.deptype IN ('e', 'P')
+              WHERE d.classid = 'pg_trigger'::regclass AND d.objid = t.oid AND d.deptype = 'e'
             )
-          ORDER BY c.relname, t.tgname
+            AND (t.tgparentid = 0 OR t.tgenabled <> 'O')
+          ORDER BY (t.tgparentid <> 0), c.relname, t.tgname
         SQL
 
         connection.select_all(query).map do |row|
@@ -295,7 +298,9 @@ module BetterStructureSql
             schema: row['schema'],
             name: row['name'],
             table_name: row['table_name'],
-            definition: row['definition']
+            definition: row['definition'],
+            enabled: row['enabled'],
+            inherited: row['inherited']
           }
         end
       end
