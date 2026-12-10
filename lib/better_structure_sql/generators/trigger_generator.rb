@@ -55,7 +55,7 @@ module BetterStructureSql
 
       def firing_mode_statement(trigger)
         action = FIRING_MODES.fetch(trigger[:enabled])
-        table_name = qualified_identifier(trigger[:schema], trigger[:table_name])
+        table_name = "#{quote_identifier(trigger.fetch(:schema))}.#{quote_identifier(trigger.fetch(:table_name))}"
         trigger_name = quote_identifier(trigger[:name])
         "ALTER TABLE ONLY #{table_name} #{action} TRIGGER #{trigger_name};"
       end

@@ -102,6 +102,7 @@ CREATE TABLE events (
 ) PARTITION BY RANGE (occurred_at);
 CREATE TABLE a_events_2024 PARTITION OF events FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
 CREATE TABLE events_2025 PARTITION OF events FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
 CREATE TABLE events_default PARTITION OF events DEFAULT;
 CREATE INDEX index_events_on_payload ON events USING gin (payload);
 
@@ -143,6 +144,7 @@ CREATE TRIGGER events_audit AFTER INSERT ON events
 ALTER TABLE "Users" ENABLE ALWAYS TRIGGER users_touch;
 ALTER TABLE orders ENABLE REPLICA TRIGGER orders_audit;
 ALTER TABLE line_items DISABLE TRIGGER line_items_check;
+-- events_2026 retains its parent ALWAYS mode; clones with equal modes still need restoration.
 -- Partition clones can diverge from their parent; restoring the parent must not overwrite them.
 ALTER TABLE events ENABLE ALWAYS TRIGGER events_audit;
 ALTER TABLE ONLY a_events_2024 ENABLE REPLICA TRIGGER events_audit;

@@ -251,6 +251,25 @@ RSpec.describe 'PostgreSQL dump round-trip' do
     end
   end
 
+  it 'restores the catalog table mode when a temporary table shadows its name' do
+    source = RoundTripSourceRecord.connection
+    source.transaction do
+      source.execute('CREATE TEMPORARY TABLE "Users" (id bigint)')
+      adapter = BetterStructureSql::Adapters::Registry.adapter_for(source)
+      trigger = adapter.fetch_triggers(source).find { |entry| entry[:name] == 'users_touch' }
+      source.execute('DROP TRIGGER users_touch ON public."Users"')
+      source.execute(BetterStructureSql::Generators::TriggerGenerator.new(config).generate(trigger))
+
+      mode = source.select_value(<<~SQL)
+        SELECT tgenabled FROM pg_trigger
+        WHERE tgrelid = 'public."Users"'::regclass AND tgname = 'users_touch'
+      SQL
+      expect(mode).to eq('A')
+      expect(source.select_value("SELECT count(*) FROM pg_trigger WHERE tgrelid = 'pg_temp.\"Users\"'::regclass")).to eq(0)
+      raise ActiveRecord::Rollback
+    end
+  end
+
   it 'creates functions, views and materialized views after everything they depend on' do
     statements = dump(RoundTripSourceRecord.connection)
     position = ->(fragment) { statements.index(fragment) || raise("#{fragment} not dumped") }

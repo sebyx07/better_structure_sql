@@ -39,7 +39,7 @@ RSpec.describe BetterStructureSql::Generators::TriggerGenerator do
       expect(generator.generate(trigger)).to eq(definition)
     end
 
-    it 'omits the public schema from firing-mode statements' do
+    it 'qualifies public tables even when a temporary table shadows their name' do
       trigger = {
         name: 'audit', schema: 'public', table_name: 'users', enabled: 'A',
         definition: 'CREATE TRIGGER audit AFTER INSERT ON users FOR EACH STATEMENT EXECUTE FUNCTION audit();'
@@ -47,7 +47,7 @@ RSpec.describe BetterStructureSql::Generators::TriggerGenerator do
 
       expect(generator.generate(trigger)).to eq(<<~SQL.strip)
         CREATE TRIGGER audit AFTER INSERT ON users FOR EACH STATEMENT EXECUTE FUNCTION audit();
-        ALTER TABLE ONLY "users" ENABLE ALWAYS TRIGGER "audit";
+        ALTER TABLE ONLY "public"."users" ENABLE ALWAYS TRIGGER "audit";
       SQL
     end
 
@@ -57,7 +57,7 @@ RSpec.describe BetterStructureSql::Generators::TriggerGenerator do
         definition: 'CREATE TRIGGER audit AFTER INSERT ON events_2024 FOR EACH ROW EXECUTE FUNCTION audit()'
       }
 
-      expect(generator.generate(trigger)).to eq('ALTER TABLE ONLY "events_2024" ENABLE REPLICA TRIGGER "audit";')
+      expect(generator.generate(trigger)).to eq('ALTER TABLE ONLY "public"."events_2024" ENABLE REPLICA TRIGGER "audit";')
     end
 
     it 'adds semicolon if missing' do

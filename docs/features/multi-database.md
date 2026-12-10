@@ -46,7 +46,7 @@ Reads `pg_catalog` and uses the server's own deparse functions (`pg_get_indexdef
 | Foreign keys | `ALTER TABLE ... ADD CONSTRAINT` with the server's definition: composite keys, `MATCH FULL`, actions, `DEFERRABLE`, `NOT VALID` |
 | Views | `CREATE OR REPLACE VIEW`, with view options, ordered so a view comes after the views it selects from |
 | Materialized views | `CREATE MATERIALIZED VIEW IF NOT EXISTS` and its indexes |
-| Triggers | `pg_get_triggerdef` output, followed by `ALTER TABLE ONLY ... ENABLE ALWAYS`, `ENABLE REPLICA` or `DISABLE TRIGGER` when needed; origin-enabled output is unchanged. Partition clones keep independent modes without being recreated |
+| Triggers | `pg_get_triggerdef` output, followed by `ALTER TABLE ONLY "schema"."table" ENABLE ALWAYS`, `ENABLE REPLICA` or `DISABLE TRIGGER` when needed; origin-enabled output is unchanged. Partition clones keep independent modes without being recreated |
 | Comments | `COMMENT ON` for tables, columns, indexes, views, functions, procedures |
 
 Formatting: identifiers are always double-quoted; type names use the short forms (`varchar`, `timestamp(6)`, `timestamptz`).

@@ -273,24 +273,33 @@ module BetterStructureSql
       # @return [Array<Hash>] Array of trigger hashes with :schema, :name, :table_name, :definition, :enabled, :inherited
       def fetch_triggers(connection)
         query = <<~SQL.squish
+          WITH RECURSIVE trigger_metadata AS (
+            SELECT t.oid, t.tgname, t.tgrelid, t.tgenabled, false AS inherited
+            FROM pg_trigger t
+            WHERE NOT t.tgisinternal AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.classid = 'pg_trigger'::regclass AND d.objid = t.oid AND d.deptype IN ('e', 'P')
+            )
+            UNION ALL
+            SELECT child.oid, child.tgname, child.tgrelid, child.tgenabled, true AS inherited
+            FROM trigger_metadata parent
+            JOIN pg_depend d ON d.refclassid = 'pg_trigger'::regclass AND d.refobjid = parent.oid
+              AND d.classid = 'pg_trigger'::regclass AND d.deptype = 'P'
+            JOIN pg_trigger child ON child.oid = d.objid
+          )
           SELECT
             n.nspname as schema,
             t.tgname as name,
             c.relname as table_name,
             pg_get_triggerdef(t.oid) as definition,
             t.tgenabled as enabled,
-            (t.tgparentid <> 0) as inherited
-          FROM pg_trigger t
+            t.inherited
+          FROM trigger_metadata t
           JOIN pg_class c ON c.oid = t.tgrelid
           JOIN pg_namespace n ON n.oid = c.relnamespace
-          WHERE NOT t.tgisinternal
-            AND n.nspname = '#{DUMPED_SCHEMA}'
-            AND NOT EXISTS (
-              SELECT 1 FROM pg_depend d
-              WHERE d.classid = 'pg_trigger'::regclass AND d.objid = t.oid AND d.deptype = 'e'
-            )
-            AND (t.tgparentid = 0 OR t.tgenabled <> 'O')
-          ORDER BY (t.tgparentid <> 0), c.relname, t.tgname
+          WHERE n.nspname = '#{DUMPED_SCHEMA}'
+            AND (NOT t.inherited OR t.tgenabled <> 'O')
+          ORDER BY t.inherited, c.relname, t.tgname
         SQL
 
         connection.select_all(query).map do |row|

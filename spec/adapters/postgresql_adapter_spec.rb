@@ -25,7 +25,7 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
         { 'schema' => 'public', 'table_name' => 'users', 'name' => "audit_#{index}",
           'definition' => "CREATE TRIGGER audit_#{index}", 'enabled' => mode, 'inherited' => false }
       end
-      allow(connection).to receive(:select_all).with(a_string_including('t.tgenabled', 'ORDER BY (t.tgparentid <> 0), c.relname, t.tgname')).and_return(rows)
+      allow(connection).to receive(:select_all).with(a_string_including('t.tgenabled', "d.deptype = 'P'", 'ORDER BY t.inherited, c.relname, t.tgname')).and_return(rows)
 
       expect(adapter.fetch_triggers(connection)).to eq(rows.map do |row|
         { schema: row['schema'], table_name: row['table_name'], name: row['name'],
