@@ -6,11 +6,15 @@ module BetterStructureSql
     #
     # Supports BEFORE, AFTER, INSTEAD OF triggers with row/statement timing.
     class TriggerGenerator < Base
+      FIRING_MODES = { 'A' => 'ENABLE ALWAYS', 'R' => 'ENABLE REPLICA', 'D' => 'DISABLE', 'O' => 'ENABLE' }.freeze
+
       # Generates CREATE TRIGGER statement
       #
       # @param trigger [Hash] Trigger metadata
       # @return [String] SQL statement
       def generate(trigger)
+        return firing_mode_statement(trigger) if trigger[:inherited]
+
         # PostgreSQL's pg_get_triggerdef returns complete CREATE TRIGGER statement
         # MySQL SHOW CREATE TRIGGER also returns complete statement
         if trigger[:definition]
@@ -21,7 +25,7 @@ module BetterStructureSql
 
           # Ensure ends with semicolon for structure.sql
           definition += ';' unless definition.end_with?(';')
-          return definition
+          return with_firing_mode(definition, trigger)
         end
 
         # For MySQL/SQLite, generate CREATE TRIGGER from components
@@ -43,11 +47,17 @@ module BetterStructureSql
 
       private
 
-      def quote_identifier(identifier)
-        return identifier if identifier.nil?
+      def with_firing_mode(definition, trigger)
+        return definition if trigger[:enabled].nil? || trigger[:enabled] == 'O'
 
-        # Use double quotes for SQL standard identifier quoting
-        "\"#{identifier}\""
+        "#{definition}\n#{firing_mode_statement(trigger)}"
+      end
+
+      def firing_mode_statement(trigger)
+        action = FIRING_MODES.fetch(trigger[:enabled])
+        table_name = "#{quote_identifier(trigger.fetch(:schema))}.#{quote_identifier(trigger.fetch(:table_name))}"
+        trigger_name = quote_identifier(trigger[:name])
+        "ALTER TABLE ONLY #{table_name} #{action} TRIGGER #{trigger_name};"
       end
     end
   end

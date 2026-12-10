@@ -45,7 +45,7 @@ RSpec.describe 'PostgreSQL dump round-trip' do
                                             AND refclassid = 'pg_class'::regclass AND deptype <> 'n'), '')
       FROM pg_sequences WHERE schemaname = 'public'
       UNION ALL
-      SELECT 'trigger ' || pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal
+      SELECT 'trigger ' || pg_get_triggerdef(oid) || ' enabled=' || tgenabled::text FROM pg_trigger WHERE NOT tgisinternal
       UNION ALL
       SELECT 'routine ' || pg_get_functiondef(p.oid) FROM pg_proc p
       WHERE p.pronamespace = 'public'::regnamespace AND p.prokind IN ('f', 'p')
@@ -248,6 +248,25 @@ RSpec.describe 'PostgreSQL dump round-trip' do
       expect(directory_bytes(config.output_path)).to eq(first_dump)
       expect_emitted_array_checks(first_dump.values_at(*first_dump.keys.grep(%r{\A05_tables/})).join("\n"))
       expect_matching_catalogs(source, target)
+    end
+  end
+
+  it 'restores the catalog table mode when a temporary table shadows its name' do
+    source = RoundTripSourceRecord.connection
+    source.transaction do
+      source.execute('CREATE TEMPORARY TABLE "Users" (id bigint)')
+      adapter = BetterStructureSql::Adapters::Registry.adapter_for(source)
+      trigger = adapter.fetch_triggers(source).find { |entry| entry[:name] == 'users_touch' }
+      source.execute('DROP TRIGGER users_touch ON public."Users"')
+      source.execute(BetterStructureSql::Generators::TriggerGenerator.new(config).generate(trigger))
+
+      mode = source.select_value(<<~SQL)
+        SELECT tgenabled FROM pg_trigger
+        WHERE tgrelid = 'public."Users"'::regclass AND tgname = 'users_touch'
+      SQL
+      expect(mode).to eq('A')
+      expect(source.select_value("SELECT count(*) FROM pg_trigger WHERE tgrelid = 'pg_temp.\"Users\"'::regclass")).to eq(0)
+      raise ActiveRecord::Rollback
     end
   end
 

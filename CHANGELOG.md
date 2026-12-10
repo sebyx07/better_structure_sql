@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- PostgreSQL: preserve table trigger firing modes (`ENABLE ALWAYS`, `ENABLE REPLICA`, and `DISABLE`) in single-file and multi-file dumps. Independent partition-clone modes are preserved without recreating clones, using catalog dependencies and schema-qualified mode statements. Origin-enabled trigger SQL is unchanged.
 - PostgreSQL: standalone varchar literal `IN`-list table `CHECK` constraints matching the supported pattern now dump in a replay-stable form. Affected dumps have a one-time SQL text change, with no change in constraint behavior.
 
 ## [0.3.0] - 2026-11-23

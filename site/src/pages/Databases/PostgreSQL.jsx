@@ -490,7 +490,8 @@ CREATE TABLE orders (
         </h2>
         <p className="lead">
           Triggers automate database operations. BetterStructureSql cleanly dumps both the function
-          and trigger definitions together.
+          and trigger definitions together. Table trigger firing modes (origin, always, replica and disabled)
+          are preserved in both dump formats. Event triggers are not dumped.
         </p>
 
         <h4 className="mt-4">Example: Automatic Timestamp Update</h4>
