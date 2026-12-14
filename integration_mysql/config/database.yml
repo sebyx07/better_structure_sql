@@ -11,6 +11,9 @@ default: &default
 development:
   <<: *default
   database: better_structure_sql_mysql_development
+<% if ENV['DB_SSL_CA'] && ENV.fetch('DB_ADAPTER', 'mysql2') == 'mysql2' %>
+  sslca: <%= ENV['DB_SSL_CA'] %>
+<% end %>
 
 test:
   <<: *default
