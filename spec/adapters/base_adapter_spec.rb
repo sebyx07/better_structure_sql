@@ -13,24 +13,6 @@ RSpec.describe BetterStructureSql::Adapters::BaseAdapter do
   end
 
   describe 'abstract introspection methods' do
-    describe '#fetch_extensions' do
-      it 'raises NotImplementedError' do
-        expect { adapter.fetch_extensions(connection) }.to raise_error(
-          NotImplementedError,
-          /must implement #fetch_extensions/
-        )
-      end
-    end
-
-    describe '#fetch_custom_types' do
-      it 'raises NotImplementedError' do
-        expect { adapter.fetch_custom_types(connection) }.to raise_error(
-          NotImplementedError,
-          /must implement #fetch_custom_types/
-        )
-      end
-    end
-
     describe '#fetch_tables' do
       it 'raises NotImplementedError' do
         expect { adapter.fetch_tables(connection) }.to raise_error(
@@ -67,33 +49,6 @@ RSpec.describe BetterStructureSql::Adapters::BaseAdapter do
       end
     end
 
-    describe '#fetch_materialized_views' do
-      it 'raises NotImplementedError' do
-        expect { adapter.fetch_materialized_views(connection) }.to raise_error(
-          NotImplementedError,
-          /must implement #fetch_materialized_views/
-        )
-      end
-    end
-
-    describe '#fetch_functions' do
-      it 'raises NotImplementedError' do
-        expect { adapter.fetch_functions(connection) }.to raise_error(
-          NotImplementedError,
-          /must implement #fetch_functions/
-        )
-      end
-    end
-
-    describe '#fetch_sequences' do
-      it 'raises NotImplementedError' do
-        expect { adapter.fetch_sequences(connection) }.to raise_error(
-          NotImplementedError,
-          /must implement #fetch_sequences/
-        )
-      end
-    end
-
     describe '#fetch_triggers' do
       it 'raises NotImplementedError' do
         expect { adapter.fetch_triggers(connection) }.to raise_error(
@@ -101,6 +56,16 @@ RSpec.describe BetterStructureSql::Adapters::BaseAdapter do
           /must implement #fetch_triggers/
         )
       end
+    end
+  end
+
+  describe 'introspection of objects only some databases have' do
+    it 'finds nothing unless the adapter overrides it' do
+      %i[fetch_extensions fetch_custom_types fetch_materialized_views fetch_functions fetch_sequences].each do |method|
+        expect(adapter.public_send(method, connection)).to eq([]), method.to_s
+      end
+      expect(adapter.fetch_comments(connection)).to eq({})
+      expect(adapter.fetch_dependencies(connection)).to eq({})
     end
   end
 

@@ -263,8 +263,6 @@ RSpec.describe BetterStructureSql::Generators::TableGenerator do
   describe '#generate for MySQL' do
     subject(:generator) { described_class.new(config, BetterStructureSql::Adapters::MysqlAdapter.new(nil)) }
 
-    before { allow(generator).to receive(:detect_adapter_name).and_return('mysql2') }
-
     let(:table) do
       {
         name: 'accounts', engine: 'InnoDB', collation: 'utf8mb4_unicode_ci', primary_key: ['id'], constraints: [],

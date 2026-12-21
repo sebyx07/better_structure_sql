@@ -20,25 +20,49 @@ module BetterStructureSql
         @connection = connection
       end
 
-      # Abstract introspection methods - must be implemented by subclasses
-
-      # Fetch database extensions
+      # Database family, for the few places whose SQL depends on it
       #
-      # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-      # @return [Array<Hash>] Array of extension hashes with :name, :version, :schema
+      # @return [Symbol] :postgresql, :mysql or :sqlite
       # @raise [NotImplementedError] If not implemented by subclass
-      def fetch_extensions(connection)
-        raise NotImplementedError, "#{self.class} must implement #fetch_extensions"
+      def dialect
+        raise NotImplementedError, "#{self.class} must implement #dialect"
       end
 
-      # Fetch custom types (enums, composite types, domains)
+      # Character that quotes identifiers
       #
-      # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-      # @return [Array<Hash>] Array of type hashes with :name, :type, :schema, and type-specific attributes
-      # @raise [NotImplementedError] If not implemented by subclass
-      def fetch_custom_types(connection)
-        raise NotImplementedError, "#{self.class} must implement #fetch_custom_types"
+      # @return [String]
+      def identifier_quote = '"'
+
+      # Quote an identifier, doubling embedded quote characters
+      #
+      # @param name [String, Symbol] Table, column, index, ... name
+      # @return [String] Quoted identifier
+      def quote_identifier(name)
+        "#{identifier_quote}#{name.to_s.gsub(identifier_quote, identifier_quote * 2)}#{identifier_quote}"
       end
+
+      # Statements that open a dump
+      #
+      # @return [String, nil] SQL statements or nil when the database needs none
+      def dump_header = nil
+
+      # Statement that sets the search path
+      #
+      # @param _search_path [String] Configured search path
+      # @return [String, nil] SQL statement or nil when the database has no search path
+      def search_path_statement(_search_path) = nil
+
+      # Statements written before the tables of a single-file dump
+      #
+      # @return [String, nil]
+      def tables_preamble = nil
+
+      # Whether CREATE TABLE carries the foreign keys, so the dump has no foreign key section
+      #
+      # @return [Boolean]
+      def inline_foreign_keys? = false
+
+      # Introspection every adapter implements
 
       # Fetch tables with columns and constraints
       #
@@ -52,7 +76,7 @@ module BetterStructureSql
       # Fetch indexes
       #
       # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-      # @return [Array<Hash>] Array of index hashes with :name, :table, :columns, :unique, :type
+      # @return [Array<Hash>] Array of index hashes with :name, :table, :definition
       # @raise [NotImplementedError] If not implemented by subclass
       def fetch_indexes(connection)
         raise NotImplementedError, "#{self.class} must implement #fetch_indexes"
@@ -61,7 +85,8 @@ module BetterStructureSql
       # Fetch foreign keys
       #
       # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-      # @return [Array<Hash>] Array of foreign key hashes with :table, :name, :column, :foreign_table, :foreign_column, :on_update, :on_delete
+      # @return [Array<Hash>] Array of foreign key hashes with :table, :name and either :definition or
+      #   :columns, :foreign_table, :foreign_columns, :on_update, :on_delete
       # @raise [NotImplementedError] If not implemented by subclass
       def fetch_foreign_keys(connection)
         raise NotImplementedError, "#{self.class} must implement #fetch_foreign_keys"
@@ -76,33 +101,6 @@ module BetterStructureSql
         raise NotImplementedError, "#{self.class} must implement #fetch_views"
       end
 
-      # Fetch materialized views
-      #
-      # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-      # @return [Array<Hash>] Array of materialized view hashes with :schema, :name, :definition, :indexes
-      # @raise [NotImplementedError] If not implemented by subclass
-      def fetch_materialized_views(connection)
-        raise NotImplementedError, "#{self.class} must implement #fetch_materialized_views"
-      end
-
-      # Fetch functions
-      #
-      # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-      # @return [Array<Hash>] Array of function hashes with :schema, :name, :definition
-      # @raise [NotImplementedError] If not implemented by subclass
-      def fetch_functions(connection)
-        raise NotImplementedError, "#{self.class} must implement #fetch_functions"
-      end
-
-      # Fetch sequences
-      #
-      # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-      # @return [Array<Hash>] Array of sequence hashes with :name, :schema, :start_value, :increment
-      # @raise [NotImplementedError] If not implemented by subclass
-      def fetch_sequences(connection)
-        raise NotImplementedError, "#{self.class} must implement #fetch_sequences"
-      end
-
       # Fetch triggers
       #
       # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
@@ -112,75 +110,67 @@ module BetterStructureSql
         raise NotImplementedError, "#{self.class} must implement #fetch_triggers"
       end
 
+      # Introspection of objects only some databases have: empty unless the adapter overrides it
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Array of extension hashes with :name, :version, :schema
+      def fetch_extensions(_connection) = []
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Array of type hashes with :name, :type, :schema, and type-specific attributes
+      def fetch_custom_types(_connection) = []
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Array of materialized view hashes with :schema, :name, :definition, :indexes
+      def fetch_materialized_views(_connection) = []
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Array of function hashes with :schema, :name, :definition
+      def fetch_functions(_connection) = []
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Array of sequence hashes with :name, :schema, :start_value, :increment
+      def fetch_sequences(_connection) = []
+
       # Fetch comments on database objects
       #
-      # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-      # @return [Hash] Hash with object types as keys (:tables, :columns, :indexes, etc.)
-      #   Each value is a hash mapping object identifier to comment text
-      #   (:columns is keyed by [table_name, column_name], so names containing dots stay unambiguous)
-      #   Example: { tables: { 'users' => 'User accounts', ... }, columns: { ['users', 'email'] => 'Email address', ... } }
-      # @raise [NotImplementedError] If not implemented by subclass
-      def fetch_comments(connection)
-        raise NotImplementedError, "#{self.class} must implement #fetch_comments"
-      end
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Hash{Symbol => Hash}] Object type (:tables, :columns, :indexes, :views, :functions, :procedures)
+      #   => comment text by object name; :columns is keyed by [table_name, column_name], so names
+      #   containing dots stay unambiguous
+      def fetch_comments(_connection) = {}
 
-      # Capability methods - indicate feature support
-
-      # Indicates whether this database supports extensions (like PostgreSQL extensions)
+      # Dependencies between relations, routines and custom types, for {CreationOrder}
       #
-      # @return [Boolean] True if extensions are supported, false otherwise
-      def supports_extensions?
-        false
-      end
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Hash<String, Array<String>>] CreationOrder key => keys it depends on; empty keeps the fixed order
+      def fetch_dependencies(_connection) = {}
 
-      # Indicates whether this database supports materialized views
-      #
-      # @return [Boolean] True if materialized views are supported, false otherwise
-      def supports_materialized_views?
-        false
-      end
+      # Capabilities
 
-      # Indicates whether this database supports custom types (enums, composite types)
-      #
-      # @return [Boolean] True if custom types are supported, false otherwise
-      def supports_custom_types?
-        false
-      end
+      # @return [Boolean]
+      def supports_extensions? = false
 
-      # Indicates whether this database supports domains
-      #
-      # @return [Boolean] True if domains are supported, false otherwise
-      def supports_domains?
-        false
-      end
+      # @return [Boolean]
+      def supports_materialized_views? = false
 
-      # Indicates whether this database supports stored procedures/functions
-      #
-      # @return [Boolean] True if functions are supported, false otherwise
-      def supports_functions?
-        false
-      end
+      # @return [Boolean] Whether enums, composites or ranges exist as objects of their own
+      def supports_custom_types? = false
 
-      # Indicates whether this database supports triggers
-      #
-      # @return [Boolean] True if triggers are supported, false otherwise
-      def supports_triggers?
-        false
-      end
+      # @return [Boolean]
+      def supports_domains? = false
 
-      # Indicates whether this database supports sequences
-      #
-      # @return [Boolean] True if sequences are supported, false otherwise
-      def supports_sequences?
-        false
-      end
+      # @return [Boolean] Whether stored functions or procedures exist
+      def supports_functions? = false
 
-      # Indicates whether this database supports comments on database objects
-      #
-      # @return [Boolean] True if comments are supported, false otherwise
-      def supports_comments?
-        false
-      end
+      # @return [Boolean]
+      def supports_triggers? = false
+
+      # @return [Boolean]
+      def supports_sequences? = false
+
+      # @return [Boolean]
+      def supports_comments? = false
 
       # Version detection
 

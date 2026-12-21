@@ -10,10 +10,14 @@ module BetterStructureSql
       # Schemas whose objects are referenced without a schema prefix
       DEFAULT_SCHEMAS = %w[public main].freeze
 
-      attr_reader :config
+      attr_reader :config, :adapter
 
-      def initialize(config = BetterStructureSql.configuration)
+      # @param config [Configuration]
+      # @param adapter [Adapters::BaseAdapter, nil] Adapter of the dumped database; without one,
+      #   identifiers get standard SQL double quotes
+      def initialize(config = BetterStructureSql.configuration, adapter = nil)
         @config = config
+        @adapter = adapter
       end
 
       # Generates SQL for a database object
@@ -37,20 +41,15 @@ module BetterStructureSql
         text.split("\n").map { |line| "#{spaces}#{line}" }.join("\n")
       end
 
-      # Quote identifier based on database adapter
+      # Quote an identifier the way the dumped database does
       #
       # @param identifier [String] Database identifier (table, column, index name)
       # @return [String] Quoted identifier, with embedded quote characters doubled
       def quote_identifier(identifier)
         return identifier if identifier.nil?
+        return adapter.quote_identifier(identifier) if adapter
 
-        adapter_name = detect_adapter_name
-
-        if mysql_adapter?(adapter_name)
-          "`#{identifier.to_s.gsub('`', '``')}`"
-        else
-          "\"#{identifier.to_s.gsub('"', '""')}\""
-        end
+        "\"#{identifier.to_s.gsub('"', '""')}\""
       end
 
       # Quote a list of identifiers (e.g. the columns of a composite key)
@@ -74,24 +73,9 @@ module BetterStructureSql
         "#{quote_identifier(schema)}.#{quote_identifier(name)}"
       end
 
-      # Detect current adapter name
-      #
-      # Without an established connection (generators used standalone) there is
-      # no adapter to match, so identifiers get standard SQL double quotes.
-      #
-      # @return [String, nil] Adapter name or nil
-      def detect_adapter_name
-        ActiveRecord::Base.connection.adapter_name.downcase
-      rescue ActiveRecord::ConnectionNotEstablished
-        nil
-      end
-
-      # Check if adapter is MySQL
-      #
-      # @param adapter_name [String, nil] Adapter name
-      # @return [Boolean] True if MySQL adapter
-      def mysql_adapter?(adapter_name)
-        %w[mysql mysql2 trilogy].include?(adapter_name)
+      # @return [Symbol, nil] :postgresql, :mysql, :sqlite, or nil when used without an adapter
+      def dialect
+        adapter&.dialect
       end
     end
   end

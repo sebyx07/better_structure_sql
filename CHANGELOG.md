@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The single-file and the multi-file dump render one list of sections (`SectionBuilder`); the adapters are split into one module per object type. Dump output is unchanged
+
+### Fixed
+- Multiple databases: identifiers are quoted for the database being dumped. They were quoted for the primary connection, so a MySQL database next to a PostgreSQL primary got double quotes
+- `config.adapter` is honoured by the dump, not only by `Introspection`
+
 ## [0.3.1] - 2026-12-21
 
 ### Fixed

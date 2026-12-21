@@ -22,7 +22,7 @@ Floors (Ruby, Rails) live in the gemspec; the dev Ruby is `.ruby-version`. Teste
 - Add backwards-compat shims, deprecated aliases, dead-code comments or speculative abstractions.
 - Mock the database in `spec/integration/` or the round-trip spec.
 - Hardcode version matrices (Ruby, Rails, PostgreSQL, MySQL) in docs, README or comments. Point at `ci.yml`.
-- Change the section order in one place only (see Dump order).
+- Decide what a dump contains, or its order, anywhere but `SectionBuilder#build` (see Dump order).
 - Weaken the gate (rubocop config, `skip`, deleting a failing spec) to get green.
 - Merge a breaking change without the owner's decision.
 
@@ -62,27 +62,28 @@ Changed `Gemfile`, the gemspec or a lockfile: `bin/setup` before `bin/check`.
 
 ## Architecture
 
-One reason to change per class. Flow: **adapter -> Introspection -> Generator -> Dumper section -> FileWriter**. Detail and rules per layer: `lib/CLAUDE.md`.
+One reason to change per class. Flow: **adapter -> Generator -> SectionBuilder -> Dumper -> FileWriter**. Detail and rules per layer: `lib/CLAUDE.md`.
 
 | Layer | Path under `lib/better_structure_sql/` | Owns |
 |---|---|---|
 | Configuration | `configuration.rb` | Settings, `include_*` toggles, `validate!` (raises `ConfigurationError`) |
-| Adapters | `adapters/registry.rb`, `adapters/{base,postgresql,mysql,sqlite}_adapter.rb` | All catalog queries, `supports_*?` flags, per-connection adapter cache |
-| Introspection | `introspection.rb`, `introspection/` | Thin facade: `fetch_*(connection)` delegates to the adapter. Errors propagate |
-| Generators | `generators/` | One class per object type; `generate(hash)` returns SQL. Receive data, never a connection |
-| Dumper | `dumper.rb` | Orchestration, section order, single-file and multi-file paths |
-| Ordering | `creation_order.rb`, `dependency_resolver.rb` | `CreationOrder` reads `pg_depend` (PostgreSQL only) and sorts types, functions, views and materialized views through `DependencyResolver` (topological sort) |
+| Adapters | `adapters/registry.rb`, `adapters/{base,postgresql,mysql,sqlite}_adapter.rb`, `adapters/{postgresql,mysql,sqlite}/*.rb` | All catalog queries (one module per object type), `dialect`, `supports_*?` flags, per-connection adapter cache |
+| Introspection | `introspection.rb`, `introspection/` | Public facade for host apps; the dump calls the adapter directly |
+| Generators | `generators/` | One class per object type; `new(config, adapter)`, `generate(hash)` returns SQL. Receive data, never a connection |
+| Sections | `section.rb`, `section_builder.rb` | `SectionBuilder#build`: what a dump contains, in load order, as `Section`s of `Statement`s |
+| Dumper | `dumper.rb` | Renders the sections as one file or a directory, stores a version |
+| Ordering | `creation_order.rb`, `dependency_resolver.rb` | Topological sort of types, functions and views from the adapter's dependencies |
 | Formatter | `formatter.rb` | Trailing whitespace, blank-line collapse, section spacing |
-| Files | `file_writer.rb`, `manifest_generator.rb`, `schema_loader.rb`, `zip_generator.rb` | Numbered directories, chunking, atomic writes, `_manifest.json`, pure-Ruby load, ZIP with bomb and traversal limits |
-| Versions | `schema_versions.rb`, `schema_version.rb`, `store_result.rb` | Store with MD5 dedup, retention cleanup only after a real store, `StoreResult` (stored or skipped) |
-| Rails | `railtie.rb`, `migration_patch.rb`, `lib/tasks/better_structure_sql.rake`, `lib/generators/` | Replaces `db:schema:dump` / `db:schema:load` when configured, directory schemas in `maintain_test_schema!`, tasks `db:schema:{dump_better,load_better,store,versions,cleanup,restore}`, generators |
+| Files | `file_writer.rb`, `manifest_generator.rb`, `schema_loader.rb`, `zip_generator.rb` | Numbered directories, chunking, atomic writes, manifest, pure-Ruby load, bounded ZIP |
+| Versions | `schema_versions.rb`, `schema_version.rb`, `store_result.rb` | Store with MD5 dedup, retention cleanup only after a real store |
+| Rails | `railtie.rb`, `migration_patch.rb`, `lib/tasks/`, `lib/generators/` | Replaces `db:schema:dump` / `db:schema:load` when configured, directory schemas in `maintain_test_schema!`, `db:schema:*` tasks, generators |
 | Engine | `engine.rb`, `app/`, `config/routes.rb` | Web UI. **Fails closed**: outside development and test every request is 403 until the host calls `Engine.authenticate_with` or `Engine.authentication_handled_by_routes!` |
 
 Errors: raise a class from `errors.rb` (`ConfigurationError`, `SchemaVersionError`, ...), with a message that says what to do.
 
-## Dump order (a contract, three places)
+## Dump order (a contract)
 
-As `Dumper` writes it. The numbered directory is `FileWriter::SECTION_DIRECTORIES`; its prefix is the load order `SchemaLoader` follows.
+As `SectionBuilder#build` returns it. The numbered directory is `FileWriter::SECTION_DIRECTORIES`; its prefix is the load order `SchemaLoader` follows.
 
 | # | Section | Multi-file directory |
 |---|---|---|
@@ -99,9 +100,9 @@ As `Dumper` writes it. The numbered directory is `FileWriter::SECTION_DIRECTORIE
 | 10 | Comments | `10_comments` |
 | 11 | `schema_migrations` INSERT | `20_migrations` |
 
-- Single-file builds from `*_section` methods, multi-file from `generate_*_section` in `generate_sections_for_multi_file`. A change lands in **both**, plus `SECTION_DIRECTORIES`, `schema_loader.rb` and `schema_versions.rb` (hashing and stored content read the same directories), plus a round-trip spec.
+- Both layouts render the same `Section`s. A new kind needs a line in `Section::LAYOUT` (title, spacing) and a `SECTION_DIRECTORIES` key; `schema_loader.rb` and `schema_versions.rb` read the directories back by number. Prove it with the round-trip spec.
 - Output mode comes from the path: no extension or a trailing `/` = multi-file; `.sql` / `.rb` = single file.
-- Only PostgreSQL schema `public` is dumped (`PostgresqlAdapter::DUMPED_SCHEMA`).
+- Only PostgreSQL schema `public` is dumped (`Adapters::Postgresql::DUMPED_SCHEMA`).
 - Adding an object type: skill `add-schema-object`.
 
 ## Conventions
