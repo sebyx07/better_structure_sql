@@ -1,6 +1,6 @@
 {
   "name": "better-structure-sql-docs",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Documentation site for BetterStructureSql gem",
   "type": "module",
   "scripts": {
