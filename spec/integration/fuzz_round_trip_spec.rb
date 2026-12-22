@@ -9,13 +9,18 @@ RSpec.describe 'Round trip of fuzzed schemas' do
 
   def expect_round_trips(databases)
     runner = SchemaFuzzer::Runner.new(databases)
-    results = SchemaFuzzer.seeds.map do |seed|
-      runner.run(seed).tap { |result| raise RSpec::Expectations::ExpectationNotMetError, result.report if result.failure }
+    accepted = rejected = 0
+    SchemaFuzzer.seeds.each do |seed|
+      result = runner.run(seed)
+      raise RSpec::Expectations::ExpectationNotMetError, result.report if result.failure
+
+      accepted += result.accepted
+      rejected += result.rejections.size
     end
-    return if results.one? # Rejections are rare, but one small schema can have several
+    return if SchemaFuzzer.seeds.one? # Rejections are rare, but one small schema can have several
 
     # A generator whose statements are mostly rejected would prove nothing
-    expect(results.sum { |result| result.rejections.size }).to be < results.sum(&:accepted) / 10
+    expect(rejected).to be < accepted / 10
   end
 
   context 'with PostgreSQL' do
@@ -28,6 +33,15 @@ RSpec.describe 'Round trip of fuzzed schemas' do
     after(:all) { @databases&.close }
 
     it('loads every dump into the same schema') { expect_round_trips(@databases) }
+
+    it 'does not blame the dump for a materialized view that the source cannot fill any more' do
+      statements = [
+        'CREATE TABLE t (id int)', "CREATE FUNCTION f() RETURNS SETOF public.t LANGUAGE sql AS 'SELECT * FROM public.t'",
+        'CREATE MATERIALIZED VIEW m AS SELECT count(*) AS n FROM f()', 'ALTER TABLE t RENAME TO renamed'
+      ]
+
+      expect(SchemaFuzzer::Runner.new(@databases).replay(statements.map { |sql| SchemaFuzzer::Statement.new(head: sql) }, :single_file)).to be_nil
+    end
   end
 
   context 'with SQLite' do
@@ -55,5 +69,24 @@ RSpec.describe 'Round trip of fuzzed schemas' do
     end
 
     expect(shrunk.map(&:to_s)).to eq(['b (2)', 'd ()'])
+  end
+
+  it 'goes on while the end of one part makes another one needless' do
+    statements = [%w[a x], %w[b y]].map { |parts| SchemaFuzzer::Statement.new(head: '', parts:, tail: '') }
+
+    shrunk = SchemaFuzzer::Shrinker.shrink(statements) do |candidate|
+      parts = candidate.map(&:parts)
+      candidate.size == 2 && parts.first.include?('x') && parts.last.include?('y') && (parts.first.include?('a') || parts.last.exclude?('b'))
+    end
+
+    expect(shrunk.map(&:parts)).to eq([['x'], ['y']])
+  end
+
+  it 'tells failures about different objects apart, also in errors' do
+    signature = ->(kind, difference) { SchemaFuzzer::RoundTrip::Failure.new(kind:, difference:).signature }
+
+    expect(signature['materialized view not filled', "audit_a\naudit_b"]).not_to eq(signature['materialized view not filled', 'audit_b'])
+    expect(signature['load error', "x:12: ERROR: relation \"a\" does not exist\nLINE 3"]).to eq(signature['load error', 'x:7: ERROR: relation "a" does not exist'])
+    expect(signature['load error', 'ERROR: relation "a" does not exist']).not_to eq(signature['load error', 'ERROR: relation "b" does not exist'])
   end
 end

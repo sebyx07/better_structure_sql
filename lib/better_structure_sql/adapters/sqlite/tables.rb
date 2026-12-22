@@ -85,16 +85,16 @@ module BetterStructureSql
           end
 
           content_tables = content_tables(virtual_tables.map(&:last))
-          connection.select_values(SHADOW_TABLES_SQL).reject { |name| content_tables.any? { |content| content.casecmp?(name) } }
+          connection.select_values(SHADOW_TABLES_SQL).reject { |name| content_tables.include?(name.downcase(:ascii)) }
         end
 
         # The tables full text search indexes from outside: fts5(title, content='docs_content'). SQLite tells shadow
         # tables by their names only, and takes this one for a part of a virtual table "docs".
         #
         # @param statements [Array<String>] CREATE VIRTUAL TABLE statements
-        # @return [Array<String>] Table names
+        # @return [Set<String>] Table names in lower case, as SQLite compares them
         def content_tables(statements)
-          statements.filter_map { |sql| sql[/\bcontent\s*=\s*(["'`]?)([^"'`,)]+)\1/i, 2]&.strip }
+          statements.filter_map { |sql| sql[/\bcontent\s*=\s*(["'`]?)([^"'`,)]+)\1/i, 2]&.strip&.downcase(:ascii) }.to_set
         end
 
         # Build a column hash from a COLUMNS_SQL row

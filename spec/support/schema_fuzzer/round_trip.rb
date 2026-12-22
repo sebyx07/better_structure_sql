@@ -17,8 +17,12 @@ module SchemaFuzzer
     Failure = Data.define(:kind, :difference) do
       # What must stay the same while a schema shrinks, so that it does not turn into another failure
       def signature
-        first = difference.lines.first.to_s
-        kind.end_with?('error') ? [kind, (first[/ERROR: .*/] || first).gsub(/"[^"]*"|\d+/, '?')] : [kind, first[/[a-z]+|[A-Z]{2,}(?: [A-Z]{2,})*/]]
+        first = difference.lines.first.to_s.chomp
+        case kind
+        when /error\z/ then [kind, (first[/ERROR: .*/] || first).gsub(/"[^"]*"|\d+/) { |part| part.start_with?('"') ? part : '?' }]
+        when 'materialized view not filled' then [kind, first]
+        else [kind, first[/[a-z]+|[A-Z]{2,}(?: [A-Z]{2,})*/]]
+        end
       end
     end
 
@@ -53,8 +57,8 @@ module SchemaFuzzer
 
     attr_reader :databases
 
-    # The first dump is made in a session with other settings than the second, so that
-    # one comparison also covers what a dump must not depend on.
+    # The dump that is loaded is made in a session with unusual settings: it must be the one
+    # of an ordinary session, and of the database it was loaded into.
     # A crash is a finding like any other: it is reported, with the schema that causes it
     def failure(config)
       stage = 'dump error'
@@ -66,17 +70,15 @@ module SchemaFuzzer
 
       stage = 'second dump error'
       second = dump(:target, config)
-      return dump_difference(config, first, second) if second != first
+      stage = 'dump error'
+      plain = dump(:source, config)
+      return difference('session-dependent dump', plain, first) if plain != first
+      return difference('dump difference', plain, second) if plain != second
 
       source, target = %i[source target].map { |role| databases.fingerprint(role) }
       difference('catalog difference', source, target) if source != target
     rescue StandardError => e
       Failure.new(kind: stage, difference: "#{e.class}: #{e.message}\n#{e.backtrace.grep(/better_structure_sql/).first(5).join("\n")}")
-    end
-
-    def dump_difference(config, first, second)
-      plain = dump(:source, config)
-      plain == second ? difference('session-dependent dump', plain, first) : difference('dump difference', plain, second)
     end
 
     # @return [Array<String>] Lines of every file of the dump, each with its file name in a multi-file dump

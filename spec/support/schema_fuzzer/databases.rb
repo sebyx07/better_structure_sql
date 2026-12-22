@@ -37,14 +37,18 @@ module SchemaFuzzer
       super
       @server = ActiveRecord::Base.connection
       base = ActiveRecord::Base.connection_db_config.configuration_hash
-      @names = ROLES.index_with { |role| "#{base[:database]}_fuzz_#{role}" }
-      @names.each do |role, name|
-        drop(name)
+      @names = {} # only what this run has created, and therefore drops
+      ROLES.each do |role|
+        name = "bss_fuzz_#{role}_#{SecureRandom.hex(6)}"
         @server.create_database(name)
+        @names[role] = name
         establish(role, base.merge(database: name))
         # Nothing here has to survive a crash, and compiling the catalog queries takes longer than running them
         connection(role).execute('SET synchronous_commit TO off; SET jit TO off')
       end
+    rescue ActiveRecord::ActiveRecordError
+      close
+      raise
     end
 
     def schema(seed, **) = PostgresqlSchema.new(seed, server_version:, **) { |sql| execute(sql) }
@@ -67,12 +71,13 @@ module SchemaFuzzer
     def fingerprint(role) = PostgresqlCatalog.fingerprint(connection(role))
 
     # The loader leaves a materialized view empty when its query fails, and only logs it. The tables are
-    # empty here in both databases: a query that ran in the source fails only when the order is wrong.
+    # empty here in both databases: a query that runs in the source fails only when the order is wrong.
+    # It may not run there any more, after the rename of a table that a function names in its text.
     #
     # @return [Array<String>] Materialized views the load could not fill
     def unfilled_views
       source, target = ROLES.map { |role| connection(role).select_values("SELECT relname FROM pg_class WHERE relkind = 'm' AND NOT relispopulated ORDER BY relname") }
-      target - source
+      (target - source).select { |name| execute("REFRESH MATERIALIZED VIEW public.#{@server.quote_column_name(name)}").nil? }
     end
 
     # @return [Array<String>] Expressions of the source that the dump gives another meaning
@@ -87,8 +92,8 @@ module SchemaFuzzer
 
     private
 
-    # FORCE: an interrupted run may have left a session behind
-    def drop(name) = @server.execute("DROP DATABASE IF EXISTS #{@server.quote_table_name(name)} WITH (FORCE)")
+    # FORCE: a failed setup may have left a session behind
+    def drop(name) = @server.execute("DROP DATABASE #{@server.quote_table_name(name)} WITH (FORCE)")
 
     def configure(session, settings)
       settings.each { |name, value| session.select_value("SELECT set_config(#{session.quote(name)}, #{session.quote(value)}, false)") }

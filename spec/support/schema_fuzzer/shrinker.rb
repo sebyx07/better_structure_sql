@@ -5,14 +5,21 @@ module SchemaFuzzer
   module Shrinker
     module_function
 
-    # Drops statements, then parts of the remaining ones, while the block still sees the failure
+    # Drops statements, then parts of the remaining ones, until nothing can go without the block losing sight of the failure
     #
     # @param statements [Array<Statement>]
     # @yieldparam candidate [Array<Statement>]
     # @yieldreturn [Boolean] Whether the candidate still fails the same way
     # @return [Array<Statement>]
     def shrink(statements, &)
-      statements = minimize(statements, &)
+      loop do
+        before = statements
+        statements = without_parts(minimize(statements, &), &)
+        return statements if statements == before
+      end
+    end
+
+    def without_parts(statements)
       statements.each_index do |index|
         with_parts = lambda do |parts|
           statements.dup.tap { |copy| copy[index] = copy[index].with(parts:) }
@@ -20,7 +27,7 @@ module SchemaFuzzer
         parts = minimize(statements[index].parts) { |candidate| yield with_parts.call(candidate) }
         statements = with_parts.call(parts)
       end
-      minimize(statements, &)
+      statements
     end
 
     # Removes ever smaller runs of elements, single elements until none can go

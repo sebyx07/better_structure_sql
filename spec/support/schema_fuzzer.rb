@@ -34,7 +34,7 @@ module SchemaFuzzer
         Seed #{seed} (#{layout}): #{failure.kind}. Rerun with BSS_FUZZ_SEED=#{seed} on the same database version
 
         Minimal schema:
-        #{statements.map { |statement| "#{statement};" }.join("\n")}
+        #{statements.map { |statement| "#{statement}\n;" }.join("\n")}
 
         Difference (- only before the reload, + only after it):
         #{failure.difference}
