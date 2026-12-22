@@ -138,7 +138,7 @@ module BetterStructureSql
       # @return [Hash{Symbol => Hash}] Object type (:tables, :columns, :indexes, :views, :functions, :procedures)
       #   => comment text by object name; :columns is keyed by [table_name, column_name], so names
       #   containing dots stay unambiguous
-      def fetch_comments(_connection) = {}
+      def fetch_comments(_connection) = { tables: {}, columns: {}, indexes: {}, views: {}, functions: {}, procedures: {} }
 
       # Dependencies between relations, routines and custom types, for {CreationOrder}
       #

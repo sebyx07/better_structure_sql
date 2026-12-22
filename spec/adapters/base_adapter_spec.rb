@@ -64,7 +64,7 @@ RSpec.describe BetterStructureSql::Adapters::BaseAdapter do
       %i[fetch_extensions fetch_custom_types fetch_materialized_views fetch_functions fetch_sequences].each do |method|
         expect(adapter.public_send(method, connection)).to eq([]), method.to_s
       end
-      expect(adapter.fetch_comments(connection)).to eq({})
+      expect(adapter.fetch_comments(connection)).to eq(tables: {}, columns: {}, indexes: {}, views: {}, functions: {}, procedures: {})
       expect(adapter.fetch_dependencies(connection)).to eq({})
     end
   end
