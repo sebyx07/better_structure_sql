@@ -32,6 +32,7 @@ module BetterStructureSql
       # Stand among the words of a policy that uses whole rows, and of one that calls a function, which may. No name is
       # a word with a space
       WHOLE_ROWS = Set['whole rows'].freeze
+      COMPARES_ROWS = /\.\s*\*|\b(?:NATURAL|INTERSECT|EXCEPT)\b/i
       FREE_TEXT = Set['free text'].freeze
       # The same, and what gives a policy the values it compares
       USED_BY_POLICIES = [*QUERIES, 'type', 'domain', 'sequence', 'collation'].freeze
@@ -350,7 +351,7 @@ module BetterStructureSql
       # a function is as it was written, so anything may be in there
       def words_and_rows(entry)
         words = Names.words(entry.text)
-        words |= WHOLE_ROWS if entry.text.include?('.*')
+        words |= WHOLE_ROWS if entry.text.match?(COMPARES_ROWS)
         Names::ROUTINES.include?(entry.object.object_type) ? words | FREE_TEXT : words
       end
 

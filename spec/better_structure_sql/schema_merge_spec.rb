@@ -533,6 +533,12 @@ RSpec.describe BetterStructureSql::SchemaMerge do
         end
         both = %(CREATE POLICY "b" ON "public"."users"\n  USING ((EXISTS ( SELECT 1\n   FROM teams\n  WHERE ((NOT (teams.* IS NOT NULL)) AND (NOT (users.* IS NOT NULL))))));)
         expect_conflict(*[[], %w[teams], %w[users]].map { |names| schema(policies: [both], tables: tables[*names]) }, 'table teams', 'table users')
+
+        # The same in the text of a function
+        ['NOT EXISTS (SELECT 1 FROM teams NATURAL JOIN users)', '(SELECT count(teams . *) FROM teams, users) = 0', 'EXISTS (SELECT * FROM teams EXCEPT SELECT * FROM users)'].each do |body|
+          functions['gate'] = body
+          expect_conflict(*[[], %w[teams], %w[users]].map { |names| schema(tables: tables[*names]) }, 'table teams', 'table users')
+        end
       end
     end
 
