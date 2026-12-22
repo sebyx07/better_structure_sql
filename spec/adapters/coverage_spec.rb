@@ -366,6 +366,21 @@ RSpec.describe 'objects a dump leaves out' do
       expect(undumped).to eq([{ type: 'view', name: 'broken', reason: 'reads a table, column or function that does not exist', fix: 'Repair or drop it' }])
     end
 
+    it 'names routines whose body the account may not read, at which a dump stops' do
+      allow(connection).to receive_messages(select_rows: [], select_values: [], select_value: 0)
+      allow(connection).to receive(:select_value).with('SELECT VERSION()').and_return('8.4.3')
+      allow(connection).to receive(:select_values).with(/FROM information_schema.ROUTINES .* ROUTINE_DEFINITION IS NULL/).and_return(['total'])
+
+      expect(undumped).to eq(
+        [
+          {
+            type: 'routine', name: 'total', reason: 'the server hides its body from this account',
+            error: 'The dump fails when it reads the routine', fix: 'Grant the account SHOW_ROUTINE on *.*, or dump with another account'
+          }
+        ]
+      )
+    end
+
     it 'names events that are over, which a dump skips' do
       allow(connection).to receive_messages(select_rows: [], select_values: [], select_value: 0)
       allow(connection).to receive(:select_values).with(/FROM information_schema.EVENTS/).and_return(['launch'])
@@ -394,18 +409,29 @@ RSpec.describe 'objects a dump leaves out' do
     end
 
     describe '#fetch_hidden_kinds' do
-      def hidden_kinds(privileges, role: 'NONE')
+      def hidden_kinds(privileges, role: 'NONE', version: '8.4.3')
+        allow(connection).to receive(:select_value).with('SELECT VERSION()').and_return(version)
         allow(connection).to receive(:select_rows).with('SELECT CURRENT_USER(), CURRENT_ROLE()').and_return([['app@corp@10.0.0.%', role]])
         allow(connection).to receive(:select_values).with(/GRANTEE = '\\'app@corp\\'@\\'10\.0\.0\.%\\''/).and_return(privileges)
         adapter.fetch_hidden_kinds(connection)
       end
 
       it 'names what an account without the privileges cannot see' do
-        expect(hidden_kinds(%w[USAGE SELECT CREATE])).to eq('triggers' => 'TRIGGER', 'events' => 'EVENT', 'stored routines' => 'EXECUTE')
+        expect(hidden_kinds(%w[USAGE SELECT CREATE])).to eq(
+          'triggers' => 'TRIGGER on the database', 'events' => 'EVENT on the database', 'stored routines' => 'SHOW_ROUTINE on *.*'
+        )
       end
 
       it 'accepts any privilege that shows routines' do
-        expect(hidden_kinds(['TRIGGER', 'EVENT', 'ALTER ROUTINE'])).to eq({})
+        ['ALTER ROUTINE', 'SHOW_ROUTINE', 'SHOW CREATE ROUTINE'].each { |privilege| expect(hidden_kinds(['TRIGGER', 'EVENT', privilege])).to eq({}) }
+      end
+
+      it 'counts the right to read every table, or the table of the routines, as the right to read routines' do
+        hidden_kinds([])
+
+        expect(connection).to have_received(:select_values).with(
+          /SELECT 'SHOW_ROUTINE' FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = \S+ AND PRIVILEGE_TYPE = 'SELECT' UNION SELECT 'SHOW_ROUTINE' .* TABLE_NAME = 'proc'/
+        )
       end
 
       it 'claims nothing about an account with a role, whose privileges are not listed' do
@@ -413,7 +439,11 @@ RSpec.describe 'objects a dump leaves out' do
       end
 
       it 'reads the missing role of MariaDB, NULL' do
-        expect(hidden_kinds(%w[TRIGGER EVENT], role: nil)).to eq('stored routines' => 'EXECUTE')
+        expect(hidden_kinds(%w[TRIGGER EVENT], role: nil, version: '10.11.6-MariaDB')).to eq('stored routines' => 'SELECT on mysql.proc')
+      end
+
+      it 'recommends the smaller privilege that newer versions of MariaDB have' do
+        expect(hidden_kinds(%w[TRIGGER EVENT], role: nil, version: '11.3.2-MariaDB')).to eq('stored routines' => 'SHOW CREATE ROUTINE on the database')
       end
     end
   end

@@ -117,7 +117,7 @@ RSpec.describe BetterStructureSql::Doctor do
   end
 
   it 'reports kinds of objects the database hides from the account' do
-    allow(adapter).to receive(:fetch_hidden_kinds).and_return('triggers' => 'TRIGGER')
+    allow(adapter).to receive(:fetch_hidden_kinds).and_return('triggers' => 'TRIGGER on the database')
 
     expect(findings.sole).to have_attributes(
       severity: :warning,
@@ -169,6 +169,18 @@ RSpec.describe BetterStructureSql::Doctor do
       config.output_path = 'db/other.sql'
       root.join('db/other.sql').mkpath
       expect(messages(:error)).to eq(['db/other.sql is a directory, but a path with an extension names a file'])
+    end
+
+    it 'reports a file where the dump needs a directory' do
+      config.output_path = 'db/structure.sql/schema.sql'
+      expect(findings.sole).to have_attributes(
+        severity: :error, message: 'db/structure.sql is a file, but a dump needs a directory there', fix: 'Change config.output_path, or move the file away'
+      )
+
+      config.output_path = 'db/schema'
+      write('db/schema/_header.sql')
+      write('db/schema/05_tables')
+      expect(messages(:error)).to eq(['db/schema/05_tables is a file, but a dump needs a directory there'])
     end
 
     it 'reports a directory the dump cannot write to' do

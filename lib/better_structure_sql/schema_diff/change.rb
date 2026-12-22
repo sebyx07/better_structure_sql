@@ -85,16 +85,11 @@ module BetterStructureSql
       end
 
       def diff_lines
-        old_lines, new_lines = [old_sql, new_sql].map { |sql| sql.to_s.lines(chomp: true) }
-        return LineDiff.new(old_lines, new_lines).lines unless action == :changed && %w[table type].include?(object_type)
+        return LineDiff.new(*[old_sql, new_sql].map { |sql| sql.to_s.lines(chomp: true) }).lines unless action == :changed && %w[table type].include?(object_type)
 
-        definition_lines(*[old_lines, new_lines].map { |lines| lines.one? ? Definition.new(lines.first, dialect).lines : lines })
-      end
-
-      # The comma a last column gains when another one follows it is not a change
-      def definition_lines(old_lines, new_lines)
-        lines = LineDiff.new(old_lines, new_lines) { |line| line.delete_suffix(',') }.lines
-        lines.all? { |line| line.kind == :context } ? LineDiff.new(old_lines, new_lines).lines : lines
+        old, new = [old_sql, new_sql].map { |sql| Definition.new(sql, dialect).in_lines }
+        lines = LineDiff.new(old.lines, new.lines, keys: [old.line_keys, new.line_keys]).lines
+        lines.all? { |line| line.kind == :context } ? LineDiff.new(old.lines, new.lines).lines : lines
       end
     end
   end

@@ -17,12 +17,18 @@ module BetterStructureSql
 
     LEGEND = '`*` primary key, `!` not null, `=` unique, `->` foreign key, `~>` named like a foreign key but not one'
 
-    # A unique index of one column. A partial one does not make the column unique
-    UNIQUE_COLUMN = /\ACREATE\s+UNIQUE\s+INDEX\s[^(]+\((#{SchemaDiff::ObjectKey::IDENTIFIER})\)(?!.*\sWHERE\s)/im
-    private_constant :UNIQUE_COLUMN
+    IDENTIFIER = SchemaDiff::ObjectKey::IDENTIFIER
+    # A column in an index, however it is sorted; an expression is something else
+    INDEX_COLUMN = /(?<name>#{IDENTIFIER})(?:\s+COLLATE\s+#{SchemaDiff::ObjectKey::NAME})?(?:\s+[\w.]+_ops)?(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?/i
+    # The columns of a unique index. A partial one makes nothing unique
+    UNIQUE_INDEX = /\ACREATE\s+UNIQUE\s+INDEX\s(?:#{SchemaDiff::ObjectKey::QUOTED_IDENTIFIER}|[^("`])+\((?<columns>#{INDEX_COLUMN}(?:,\s*#{INDEX_COLUMN})*)\)(?!(?:#{SchemaDiff::ObjectKey::QUOTED_IDENTIFIER}|[^"`])*\bWHERE\b)/im
+    # PostgreSQL reports a foreign key as text: FOREIGN KEY (a, b) REFERENCES t(c, d) ...
+    KEY_COLUMN = /(?:PERIOD\s+)?(?<name>#{IDENTIFIER})/
+    FOREIGN_KEY = /\AFOREIGN KEY \((?<columns>#{KEY_COLUMN}(?:,\s*#{KEY_COLUMN})*)\) REFERENCES (?<table>#{SchemaDiff::ObjectKey::NAME})/
+    private_constant :IDENTIFIER, :INDEX_COLUMN, :UNIQUE_INDEX, :KEY_COLUMN, :FOREIGN_KEY
 
-    # table and foreign_table: names; column: referencing column; enforced: false when only the name says so
-    Relation = Data.define(:table, :column, :foreign_table, :enforced, :required, :unique)
+    # table and foreign_table: names; columns: referencing columns; enforced: false when only the name says so
+    Relation = Data.define(:table, :columns, :foreign_table, :enforced, :required, :unique)
 
     # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database to describe
     # @param tables [Array<String>] Tables to describe, with the tables they connect to; empty for all
@@ -60,36 +66,53 @@ module BetterStructureSql
       @all_tables ||= adapter.fetch_tables(connection).reject { |table| INTERNAL_TABLES.include?(table[:name]) }.sort_by { |table| table[:name] }
     end
 
-    # The selected tables and their direct neighbours
     def tables
-      return all_tables if @selection.empty?
+      @tables ||= @selection.empty? ? all_tables : selected_tables
+    end
 
-      names = @selection | all_relations.flat_map do |relation|
+    # The tables asked for and their direct neighbours
+    def selected_tables
+      selection = @selection.to_set
+      names = all_relations.each_with_object(selection.dup) do |relation, result|
         ends = [relation.table, relation.foreign_table]
-        ends.intersect?(@selection) ? ends : []
+        result.merge(ends) if ends.any? { |name| selection.include?(name) }
       end
       all_tables.select { |table| names.include?(table[:name]) }
     end
 
     def relations
-      names = tables.to_set { |table| table[:name] }
-      all_relations.select { |relation| names.include?(relation.table) && names.include?(relation.foreign_table) }
-    end
-
-    def all_relations
-      @all_relations ||= all_tables.flat_map do |table|
-        table[:columns].filter_map { |column| relation(table, column) }
+      @relations ||= begin
+        names = tables.to_set { |table| table[:name] }
+        all_relations.select { |relation| names.include?(relation.table) && names.include?(relation.foreign_table) }
       end
     end
 
-    def relation(table, column)
-      name = column[:name]
-      foreign_table = foreign_keys[[table[:name], name]]
-      target = foreign_table || conventional_table(name)
-      return unless target
+    def all_relations
+      @all_relations ||= relations_by_table.values.flatten
+    end
 
-      Relation.new(table: table[:name], column: name, foreign_table: target, enforced: !foreign_table.nil?,
-                   required: !column[:nullable], unique: unique?(table, name))
+    def relations_by_table
+      @relations_by_table ||= all_tables.to_h { |table| [table[:name], relations_of(table)] }
+    end
+
+    # Those of one column in the order of the columns, then those of several
+    def relations_of(table)
+      enforced = foreign_keys.fetch(table[:name], []).map { |columns, target| relation(table, columns, target, enforced: true) }
+      single, composite = enforced.partition { |relation| relation.columns.one? }
+      by_column = single.group_by { |relation| relation.columns.first }
+      known = enforced.flat_map(&:columns).to_set
+      table[:columns].pluck(:name).flat_map do |name|
+        target = conventional_table(name) unless known.include?(name)
+        target ? [relation(table, [name], target, enforced: false)] : by_column.fetch(name, [])
+      end + composite
+    end
+
+    def relation(table, columns, foreign_table, enforced:)
+      Relation.new(table: table[:name], columns:, foreign_table:, enforced:, required: !nullable_columns[table[:name]].intersect?(columns), unique: unique?(table, columns))
+    end
+
+    def nullable_columns
+      @nullable_columns ||= all_tables.to_h { |table| [table[:name], table[:columns].select { |column| column[:nullable] }.to_set { |column| column[:name] }] }
     end
 
     # The table Rails' naming gives a column: account_id belongs to accounts
@@ -102,64 +125,74 @@ module BetterStructureSql
       @table_names ||= all_tables.to_set { |table| table[:name] }
     end
 
-    # Single-column foreign keys: [table, column] => referenced table
+    # @return [Hash<String, Set<Array(Array<String>, String)>>] Table => referencing columns and referenced table of each key
     def foreign_keys
       @foreign_keys ||= adapter.fetch_foreign_keys(connection).each_with_object({}) do |key, result|
-        columns, foreign_table = key[:definition] ? parse_foreign_key(key[:definition]) : key.values_at(:columns, :foreign_table)
-        result[[key[:table], columns.first]] ||= foreign_table if columns.one?
+        target = key[:columns] ? [key[:columns], key.values_at(:foreign_schema, :foreign_table).compact.join('.')] : parse_foreign_key(key[:definition])
+        (result[key[:table]] ||= Set.new) << target
       end
     end
 
-    # PostgreSQL reports a foreign key as text: FOREIGN KEY (a, b) REFERENCES t(c, d) ...
     def parse_foreign_key(definition)
-      columns, foreign_table = definition.match(/\AFOREIGN KEY \((.+?)\) REFERENCES ((?:"(?:[^"]|"")+"|[^\s(])+)/).captures
-      [columns.scan(/"(?:[^"]|"")+"|[^,\s]+/).map { |name| unquote(name) }, unquote(foreign_table)]
+      match = FOREIGN_KEY.match(definition)
+      [names_in(match[:columns], KEY_COLUMN), names_in(match[:table], IDENTIFIER).join('.')]
     end
 
-    def unique?(table, column)
-      table[:primary_key] == [column] || unique_columns.include?([table[:name], column]) ||
-        Array(table[:constraints]).any? { |constraint| constraint[:type] == :unique && constraint[:columns] == [column] }
+    # Whether no two rows have the same values in the columns: a key of some of them is enough
+    def unique?(table, columns)
+      @unique ||= Hash.new { |known, (name, set)| known[[name, set]] = unique_keys.fetch(name, []).any? { |key| (key - set).empty? } }
+      @unique[[table[:name], columns]]
     end
 
-    # Columns with a unique index of their own
-    def unique_columns
-      @unique_columns ||= adapter.fetch_indexes(connection).filter_map do |index|
-        column = index[:definition][UNIQUE_COLUMN, 1]
-        [index[:table], unquote(column)] if column
-      end.to_set
+    # @return [Hash<String, Array<Array<String>>>] Table => columns of each primary key, unique constraint and unique index
+    def unique_keys
+      @unique_keys ||= adapter.fetch_indexes(connection).each_with_object(declared_keys) do |index, result|
+        columns = index[:definition][UNIQUE_INDEX, :columns]
+        (result[index[:table]] ||= []) << names_in(columns, INDEX_COLUMN) if columns
+      end
     end
 
-    def unquote(name)
-      name.match?(/\A["`]/) ? name[1...-1].gsub(/(["`])\1/, '\1') : name
+    def declared_keys
+      all_tables.to_h do |table|
+        constraints = Array(table[:constraints]).select { |constraint| constraint[:type] == :unique }
+        [table[:name], [table[:primary_key], *constraints.pluck(:columns)].compact_blank]
+      end
+    end
+
+    # @param pattern [Regexp] What to find; its group, if it has one, is the name
+    def names_in(sql, pattern)
+      sql.scan(pattern).flatten.map { |name| SchemaDiff::ObjectKey.unquoted(name) }
     end
 
     def table_line(table)
       timestamps, columns = table[:columns].partition { |column| TIMESTAMPS.include?(column[:name]) }
-      parts = columns.map { |column| column_text(table, column) }
+      single, composite = relations_by_table[table[:name]].partition { |relation| relation.columns.one? }
+      relations = single.group_by { |relation| relation.columns.first }
+      parts = columns.map { |column| column_text(table, column, relations[column[:name]]) }
       parts << 'timestamps' if timestamps.size == TIMESTAMPS.size
-      parts.concat(timestamps.map { |column| column_text(table, column) }) if timestamps.one?
+      parts.concat(timestamps.map { |column| column_text(table, column, relations[column[:name]]) }) if timestamps.one?
+      parts.concat(composite.map { |relation| composite_text(relation) })
       comment = table_comment(table[:name])
 
       "**#{text(table[:name])}**#{" (#{text(comment)})" if comment}: #{parts.join(', ')}"
     end
 
-    def column_text(table, column)
+    def column_text(table, column, relations)
       name = column[:name]
       primary = Array(table[:primary_key]).include?(name)
-      marks = [('*' if primary), ('!' unless column[:nullable] || primary), ('=' if !primary && unique?(table, name))].join
-      relation = relations_by_column[[table[:name], name]]
-      return "#{text(name)}#{marks} #{relation.enforced ? '->' : '~>'} #{text(relation.foreign_table)}" if relation
+      marks = [('*' if primary), ('!' unless column[:nullable] || primary), ('=' if !primary && unique?(table, [name]))].join
+      return "#{text(name)}#{marks} #{text(column[:type])}" unless relations
 
-      "#{text(name)}#{marks} #{text(column[:type])}"
+      "#{text(name)}#{marks} #{relations.first.enforced ? '->' : '~>'} #{relations.map { |relation| text(relation.foreign_table) }.join(' and ')}"
+    end
+
+    def composite_text(relation)
+      "(#{relation.columns.map { |name| text(name) }.join(', ')}) -> #{text(relation.foreign_table)}"
     end
 
     # What the database says, on one line and not as Markdown or HTML. The [] of an array type means nothing in either
     def text(value)
       value.squish.gsub(/[\\`*<]|\[(?!\])/) { |character| "\\#{character}" }
-    end
-
-    def relations_by_column
-      @relations_by_column ||= all_relations.index_by { |relation| [relation.table, relation.column] }
     end
 
     # The MySQL adapter has comments only inside the table's options, as SQL
@@ -191,7 +224,7 @@ module BetterStructureSql
       one = relation.required ? '||' : '|o'
       many = relation.unique ? 'o|' : 'o{'
       line = relation.enforced ? '--' : '..'
-      "#{relation.foreign_table.inspect} #{one}#{line}#{many} #{relation.table.inspect} : #{relation.column.inspect}"
+      "#{relation.foreign_table.inspect} #{one}#{line}#{many} #{relation.table.inspect} : #{relation.columns.join(', ').inspect}"
     end
 
     def busiest_table

@@ -265,7 +265,14 @@ module BetterStructureSql
         #
         # A column the child lists as well (:local) says it all in CREATE TABLE, except what it does not have:
         # a default, or the NOT NULL that PostgreSQL 17 and older let a child drop.
+        #
+        # @raise [IntrospectionError] If a parent generates the column and the child does not
         def overrides(column, inherited)
+          if inherited[:generated] && !column[:generated]
+            raise IntrospectionError, "Column \"#{column[:table]}\".\"#{column[:name]}\" is not generated, but the column it inherits is. " \
+                                      'No statement creates such a table. Replace the column of the parent with an ordinary one, or drop it there'
+          end
+
           changes = {}
           changes[:default] = column[:default] if column[:default] != inherited[:default] && (column[:default].nil? || !column[:local])
           changes[:expression] = column[:generated][:expression] if !column[:local] && column[:generated] != inherited[:generated]

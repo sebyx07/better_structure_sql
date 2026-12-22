@@ -13,8 +13,10 @@ module BetterStructureSql
 
     # @param name [String] Object name; a routine without its arguments or an index without its table will do
     # @param object_type [String, nil] "table", "view", "function", ... (nil: whatever has that name)
-    # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database holding the stored versions
-    # @param versions [ActiveRecord::Relation<SchemaVersion>] Versions to look at: every one of them is parsed
+    # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] A database of the kind the versions were
+    #   dumped from: it only tells their SQL dialect
+    # @param versions [ActiveRecord::Relation<SchemaVersion>] Versions to look at, read over the connection of their
+    #   model: every one of them is parsed
     def initialize(name, object_type: 'table', connection: BetterStructureSql.connection, versions: SchemaVersion.all)
       @name = name
       @object_type = object_type
@@ -41,15 +43,17 @@ module BetterStructureSql
 
     # Holds the content of one version at a time, and the SQL of the object in two
     def walk
-      @entries = []
+      entries = []
       newer = nil
 
       versions.each do |id, created_at|
         objects = objects_in(id)
-        @entries.concat(entries_between(objects, newer)) if newer
+        entries.concat(entries_between(objects, newer)) if newer
         newer = { id:, created_at:, objects: }
       end
       @oldest_objects = newer ? newer[:objects] : {}
+      # Last: after an error half way, the next call starts again
+      @entries = entries
     end
 
     def versions
@@ -57,7 +61,7 @@ module BetterStructureSql
     end
 
     def objects_in(version_id)
-      content = SchemaVersion.where(id: version_id).pick(:content)
+      content = @versions.klass.where(id: version_id).pick(:content)
       SchemaDiff.objects(mentioning_name(SchemaDiff.statements(content, @dialect)), @dialect).select { |key, _| wanted?(key) }
     end
 

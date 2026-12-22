@@ -33,7 +33,7 @@ module BetterStructureSql
       #
       # @param path [String, Pathname] Schema file or directory, relative to Rails.root
       # @return [String]
-      # @raise [FileError] If there is no schema at that path
+      # @raise [FileError] If there is no schema at that path, or it cannot be read
       def read(path)
         full_path = Rails.root.join(path)
         return full_path.read if full_path.file?
@@ -42,6 +42,8 @@ module BetterStructureSql
         raise FileError, "No schema found at #{path}. Dump it first with: rails db:schema:dump_better" if files.empty?
 
         files.map { |file| full_path.join(file).read }.join("\n\n")
+      rescue SystemCallError => e
+        raise FileError, "Cannot read the schema at #{path}: #{e.message}"
       end
 
       # Dumps a database as the configuration says, without touching the schema on disk

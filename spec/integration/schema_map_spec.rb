@@ -63,6 +63,70 @@ RSpec.describe BetterStructureSql::SchemaMap do
       .to include("- **map_codes**: id* bigint, code= text, label text, active boolean, slug text\n")
   end
 
+  it 'marks the column of a unique index as unique, however the index sorts it' do
+    connection.add_index(:map_users, :map_team_id, unique: true, order: { map_team_id: :desc })
+
+    expect(lines).to include(a_string_including('map_team_id= ~> map_teams'), '  "map_teams" |o..o| "map_users" : "map_team_id"')
+  end
+
+  it 'takes the columns of a unique index from its list, not from its name' do
+    connection.execute('CREATE UNIQUE INDEX "by (map_team_id)" ON map_users (id)')
+
+    expect(lines).to include(a_string_including('map_team_id ~> map_teams'))
+  end
+
+  describe 'foreign keys of several columns' do
+    let(:tables) { %w[map_orders] }
+
+    before do
+      connection.execute('CREATE TABLE map_billing_accounts (tenant_id integer NOT NULL, id integer NOT NULL, PRIMARY KEY (tenant_id, id))')
+      connection.execute(<<~SQL)
+        CREATE TABLE map_orders (
+          id integer PRIMARY KEY, map_account_id integer NOT NULL, tenant_id integer NOT NULL, map_team_id integer,
+          FOREIGN KEY (tenant_id, map_account_id) REFERENCES map_billing_accounts (tenant_id, id)
+        )
+      SQL
+    end
+
+    it 'are one relation, and no name of their columns is taken for another' do
+      expect(lines).to include(a_string_ending_with('(tenant_id, map_account_id) -> map_billing_accounts'), '  "map_billing_accounts" ||--o{ "map_orders" : "tenant_id, map_account_id"')
+      expect(lines.grep(/map_orders/)).to include(a_string_matching(/map_account_id! int\w*, tenant_id! int\w*, map_team_id ~> map_teams, \(/i))
+      expect(lines.grep(/"map_accounts"/)).to eq([])
+    end
+
+    it 'are all there when two of them have the same columns' do
+      connection.execute('CREATE TABLE map_ledgers (tenant_id integer NOT NULL, id integer NOT NULL, PRIMARY KEY (tenant_id, id))')
+      connection.execute(<<~SQL)
+        CREATE TABLE map_entries (
+          id integer PRIMARY KEY, tenant_id integer NOT NULL, part_id integer NOT NULL, owner_id bigint,
+          FOREIGN KEY (tenant_id, part_id) REFERENCES map_billing_accounts (tenant_id, id), FOREIGN KEY (tenant_id, part_id) REFERENCES map_ledgers (tenant_id, id),
+          FOREIGN KEY (owner_id) REFERENCES map_teams (id), FOREIGN KEY (owner_id) REFERENCES map_accounts (id)
+        )
+      SQL
+      lines = described_class.new(connection, tables: %w[map_entries]).to_s.lines.map(&:chomp)
+
+      expect(lines).to include('  "map_billing_accounts" ||--o{ "map_entries" : "tenant_id, part_id"', '  "map_ledgers" ||--o{ "map_entries" : "tenant_id, part_id"',
+                               a_string_matching(/owner_id -> (map_teams and map_accounts|map_accounts and map_teams), /))
+    end
+
+    it 'are unique when some of their columns are' do
+      connection.add_index(:map_orders, %i[map_account_id tenant_id], unique: true)
+
+      expect(lines).to include('  "map_billing_accounts" ||--o| "map_orders" : "tenant_id, map_account_id"')
+    end
+  end
+
+  it 'reads any name in a foreign key' do
+    skip 'Not PostgreSQL' unless connection.adapter_name == 'PostgreSQL'
+
+    connection.execute(<<~SQL)
+      CREATE TABLE "map ""odd"", (one)" (id integer PRIMARY KEY);
+      CREATE TABLE map_lines ("a, b\n) c" integer REFERENCES "map ""odd"", (one)" (id));
+    SQL
+
+    expect(described_class.new(connection, tables: %w[map_lines]).to_s).to include('- **map_lines**: a, b ) c -> map "odd", (one)')
+  end
+
   it 'draws the relations, dotted when only the column name says so' do
     expect(lines).to include('erDiagram', '  "map_accounts" ||--o{ "map_users" : "map_account_id"', '  "map_teams" |o..o{ "map_users" : "map_team_id"')
   end

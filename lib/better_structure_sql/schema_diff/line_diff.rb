@@ -13,13 +13,11 @@ module BetterStructureSql
 
       # @param old_lines [Array<String>]
       # @param new_lines [Array<String>]
-      # @yieldparam line [String]
-      # @yieldreturn [Object] What to compare instead of the line itself
-      def initialize(old_lines, new_lines, &)
+      # @param keys [Array(Array, Array)] What to compare instead of the old and the new lines themselves
+      def initialize(old_lines, new_lines, keys: [old_lines, new_lines])
         @old_lines = old_lines
         @new_lines = new_lines
-        @old_keys = block_given? ? old_lines.map(&) : old_lines
-        @new_keys = block_given? ? new_lines.map(&) : new_lines
+        @old_keys, @new_keys = keys
       end
 
       # @return [Array<Line>] Every line of both texts, in order; context lines as in the new text

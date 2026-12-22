@@ -5,8 +5,8 @@ module BetterStructureSql
     # Tells whether a column type changed to one that cannot hold every value of the old one
     #
     # Only what this table knows: whole numbers with a smaller range, shorter strings, binaries
-    # and bit strings, fewer numeric digits, fewer fractional seconds, enums and sets that lost
-    # a value, and conversions that round or cut. Any other change is not judged.
+    # and bit strings, fewer numeric digits, numbers that lost their sign, fewer fractional seconds,
+    # enums and sets that lost a value, and conversions that round or cut. Any other change is not judged.
     module TypeChange
       INTEGER_BITS = { 'tinyint' => 8, 'smallint' => 16, 'mediumint' => 24, 'integer' => 32, 'bigint' => 64 }.freeze
 
@@ -48,19 +48,22 @@ module BetterStructureSql
           return false if old_type == new_type || dialect == :sqlite
           return lossy?(old_type.delete_suffix('[]'), new_type.delete_suffix('[]'), dialect) if [old_type, new_type].all? { |type| type.end_with?('[]') }
 
-          old = parse(old_type)
-          new = parse(new_type)
-          LOSSY[old.name]&.include?(new.name) || smaller?(old, new, dialect)
+          old, new = [old_type, new_type].map { |type| parse(type, dialect) }
+          LOSSY[old.name]&.include?(new.name) || loses_sign?(old, new) || smaller?(old, new, dialect)
         end
 
         private
 
-        def parse(type)
+        def parse(type, dialect)
           arguments = type[/\((.*)\)/m, 1].to_s
           words = type.sub(/\(.*\)/m, '').gsub(/\s+/, ' ')
           name = words.sub(/ unsigned\b.*/, '').strip
           Type.new(name: ALIASES.fetch(name, name), numbers: arguments.scan(/-?\d+/).map(&:to_i),
-                   values: arguments.scan(ObjectKey::SINGLE_QUOTED), unsigned: words.include?(' unsigned'))
+                   values: arguments.scan(Definition::PATTERNS.fetch(dialect).string), unsigned: words.include?(' unsigned'))
+        end
+
+        def loses_sign?(old, new)
+          new.unsigned && !old.unsigned && (old.name == 'numeric' || FLOAT_DIGITS.key?(old.name) || INTEGER_BITS.key?(old.name))
         end
 
         # Whether the new type holds the same kind of value, but not all of the old ones

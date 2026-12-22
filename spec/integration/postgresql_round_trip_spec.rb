@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'rails_helper'
+require 'better_structure_sql/schema_merge'
 require_relative '../support/postgresql_catalog'
 
 # Ground truth for the PostgreSQL dump: build a rich schema, dump it, load the
@@ -167,6 +168,17 @@ RSpec.describe 'PostgreSQL dump round-trip' do
       expect_emitted_array_checks(first_dump.values_at(*first_dump.keys.grep(%r{\A05_tables/})).join("\n"))
       expect_matching_catalogs(source, target)
     end
+  end
+
+  # Nothing in a dump may be unknown to the merge driver, or it could not merge that file
+  it 'gives the same dump when it is merged with itself' do
+    dump(RoundTripSourceRecord.connection)
+    sql = File.read(config.output_path)
+
+    merge = BetterStructureSql::SchemaMerge.for('structure.sql', sql, sql, sql)
+
+    expect(merge.conflicts).to eq([])
+    expect(merge.to_s).to eq(sql)
   end
 
   it 'restores the catalog table mode when a temporary table shadows its name' do

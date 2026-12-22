@@ -132,6 +132,16 @@ RSpec.describe 'schema diff rake tasks' do
         .to eq([2, '', "Could not verify the schema: No schema found at db/structure.sql. Dump it first with: rails db:schema:dump_better\n"])
     end
 
+    it 'exits 2 for a schema it may not read' do
+      skip 'root can read everything' if Process.uid.zero?
+
+      temp_dir.join('db').mkpath
+      temp_dir.join('db/structure.sql').write('')
+      temp_dir.join('db/structure.sql').chmod(0)
+
+      expect(invoke('db:schema:verify')).to match([2, '', %r{\ACould not verify the schema: Cannot read the schema at db/structure.sql: Permission denied}])
+    end
+
     it 'exits 2 for a Ruby schema' do
       config.output_path = 'db/schema.rb'
 
@@ -255,6 +265,12 @@ RSpec.describe 'schema diff rake tasks' do
       expect(output).to match(/\A--- version #{second.id}, .*\n\+\+\+ version #{third.id}, .*\n\nSchema changes: 1 added\n\nadded table posts\n/)
     end
 
+    it 'passes over newer Ruby schemas by default' do
+      store_version('ActiveRecord::Schema.define {}', format_type: 'rb')
+
+      expect(invoke('db:schema:diff')).to match([1, /\A--- version #{second.id}, .*\n\+\+\+ version #{third.id}, /, ''])
+    end
+
     it 'compares two given versions in the given order' do
       status, output, = invoke('db:schema:diff', third.id.to_s, first.id.to_s)
 
@@ -294,11 +310,11 @@ RSpec.describe 'schema diff rake tasks' do
     it 'exits 2 and says how to go on with fewer than two versions' do
       BetterStructureSql::SchemaVersion.where.not(id: first.id).delete_all
       expect(invoke('db:schema:diff'))
-        .to eq([2, '', "Could not compare schemas: Needs two stored versions, found only #{first.id}. Compare it with the database: rails \"db:schema:diff[#{first.id}]\"\n"])
+        .to eq([2, '', "Could not compare schemas: Needs two stored SQL versions, found only #{first.id}. Compare it with the database: rails \"db:schema:diff[#{first.id}]\"\n"])
 
       BetterStructureSql::SchemaVersion.delete_all
       Rake::Task['db:schema:diff'].reenable
-      expect(invoke('db:schema:diff')).to eq([2, '', "Could not compare schemas: Needs two stored versions, found 0. Store one with: rails db:schema:store\n"])
+      expect(invoke('db:schema:diff')).to eq([2, '', "Could not compare schemas: Needs two stored SQL versions, found 0. Store one with: rails db:schema:store\n"])
     end
 
     it 'exits 2 and says how to create the versions table when there is none' do

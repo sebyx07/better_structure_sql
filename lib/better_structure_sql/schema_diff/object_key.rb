@@ -93,10 +93,11 @@ module BetterStructureSql
         object_type == MIGRATIONS
       end
 
-      # @param text [String] Name as a person types it: without the arguments of a routine or the table of an index
+      # @param text [String] Name as a person types it: without the quotes it needs in SQL, the arguments of a
+      #   routine or the table of an index
       # @return [Boolean] Whether the text names this object
       def named?(text)
-        name == text || name.start_with?("#{text}(", "#{text} on ")
+        [text, %("#{text.gsub('"', '""')}")].any? { |written| name == written || name.start_with?("#{written}(", "#{written} on ") }
       end
 
       class << self

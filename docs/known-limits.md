@@ -15,7 +15,7 @@ What a dump leaves out on purpose, and the few cases that do not work. `rails db
 | Base types, operators, operator classes, casts, languages of your own | No generator. An extension that owns them recreates them |
 | Invalid indexes, left behind by a failed `CREATE INDEX CONCURRENTLY` | They do nothing. Drop them |
 | Comments on extensions and on the schema `public` | The text of an extension's comment comes with the version installed on the server, so the dump would differ between machines |
-| Your own indexes, constraints, policies and rules on a table of an extension; a comment on your trigger there, and a trigger there that calls a built-in function or one of the extension | PostgreSQL does not record that they are yours. Triggers that call a function of your own are dumped |
+| Your own indexes, constraints and rules on a table of an extension; a comment on your trigger there, and a trigger there that calls a built-in function or one of the extension | PostgreSQL does not record that they are yours. Triggers that call a function of your own are dumped |
 | `DEPENDS ON EXTENSION` of a function, index, trigger or materialized view | Not supported. Without it `DROP EXTENSION` leaves the object in place. Run the `ALTER ... DEPENDS ON EXTENSION` again after a load |
 | Your changes to a text search object of PostgreSQL itself or of an extension | Only objects of your own are dumped. Create a copy: `CREATE TEXT SEARCH CONFIGURATION ... (COPY = ...)` |
 | What you removed from an extension or changed in it, such as a policy or a function | `CREATE EXTENSION` creates it again as the extension has it |
@@ -34,10 +34,10 @@ What a dump leaves out on purpose, and the few cases that do not work. `rails db
 | PostgreSQL: a column default or check that names an index as a constant, `'index_name'::regclass` | Indexes are created after the tables. Tables, views and sequences work |
 | PostgreSQL: a view or a column default that calls `f()`, when an overload whose arguments all have defaults, such as `f(a text DEFAULT 'x')`, was created later | The text of the call is ambiguous now. The existing object still works, because it keeps the function it was created with, but its definition cannot be run again, not from a `pg_dump` dump either |
 | PostgreSQL: an index, a generated column or a later check that calls an SQL function, when that function calls one with a table's row type as argument, and its body is a string | PostgreSQL does not record what a string body calls. Write the body as `BEGIN ATOMIC ... END`, which it does record |
-| An inheritance child of several parents, when a column is generated in only one of them | PostgreSQL refuses to create such a child. A `pg_dump` dump does not load either |
-| An inheritance child whose parent has a `CHECK` on the whole row that calls a function needing the table | The check can only be added later |
+| An inheritance child of several parents, when a column is generated in only one of them | PostgreSQL refuses to create such a child. A `pg_dump` dump does not load either. When a parent generates the column and the child does not, the dump stops and names it |
 | A table of your own named like a system catalog of PostgreSQL, such as `pg_user` or `pg_stats`, with a serial key or anything else that needs an `ALTER TABLE` | The statement reaches the system catalog first. PostgreSQL keeps the prefix `pg_` for itself: rename the table |
-| A default that is not ASCII on a column of the internal type `"char"`, on PostgreSQL 14 and 15 | The dump itself stops: the server stores half a character and returns invalid text |
+| A default that is not ASCII on a column of the internal type `"char"`, on PostgreSQL 14 | The dump itself stops: the server stores half a character and returns invalid text |
+| MySQL: a `CHECK` with a character that is not ASCII in a string, created over a connection with `encoding: latin1` | The server prints the string as `_latin1x'e9'` and cannot read that itself. Create the check again over `utf8mb4` |
 | MySQL: an `ENUM` column whose `DEFAULT` has a character of four bytes, such as an emoji | The server prints the value as `?` in the list and correctly in the default, so the two no longer match |
 | An SQLite table named like a table-valued PRAGMA function, such as `pragma_table_xinfo` | The dump itself stops: SQLite reads the table instead of calling the function |
 | An FTS4 table on SQLite with `content="t"`, no columns of its own, and a name before `t` | SQLite needs `t` first. FTS5 works |
@@ -69,7 +69,6 @@ What a dump leaves out on purpose, and the few cases that do not work. `rails db
 | MySQL and MariaDB: an event without `STARTS`, or with one in the very second it was created | It counts from the load, so `EVERY 1 WEEK` can run on another weekday. Write a `STARTS` at any other time to fix the day |
 | MySQL and MariaDB: a view that calls a stored function named like a built-in one, `app.abs(id)` | It calls the built-in function: a dump cannot name the database. Rename the function |
 | MySQL and MariaDB: a view with `WITH users AS (...)` that also reads the table, as `app.users` | It reads the `WITH` query both times. Give that query another name |
-| MySQL: a string in a `CHECK` on a `latin1` column | Its character set prefix, `_utf8mb4'...'` or `_latin1'...'`, once |
 | MySQL over a connection with `encoding: latin1`: a value that is not ASCII in `PARTITION BY LIST COLUMNS` | It comes back garbled. Dump over `utf8mb4`, the default of Rails. MySQL 8.4 cannot even describe a table with a `CHECK` on a column whose name is not ASCII there: the dump stops |
 
 ## Between server versions
@@ -91,6 +90,7 @@ Use the same major version in development, CI and production, and none of this s
 - SQLite stores Rails' query log tags (`config.active_record.query_log_tags_enabled`) inside the text of indexes and views, so they show up in the dump: `/*application='Blog'*/`.
 - PostgreSQL: a default of type `money` is printed in the server's own currency format (`lc_monetary`), so it differs between servers with another locale.
 - A schema with more than 65,534 objects cannot be stored as a schema version in the one-file-per-object layout.
+- With `config.active_record.table_name_prefix` or `_suffix` set, schema versions cannot be stored: the generated migration creates the table with the prefix, and the gem looks for it without.
 - Two dumps into one directory at the same time wait for each other, except on Windows: there they can remove each other's files. The next dump repairs that.
 - A `COMMIT` in a hand-written PostgreSQL file is obeyed: what comes before it stays when the load fails later.
 - A load that fails is undone on SQLite, except for the PRAGMAs the dump starts with, on PostgreSQL per 500 statements, and not at all on MySQL.
