@@ -53,8 +53,8 @@ module BetterStructureSql
         case old.object.object_type
         when 'extension' then [named(old).with(words: Set[])] # nothing in a dump tells what an extension provides
         when 'setting' then [named(old).with(words: Set[], only: STORED_CODE)]
-        # MySQL needs one for a column that is AUTO_INCREMENT
-        when 'index' then [named(old), *indexed_columns(old).map { |touched| @dialect == :mysql ? touched.with(only: [*touched.only, 'table']) : touched }]
+        # MySQL needs one for a column that is AUTO_INCREMENT, and SQLite has the foreign keys in the tables
+        when 'index' then [named(old), *indexed_columns(old).map { |touched| @dialect == :postgresql ? touched : touched.with(only: [*touched.only, 'table']) }]
         when 'table' then new && !@changes.taken_over?(old) ? taken_elements(old, new) : [named(old)]
         when 'type' then new && labels(old).any? && labels(old) == labels(new) & labels(old) ? [] : [named(old)]
         when *Names::ROUTINES then new && old.text[SIGNATURE] && old.text[SIGNATURE] == new.text[SIGNATURE] ? [] : [named(old)]

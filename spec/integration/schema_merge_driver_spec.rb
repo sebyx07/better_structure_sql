@@ -111,6 +111,13 @@ RSpec.describe 'better_structure_sql merge-driver' do
       expect(Dir.children(repository)).to match_array(%w[.git .gitattributes structure.sql BASE OURS THEIRS])
     end
 
+    it 'tells git about a conflict also when nobody can read what it is' do
+      { 'OURS' => 'text', 'THEIRS' => 'uuid' }.each { |name, type| File.write(File.join(repository, name), files['BASE'].sub('bigint', type)) }
+      _output, status = Open3.capture2e("#{documented_driver[/\A.+merge-driver /]}BASE OURS THEIRS 2>&-", chdir: repository)
+
+      expect(status.exitstatus).to eq(100)
+    end
+
     it 'leaves ours alone when the result cannot be written' do
       skip 'root may write everywhere' if Process.uid.zero?
 

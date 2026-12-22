@@ -524,7 +524,7 @@ RSpec.describe BetterStructureSql::SchemaDiff do
     {
       'int unsigned' => 'int', 'int' => 'bigint unsigned', 'longtext' => 'text', 'text' => 'varchar(255)', 'datetime(6)' => 'datetime',
       "enum('a','b')" => "enum('a')", "enum('do not ship','done')" => "enum('do not ship')", "enum('--x','b')" => "enum('--x')",
-      "enum('A','b')" => "enum('a','b')", "enum('on  hold','on hold')" => "enum('on hold')", 'decimal(10,2)' => 'decimal(10,2) unsigned',
+      "enum('A','b')" => "enum('a','b')", "enum('it\\'s','b')" => "enum('it\\'d','b')", "enum('on  hold','on hold')" => "enum('on hold')", 'decimal(10,2)' => 'decimal(10,2) unsigned',
       'double' => 'double unsigned', 'mediumint(8)' => 'smallint(6)', 'varbinary(20)' => 'binary(10)'
     }.each do |old_type, new_type|
       it "flags #{old_type} to #{new_type} on MySQL" do

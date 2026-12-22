@@ -404,9 +404,9 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       let(:policy)    { %(CREATE POLICY "a" ON "public"."users"\n  USING ((SELECT public.gate()));) }
       let(:functions) { { 'one' => 'true', 'two' => 'true', 'gate' => 'public.one() AND public.two()' } }
 
-      def schema(policies: [policy], views: [], tables: users, **changed)
+      def schema(policies: [policy], views: [], tables: users, types: [], **changed)
         bodies = functions.merge(changed.transform_keys(&:to_s)).sort
-        dump(functions: bodies.map { |name, body| function(name, '', body).sub('integer', 'boolean') }, tables:, views:,
+        dump(types:, functions: bodies.map { |name, body| function(name, '', body).sub('integer', 'boolean') }, tables:, views:,
              policies: [*tables.map { |sql| "ALTER TABLE \"public\".#{sql[/"\w+"/]} ENABLE ROW LEVEL SECURITY;" }, *policies])
       end
 
@@ -476,6 +476,17 @@ RSpec.describe BetterStructureSql::SchemaMerge do
         end
       end
 
+      it 'counts the types and dynamic calls of a policy, too' do
+        reading = %(CREATE POLICY "b" ON "public"."users"\n  AS RESTRICTIVE\n  USING (((cardinality(enum_range(NULL::mood)) > 2) OR (tenant = 1)));)
+        old, new = ["'sad', 'ok'", "'sad', 'ok', 'glad'"].map { |labels| ["CREATE TYPE \"mood\" AS ENUM (#{labels});"] }
+        expect_conflict(schema(policies: [policy, reading], types: old), schema(policies: [policy, reading], types: new), schema(policies: [reading], types: old),
+                        'type mood', 'policy a on users')
+
+        functions['gate'] = "public.run(current_setting('app.check')"
+        functions['run'] = 'EXECUTE name'
+        expect_conflict(schema(policies: [policy, reading]), schema(policies: [policy, reading], one: 'false'), schema(policies: [policy]), 'function one()', 'policy b on users')
+      end
+
       it 'is a conflict when one side adds a column to a table whose whole rows a policy reads, and the other one drops another policy' do
         whole = %(CREATE POLICY "b" ON "public"."users"\n  AS RESTRICTIVE\n  USING ((NOT (users.* IS NOT NULL)));)
         with_column = [table('users', '"tenant" integer', '"nothing" integer GENERATED ALWAYS AS (NULL::integer) STORED')]
@@ -500,7 +511,7 @@ RSpec.describe BetterStructureSql::SchemaMerge do
   end
 
   it 'is a conflict when each side dropped another one of two equal indexes: a foreign key may need one of them' do
-    indexes = %w[a b].map { |name| index(name, 'users', 'id', 'UNIQUE INDEX') }
+    indexes = [index('a', 'users', 'id', 'UNIQUE INDEX'), index('b', 'users', 'id', 'UNIQUE INDEX').sub('(id)', '(id) INCLUDE (email)')]
 
     expect_conflict(dump(indexes:), dump(indexes: indexes.first(1)), dump(indexes: indexes.last(1)), 'index a on users', 'index b on users')
     expect(merge(dump(indexes:), dump(indexes: indexes.first(1)), dump(indexes: indexes.first(1))).to_s).to eq(dump(indexes: indexes.first(1)))
@@ -812,6 +823,14 @@ RSpec.describe BetterStructureSql::SchemaMerge do
 
   describe 'SQLite' do
     def dump(*tables) = "PRAGMA foreign_keys = ON;\n\n#{super(tables:)}"
+
+    it 'is a conflict when one side drops the unique index a new foreign key of the other one needs' do
+      parents = table('parents', '"code" text')
+      index = 'CREATE UNIQUE INDEX "by_code" ON "parents" ("code");'
+      base = "#{dump(parents).chomp}\n\n-- Indexes\n\n#{index}\n"
+
+      expect_conflict(base, dump(parents), base.sub(parents, "#{table('children', '"code" text REFERENCES parents("code")')}\n\n#{parents}"), 'table children')
+    end
 
     it 'is a conflict when each side dropped one of two indexes with the same columns, in any order' do
       with_index = ->(*indexes) { [dump(table('t', '"a" integer', '"b" integer')).chomp, *('-- Indexes' if indexes.any?), *indexes].join("\n\n").concat("\n") }

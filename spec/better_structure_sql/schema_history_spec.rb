@@ -70,6 +70,12 @@ RSpec.describe BetterStructureSql::SchemaHistory do
     expect(summary(described_class.new('order-items'))).to eq([[second.id, :added, 'table', '"order-items"']])
   end
 
+  it 'finds a MySQL object whose name needs quotes, too' do
+    key = BetterStructureSql::SchemaDiff::ObjectKey.of('CREATE TABLE `order-items` (`id` bigint);', :mysql)
+
+    expect(%w[order-items order].map { |name| key.named?(name) }).to eq([true, false])
+  end
+
   it 'starts again after an error half way, instead of reporting what it had' do
     second = store(posts, users).last
     history = described_class.new('users')

@@ -23,12 +23,15 @@ module BetterStructureSql
 
       # Types that matter to the other tables of an inheritance tree
       INHERITED = %w[table partition constraint index].freeze
-      INDEX_ORDER = / (?:ASC|DESC|NULLS (?:FIRST|LAST))\b/
+      # What two indexes on the same columns can differ in
+      INDEX_OPTIONS = / (?:(?:ASC|DESC|NULLS (?:FIRST|LAST))\b|INCLUDE \([^)]*\))/
       # Types that a policy can use, and that show other rows with another text
       QUERIES = [*Names::ROUTINES, 'view', 'materialized view'].freeze
       # Stands among the words of a policy that may use whole rows. No name is a word with a space
       WHOLE_ROWS = Set['whole rows'].freeze
       GENERATED = /\bGENERATED ALWAYS AS \(/
+      # The same for what gives a policy the values it compares
+      VALUES = %w[type domain sequence collation].freeze
       # Types that decide together who sees which rows of a table
       ROW_SECURITY = ['policy', 'row level security', 'forced row level security'].freeze
       INHERITANCE = /\b(?:PARTITION OF|INHERITS \()\s*(#{SchemaDiff::ObjectKey::NAME}(?:, #{SchemaDiff::ObjectKey::NAME})*)/
@@ -264,7 +267,9 @@ module BetterStructureSql
       def secured_tables(side, entry)
         case entry.object.object_type
         when *ROW_SECURITY then [table_of(entry), *tables_secured_with(table_of(entry))].uniq
-        when *QUERIES then tables_secured_with(Names.words_of(entry.object))
+        # A function may put together the name it calls, for EXECUTE
+        when *QUERIES then [Names.words_of(entry.object), Set['execute']].flat_map { |name| tables_secured_with(name) }.uniq
+        when *VALUES then tables_secured_with(Names.words_of(entry.object))
         when 'table' then side.new?(entry) ? [] : tables_secured_with_columns(side, entry)
         else []
         end
@@ -338,7 +343,7 @@ module BetterStructureSql
       def equal_indexes
         columns = @dialect == :mysql ? /\([^,)]*/ : /\(.*/m # those of a foreign key may stand in another order
         ours, theirs = @own.map do |side|
-          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [table_of(entry), Names.words(entry.text[columns].to_s.gsub(INDEX_ORDER, ''))] }
+          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [table_of(entry), Names.words(entry.text[columns].to_s.gsub(INDEX_OPTIONS, ''))] }
         end
         (ours.keys & theirs.keys).each do |index|
           [*ours[index], *theirs[index]].each { |entry| dispute(entry, 'the other side dropped an equal one') }

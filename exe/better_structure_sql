@@ -36,7 +36,11 @@ end
 abort usage unless command == 'merge-driver' && theirs
 
 # Not Kernel#warn, which says nothing under RUBYOPT=-W0
-report = ->(message) { $stderr.write("#{message}\n") }
+report = lambda do |message|
+  $stderr.write("#{message}\n")
+rescue IOError, SystemCallError
+  # Nobody reads it. The exit status still tells git what happened
+end
 
 begin
   require 'tempfile'

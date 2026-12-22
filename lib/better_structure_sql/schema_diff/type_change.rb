@@ -48,19 +48,18 @@ module BetterStructureSql
           return false if old_type == new_type || dialect == :sqlite
           return lossy?(old_type.delete_suffix('[]'), new_type.delete_suffix('[]'), dialect) if [old_type, new_type].all? { |type| type.end_with?('[]') }
 
-          old = parse(old_type)
-          new = parse(new_type)
+          old, new = [old_type, new_type].map { |type| parse(type, dialect) }
           LOSSY[old.name]&.include?(new.name) || loses_sign?(old, new) || smaller?(old, new, dialect)
         end
 
         private
 
-        def parse(type)
+        def parse(type, dialect)
           arguments = type[/\((.*)\)/m, 1].to_s
           words = type.sub(/\(.*\)/m, '').gsub(/\s+/, ' ')
           name = words.sub(/ unsigned\b.*/, '').strip
           Type.new(name: ALIASES.fetch(name, name), numbers: arguments.scan(/-?\d+/).map(&:to_i),
-                   values: arguments.scan(ObjectKey::SINGLE_QUOTED), unsigned: words.include?(' unsigned'))
+                   values: arguments.scan(Definition::PATTERNS.fetch(dialect).string), unsigned: words.include?(' unsigned'))
         end
 
         def loses_sign?(old, new)
