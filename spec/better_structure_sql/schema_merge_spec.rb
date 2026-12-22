@@ -475,6 +475,14 @@ RSpec.describe BetterStructureSql::SchemaMerge do
           expect_conflict(*versions.map { |policies, columns| schema(policies:, tables: tables[*columns]) }, 'table memberships', 'policy a on users')
         end
       end
+
+      it 'is a conflict when one side adds a column to a table whose whole rows a policy reads, and the other one drops another policy' do
+        whole = %(CREATE POLICY "b" ON "public"."users"\n  AS RESTRICTIVE\n  USING ((NOT (users.* IS NOT NULL)));)
+        with_column = [table('users', '"tenant" integer', '"nothing" integer GENERATED ALWAYS AS (NULL::integer) STORED')]
+        versions = [{ policies: [policy, whole] }, { policies: [policy, whole], tables: with_column }, { policies: [whole] }]
+
+        expect_conflict(*versions.map { |change| schema(**change) }, 'table users', 'policy a on users')
+      end
     end
 
     it 'is not one for a new column, which no policy of the other side knows' do

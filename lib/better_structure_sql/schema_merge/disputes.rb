@@ -26,6 +26,8 @@ module BetterStructureSql
       INDEX_ORDER = / (?:ASC|DESC|NULLS (?:FIRST|LAST))\b/
       # Types that a policy can use, and that show other rows with another text
       QUERIES = [*Names::ROUTINES, 'view', 'materialized view'].freeze
+      # Stands among the words of a policy that may use whole rows. No name is a word with a space
+      WHOLE_ROWS = Set['whole rows'].freeze
       GENERATED = /\bGENERATED ALWAYS AS \(/
       # Types that decide together who sees which rows of a table
       ROW_SECURITY = ['policy', 'row level security', 'forced row level security'].freeze
@@ -268,11 +270,11 @@ module BetterStructureSql
         end
       end
 
-      # The tables with a policy that uses a column of the table that is not what it was. NATURAL JOIN uses all of them
-      # without their names, new ones too, and a generated column can matter to others
+      # The tables with a policy that uses a column of the table that is not what it was, or whole rows of it: then
+      # new columns count, too
       def tables_secured_with_columns(side, table)
-        names = side.changed_columns(table).map { |column| column.text.match?(GENERATED) ? Set[] : Names.words(column.name) }
-        [Set['natural'], *names].flat_map { |words| tables_secured_with(table_of(table) | words) }.uniq
+        names = side.changed_columns(table).map { |column| Names.words(column.name) }
+        [WHOLE_ROWS, *names].flat_map { |words| tables_secured_with(table_of(table) | words) }.uniq
       end
 
       # The tables with a policy that uses the name
@@ -310,10 +312,17 @@ module BetterStructureSql
 
       def query_of(entry)
         case entry.object.object_type
-        when 'policy' then [table_of(entry), Names.words(entry.text), true]
+        when 'policy' then [table_of(entry), words_and_rows(entry), true]
         when 'table' then [table_of(entry), generated_words(entry), false] if entry.text.match?(GENERATED)
-        when *QUERIES then [Names.words_of(entry.object), Names.words(entry.text), false]
+        when *QUERIES then [Names.words_of(entry.object), words_and_rows(entry), false]
         end
+      end
+
+      # PostgreSQL prints the whole row of a table as "users.*", and names the columns of a NATURAL JOIN. The body of
+      # a function is as it was written, so anything may be in there
+      def words_and_rows(entry)
+        words = Names.words(entry.text)
+        Names::ROUTINES.include?(entry.object.object_type) || entry.text.include?('.*') ? words | WHOLE_ROWS : words
       end
 
       def generated_words(table)
