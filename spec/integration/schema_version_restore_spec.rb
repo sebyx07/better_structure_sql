@@ -150,24 +150,24 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
     expect(connection.views).to include('bss_restore_one', 'bss_restore_two')
   end
 
-  it 'refuses a multi-file version with an unusable archive before the purge, and says how to restore its text' do
+  it 'refuses a multi-file version whose archive is not its text before the purge, and says what to do with the text' do
     version = dump_and_store('db/schema')
     drift_from_stored_schema
+    other_table = BetterStructureSql::ZipGenerator.create_from_file_map('05_tables/a.sql' => 'CREATE TABLE a (id bigint);')
     without_sql = BetterStructureSql::ZipGenerator.create_from_file_map('structure.txt' => 'notes')
 
-    [version.zip_archive[0, 200], without_sql].each do |zip_archive|
+    {
+      version.zip_archive[0, 200] => /Invalid ZIP archive/, other_table => /holds other files than its text/,
+      without_sql => /holds other files than its text/, nil => /it has no ZIP archive/
+    }.each do |zip_archive, reason|
       version.update!(zip_archive:)
 
       expect { BetterStructureSql::SchemaVersions.restore(version) }
-        .to raise_error(BetterStructureSql::SchemaVersionError, /archive of schema version #{version.id} is damaged.*The database was not changed.*update!\(zip_archive: nil\)/)
+        .to raise_error(BetterStructureSql::SchemaVersionError, /version #{version.id} is damaged.*Save it with File\.write.*The database was not changed/) { |error|
+          expect(error.message).to match(reason)
+        }
       expect(connection.select_values('SELECT title FROM bss_restore_posts')).to eq(['lost'])
     end
-
-    version.update!(zip_archive: nil)
-    restore(version)
-
-    expect(connection.tables).to include('bss_restore_posts')
-    expect(connection.tables).not_to include('bss_restore_drift')
   end
 
   describe 'into another database' do

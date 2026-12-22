@@ -31,21 +31,38 @@ module BetterStructureSql
     class ZipError < Error; end
 
     class << self
-      # Create ZIP from existing directory
-      # @param dir_path [String, Pathname] The directory path
-      # @return [String] ZIP file binary data
-      # @raise [ZipError] if the directory holds more files than an archive can
-      def create_from_directory(dir_path)
-        names = Dir.glob('**/*', base: dir_path).select { |name| File.file?(File.join(dir_path, name)) }
-        write_zip(names) { |name| File.binread(File.join(dir_path, name)) }
-      end
-
       # Create ZIP from file map (path => content hash)
       # @param file_map [Hash<String, String>] Hash of relative paths to content
       # @return [String] ZIP file binary data
       # @raise [ZipError] if there are more files than an archive can hold
       def create_from_file_map(file_map)
-        write_zip(file_map.keys.sort) { |name| file_map.fetch(name) }
+        if file_map.size > MAX_FILES_IN_ZIP
+          raise ZipError, "Too many files for a ZIP archive: #{file_map.size} (max #{MAX_FILES_IN_ZIP}). " \
+                          'Dump into fewer files: config.file_layout = :chunked, or a higher config.max_lines_per_file'
+        end
+
+        buffer = Zip::OutputStream.write_buffer do |zip|
+          file_map.sort.each do |name, content|
+            entry = Zip::Entry.new('', name)
+            entry.time = ENTRY_TIME
+            zip.put_next_entry(entry)
+            zip.write(content)
+          end
+        end
+        buffer.string
+      end
+
+      # Read an archive into memory
+      # @param zip_binary [String] ZIP file binary data
+      # @return [Hash<String, String>] Contents of the files by their paths, as binary strings
+      # @raise [ZipError] if the ZIP is unreadable, exceeds the safety limits or contains an unsafe entry
+      def read(zip_binary)
+        remaining_bytes = MAX_UNCOMPRESSED_SIZE
+        safe_entries(zip_binary).to_h do |entry|
+          content = ''.b
+          remaining_bytes -= inflate(entry, remaining_bytes) { |chunk| content << chunk }
+          [entry.name, content]
+        end
       end
 
       # Extract ZIP to directory
@@ -76,23 +93,6 @@ module BetterStructureSql
       end
 
       private
-
-      def write_zip(names)
-        if names.size > MAX_FILES_IN_ZIP
-          raise ZipError, "Too many files for a ZIP archive: #{names.size} (max #{MAX_FILES_IN_ZIP}). " \
-                          'Dump into fewer files: config.file_layout = :chunked, or a higher config.max_lines_per_file'
-        end
-
-        buffer = Zip::OutputStream.write_buffer do |zip|
-          names.each do |name|
-            entry = Zip::Entry.new('', name)
-            entry.time = ENTRY_TIME
-            zip.put_next_entry(entry)
-            zip.write(yield(name))
-          end
-        end
-        buffer.string
-      end
 
       # @return [Array<Zip::Entry>] The files of an archive that passed every check
       def safe_entries(zip_binary)

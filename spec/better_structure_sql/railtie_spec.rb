@@ -151,6 +151,12 @@ RSpec.describe BetterStructureSql::Railtie do
         expect(watcher).to be_updated
       end
 
+      it 'sees a dump that changed only the header' do
+        write_dump('_header.sql' => 'SET search_path TO public;')
+
+        expect(watcher).to be_updated
+      end
+
       it 'stays quiet when a dump changed nothing' do
         write_dump('05_tables/users.sql' => 'one column', '20_migrations/000001.sql' => 'version 1')
 

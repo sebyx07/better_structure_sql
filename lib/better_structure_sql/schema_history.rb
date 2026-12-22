@@ -8,8 +8,8 @@ module BetterStructureSql
   #     puts "#{entry.created_at} version #{entry.version_id}: #{entry.change.action}"
   #   end
   class SchemaHistory
-    # One change of the object, and the stored version it first shows up in
-    Entry = Data.define(:version_id, :created_at, :change)
+    # One change of the object, the stored version it first shows up in, and the one that was compared with
+    Entry = Data.define(:version_id, :previous_version_id, :created_at, :change)
 
     # @param name [String] Object name; a routine without its arguments or an index without its table will do
     # @param object_type [String, nil] "table", "view", "function", ... (nil: whatever has that name)
@@ -48,8 +48,9 @@ module BetterStructureSql
 
       versions.each do |id, created_at|
         objects = objects_in(id)
-        entries.concat(entries_between(objects, newer)) if newer
-        newer = { id:, created_at:, objects: }
+        older = { id:, created_at:, objects: }
+        entries.concat(entries_between(older, newer)) if newer
+        newer = older
       end
       @oldest_objects = newer ? newer[:objects] : {}
       # Last: after an error half way, the next call starts again
@@ -76,14 +77,15 @@ module BetterStructureSql
       (@object_type.nil? || key.object_type == @object_type) && key.named?(@name)
     end
 
-    def entries_between(older_objects, newer)
-      keys = (older_objects.keys | newer[:objects].keys).sort_by { |key| [key.object_type, key.name] }
+    def entries_between(older, newer)
+      keys = (older[:objects].keys | newer[:objects].keys).sort_by { |key| [key.object_type, key.name] }
       keys.filter_map do |key|
-        old_sql = older_objects[key]
+        old_sql = older[:objects][key]
         new_sql = newer[:objects][key]
         next if old_sql == new_sql
 
-        Entry.new(version_id: newer[:id], created_at: newer[:created_at], change: SchemaDiff::Change.between(key, old_sql, new_sql, @dialect))
+        change = SchemaDiff::Change.between(key, old_sql, new_sql, @dialect)
+        Entry.new(version_id: newer[:id], previous_version_id: older[:id], created_at: newer[:created_at], change:)
       end
     end
   end

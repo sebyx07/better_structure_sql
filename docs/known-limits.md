@@ -7,20 +7,23 @@ What a dump leaves out on purpose, and the few cases that do not work. `rails db
 | What | Why, and what to do |
 |---|---|
 | PostgreSQL schemas other than `public`, and a partition that lives in one | Not supported |
-| Grants, roles, owners, default privileges; `DEFINER` on MySQL | They belong to a server's accounts. Create roles that policies name before the load. On MySQL and MariaDB, triggers, events and what is not declared `SQL SECURITY INVOKER` get the rights of the account that loads the dump, which can be more than their definer had: load as an account with no more rights than the code needs |
-| Foreign tables, foreign servers, user mappings, publications, subscriptions, event triggers, tablespaces, security labels, `ALTER DATABASE` settings | They belong to a server, and some hold credentials |
+| Grants and `REVOKE`s, roles, owners, default privileges; `DEFINER` on MySQL | They belong to a server's accounts. Create roles that policies name before the load. Code that runs with the rights of its owner gets those of the account that loads the dump, which can be more than before: on MySQL and MariaDB triggers, events and what is not declared `SQL SECURITY INVOKER`, on PostgreSQL `SECURITY DEFINER` functions and views without `security_invoker`. Load as an account with no more rights than the code needs |
+| PostgreSQL: foreign tables, foreign servers, user mappings, publications, subscriptions, event triggers, tablespaces, security labels, `ALTER DATABASE` settings | They belong to a server, and some hold credentials |
 | MySQL and MariaDB tables that live on another server: engines `FEDERATED`, `CONNECT`, `SPIDER`, `SPHINX` | Their options and comments can hold the password of that server. Create them in a step of their own, with the views and triggers that use them: those are left out too |
 | MySQL and MariaDB views that read a table, column or function that no longer exists | `CREATE VIEW` would stop the load. Repair or drop them |
 | The `CONNECTION` option of any other MySQL or MariaDB table | It is left over from a former engine, does nothing, and can hold a password. The comment of a former `SPIDER` table can hold one too, and **is** dumped, because it looks like any other comment: remove it |
-| Base types, operators, operator classes, casts, languages of your own | No generator. An extension that owns them recreates them |
+| Base types, operators, operator classes and families, casts, conversions, transforms, languages, access methods, text search parsers and templates of your own | No generator. An extension that owns them recreates them |
 | Invalid indexes, left behind by a failed `CREATE INDEX CONCURRENTLY` | They do nothing. Drop them |
 | Comments on extensions and on the schema `public` | The text of an extension's comment comes with the version installed on the server, so the dump would differ between machines |
-| Your own indexes, constraints and rules on a table of an extension; a comment on your trigger there, and a trigger there that calls a built-in function or one of the extension | PostgreSQL does not record that they are yours. Triggers that call a function of your own are dumped |
+| Your own columns, indexes, constraints, statistics, comments, rules and settings such as `REPLICA IDENTITY` on a table of an extension; a comment on your trigger there, and a trigger there that calls a built-in function or one of the extension | PostgreSQL does not record that they are yours. Triggers that call a function of your own are dumped, and so are row level security and policies |
 | `DEPENDS ON EXTENSION` of a function, index, trigger or materialized view | Not supported. Without it `DROP EXTENSION` leaves the object in place. Run the `ALTER ... DEPENDS ON EXTENSION` again after a load |
 | Your changes to a text search object of PostgreSQL itself or of an extension | Only objects of your own are dumped. Create a copy: `CREATE TEXT SEARCH CONFIGURATION ... (COPY = ...)` |
 | What you removed from an extension or changed in it, such as a policy or a function | `CREATE EXTENSION` creates it again as the extension has it |
 | The version of an extension | Servers have different ones, and a dump with a version would load only where that one is installed. `pg_dump` leaves it out as well |
 | An index of your own on a shadow table of an SQLite virtual table | SQLite does not tell it from the module's own |
+| Attached SQLite databases, and temporary tables | Only the main database file is dumped |
+| MySQL and MariaDB events that are over and were not created with `ON COMPLETION PRESERVE` | The server drops them itself, or would refuse to create them again |
+| MySQL and MariaDB triggers, events and routines that the account may not see | The server hides them without an error. `db:schema:doctor` names the missing privilege, unless the account has a role active |
 | Table data, sequence values, `AUTO_INCREMENT` counters | A dump is structure only |
 
 ## A dump that does not load
@@ -39,6 +42,8 @@ What a dump leaves out on purpose, and the few cases that do not work. `rails db
 | A default that is not ASCII on a column of the internal type `"char"`, on PostgreSQL 14 | The dump itself stops: the server stores half a character and returns invalid text |
 | MySQL: a `CHECK` with a character that is not ASCII in a string, created over a connection with `encoding: latin1` | The server prints the string as `_latin1x'e9'` and cannot read that itself. Create the check again over `utf8mb4` |
 | MySQL: an `ENUM` column whose `DEFAULT` has a character of four bytes, such as an emoji | The server prints the value as `?` in the list and correctly in the default, so the two no longer match |
+| MySQL: a table in a general `TABLESPACE`. MySQL and MariaDB: one with a `DATA DIRECTORY` | The dump names it, and a server that has no such tablespace or directory refuses the table. Create it there first. The doctor does not report it |
+| An SQLite virtual table whose module is not loaded on the connection, and every virtual table on SQLite older than 3.37 | The dump itself stops: it cannot read the table, or cannot tell its shadow tables from yours |
 | An SQLite table named like a table-valued PRAGMA function, such as `pragma_table_xinfo` | The dump itself stops: SQLite reads the table instead of calling the function |
 | An FTS4 table on SQLite with `content="t"`, no columns of its own, and a name before `t` | SQLite needs `t` first. FTS5 works |
 | PostgreSQL: loading as a role that has a schema of its own name, when the dump was made as another role or the schema existed before the load | `"$user"` in the search path is that schema: the tables are created there, and the next dump leaves them out. Set `config.search_path = 'public'`, and `schema_search_path: public` in `config/database.yml`. When an extension lives in a schema named like the dumping role, the dump leaves `"$user"` out itself, so that dump differs from one made by another role |
@@ -73,7 +78,7 @@ What a dump leaves out on purpose, and the few cases that do not work. `rails db
 
 ## Between server versions
 
-The same schema gives the same dump on every machine with the same major version of the server; the one exception is a default of type `money`, see [Surprises](#surprises). Between major versions these differ:
+The same schema gives the same dump on every machine with the same major version of the server. The exceptions: the spellings above that change once after a load, a default of type `money`, see [Surprises](#surprises), and an extension in a schema named like the dumping role, see [A dump that does not load](#a-dump-that-does-not-load). Between major versions these differ:
 
 | What | Difference |
 |---|---|
@@ -89,9 +94,9 @@ Use the same major version in development, CI and production, and none of this s
 
 - SQLite stores Rails' query log tags (`config.active_record.query_log_tags_enabled`) inside the text of indexes and views, so they show up in the dump: `/*application='Blog'*/`.
 - PostgreSQL: a default of type `money` is printed in the server's own currency format (`lc_monetary`), so it differs between servers with another locale.
-- A schema with more than 65,534 objects cannot be stored as a schema version in the one-file-per-object layout.
+- A schema directory with more than 65,534 files cannot be stored as a schema version.
 - The web UI and `db:schema:history` read stored versions in the dialect of the database that stores them. Versions of a MySQL schema stored in PostgreSQL are compared as PostgreSQL, which misses changes such as the order of triggers.
-- With `config.active_record.table_name_prefix` or `_suffix` set, schema versions cannot be stored: the generated migration creates the table with the prefix, and the gem looks for it without.
+- The gem looks for its tables and those of Rails under their usual names. With `config.active_record.table_name_prefix` or `_suffix` set, or another `schema_migrations_table_name`, a dump has that table but not the versions in it, so after a load every migration is pending. With a prefix or suffix, schema versions cannot be stored either: the generated migration creates their table with it.
 - Two dumps into one directory at the same time wait for each other, except on Windows: there they can remove each other's files. The next dump repairs that.
 - A `COMMIT` in a hand-written PostgreSQL file is obeyed: what comes before it stays when the load fails later.
 - A load that fails is undone on SQLite, except for the PRAGMAs the dump starts with, on PostgreSQL per 500 statements, and not at all on MySQL.

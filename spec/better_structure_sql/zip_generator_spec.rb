@@ -195,39 +195,38 @@ RSpec.describe BetterStructureSql::ZipGenerator do
     end
   end
 
-  describe '.create_from_directory' do
-    before do
-      FileUtils.mkdir_p(File.join(target_dir, '05_tables'))
-      File.write(File.join(target_dir, '_header.sql'), 'h')
-      File.write(File.join(target_dir, '05_tables', '000001.sql'), 't')
+  describe '.read' do
+    it 'returns what the archive was made from, as bytes' do
+      files = { '_header.sql' => "SET a.b = 1;\n", '05_tables/é.sql' => 'CREATE TABLE "é" ();' }
+      contents = described_class.read(described_class.create_from_file_map(files))
+
+      expect(contents.transform_keys(&:b)).to eq(files.to_h { |name, content| [name.b, content.b] })
     end
 
-    def entry_names(zip)
-      Zip::File.open_buffer(StringIO.new(zip)) { |file| return file.map(&:name) }
+    it 'refuses what an extraction refuses' do
+      stub_const("#{described_class}::MAX_UNCOMPRESSED_SIZE", 1_000)
+
+      [altered_zip, raw_zip(name: '../a.sql', data: ''), raw_zip(name: 'a.sql', data: 'x' * 5_000, declared_size: 1)].each do |zip|
+        expect { described_class.read(zip) }.to raise_error(described_class::ZipError)
+      end
     end
+  end
 
-    it 'stores paths relative to the directory in sorted order' do
-      expect(entry_names(described_class.create_from_directory(target_dir))).to eq(['05_tables/000001.sql', '_header.sql'])
-    end
+  describe '.create_from_file_map' do
+    let(:file_map) { { '_header.sql' => 'h', '05_tables/000001.sql' => 't' } }
 
-    it 'takes the directory path literally' do
-      odd_dir = File.join(temp_dir, 'app [1] {a,b}')
-      FileUtils.mv(target_dir, odd_dir)
-
-      expect(entry_names(described_class.create_from_directory(Pathname.new(odd_dir)))).to eq(['05_tables/000001.sql', '_header.sql'])
-    end
-
-    it 'writes the same bytes for the same files at any time' do
-      first = described_class.create_from_directory(target_dir)
+    it 'writes the same bytes for the same files, in any order and at any time' do
+      first = described_class.create_from_file_map(file_map)
       allow(Zip::DOSTime).to receive(:now).and_return(Zip::DOSTime.utc(2042, 1, 2, 3, 4, 6))
 
-      expect(described_class.create_from_directory(target_dir)).to eq(first)
+      expect(described_class.create_from_file_map(file_map.to_a.reverse.to_h)).to eq(first)
+      expect(Zip::File.open_buffer(StringIO.new(first)).map(&:name)).to eq(['05_tables/000001.sql', '_header.sql'])
     end
 
     it 'refuses more files than an extraction accepts' do
       stub_const("#{described_class}::MAX_FILES_IN_ZIP", 1)
 
-      expect { described_class.create_from_directory(target_dir) }
+      expect { described_class.create_from_file_map(file_map) }
         .to raise_error(described_class::ZipError, /Too many files for a ZIP archive: 2 \(max 1\)/)
     end
   end

@@ -69,6 +69,7 @@ module BetterStructureSql
     # +to+ defaults to the latest version, and +from+ to the one stored before
     # +to+ in the same format. Versions that cannot be compared leave +@obstacle+,
     # the reason, and their content is not read. The ZIP archives never are.
+    # +@damaged+ lists the versions whose content does not match its hash.
     #
     # @return [void]
     # GET /better_structure_sql/schema_versions/compare?from=1&to=2
@@ -78,7 +79,12 @@ module BetterStructureSql
       @to = params[:to].present? ? find_requested(:to) : (newest_first.first || @from)
       @from ||= stored_before(@to)
       @obstacle = comparison_obstacle
-      @changes = @obstacle ? [] : changes_between(@from, @to)
+      return if @obstacle
+
+      old_content, new_content = contents_of(@from, @to)
+      @damaged = { @from => old_content, @to => new_content }.reject { |version, content| version.hash_matches?(SchemaVersions.calculate_hash(content)) }.keys
+      @identical = old_content == new_content
+      @changes = @identical ? [] : changes_between(old_content, new_content)
     end
 
     # Shows in which stored versions one object was added, changed or removed
@@ -186,14 +192,15 @@ module BetterStructureSql
       end
     end
 
-    def changes_between(from, to)
-      return [] if from.content_hash == to.content_hash
-
-      contents = SchemaVersion.where(id: [from.id, to.id]).pluck(:id, :content).to_h
-      old_content, new_content = [from, to].map do |version|
+    def contents_of(*versions)
+      contents = SchemaVersion.where(id: versions.map(&:id)).pluck(:id, :content).to_h
+      versions.map do |version|
         contents.fetch(version.id) { raise ActiveRecord::RecordNotFound } # deleted by retention meanwhile
       end
-      return [whole_file_change(old_content, new_content)] if to.format_type == 'rb'
+    end
+
+    def changes_between(old_content, new_content)
+      return [whole_file_change(old_content, new_content)] if @to.format_type == 'rb'
 
       SchemaDiff.new(old_content, new_content, dialect:).changes
     end
@@ -239,10 +246,7 @@ module BetterStructureSql
     def send_content(version, filename)
       return stream_content(version, filename) if version.content_size > MAX_MEMORY_SIZE
 
-      content = SchemaVersion.where(id: version.id).pick(:content)
-      raise ActiveRecord::RecordNotFound if content.nil? # deleted by retention meanwhile
-
-      send_data content, filename:, type: TEXT_CONTENT_TYPE, disposition: 'attachment'
+      send_data contents_of(version).first, filename:, type: TEXT_CONTENT_TYPE, disposition: 'attachment'
     end
 
     def stream_content(version, filename)

@@ -431,11 +431,19 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       expect(statements.join("\n")).not_to match(/\.\*|zip_archive/)
     end
 
-    it 'does not read the content of versions with the same hash' do
+    it 'says when both versions hold the same text' do
+      create(:schema_version, content: latest.content)
+      get :compare
+      expect(response.body).to include('No changes: both versions are the same')
+      expect(response.body).not_to include('damaged')
+    end
+
+    # What a cut off version and the one stored again after it look like
+    it 'compares the texts and not their hashes, and names a version whose content does not match its hash' do
       BetterStructureSql::SchemaVersion.where(id: middle.id).update_all(content_hash: latest.content_hash)
-      statements = select_statements { get :compare }
-      expect(statements.join("\n")).not_to match(/"content"|`content`/)
-      expect(response.body).to include('No changes')
+      get :compare
+      expect(changes).to eq([[:changed, 'table', 'a'], [:added, 'view', 'v']])
+      expect(response.body.scan(/Version #(\d+) is damaged/).flatten.map(&:to_i)).to eq([middle.id])
     end
 
     it 'says when only the text differs' do
@@ -462,11 +470,10 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       expect(response).to have_http_status(:not_found)
     end
 
-    it 'compares a version with itself when every version is deleted during the request' do
+    it 'responds 404 when every version is deleted during the request' do
       after_first_query { BetterStructureSql::SchemaVersion.delete_all }
       get :compare, params: { from: oldest.id }
-      expect(response).to have_http_status(:success)
-      expect(compared).to eq([oldest.id, oldest.id])
+      expect(response).to have_http_status(:not_found)
     end
 
     it 'treats blank ids as missing, as an incomplete form sends them' do
@@ -604,12 +611,13 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       expect(entries).to eq([[ids[4], :removed], [ids[2], :changed], [ids[1], :added]])
     end
 
-    it 'links every entry to the changes of that version' do
+    it 'links every entry to the two versions it was found between' do
       get :history, params: { object_type: 'table', name: 'users' }
-      links = response.body.scan(%r{/schema_versions/compare\?to=(\d+)}).flatten.map(&:to_i)
-      expect(links).to eq([ids[4], ids[2], ids[1]])
+      links = response.body.scan(%r{/schema_versions/compare\?from=(\d+)&amp;to=(\d+)}).map { |pair| pair.map(&:to_i) }
+      expect(links).to eq([ids[3, 2], ids[1, 2], ids[0, 2]])
+      expect(response.body).to include("All changes from ##{ids[1]} to ##{ids[2]}")
 
-      get :compare, params: { to: ids[2] }
+      get :compare, params: { from: ids[1], to: ids[2] }
       expect(assigns(:from).id).to eq(ids[1])
       expect(response.body).to include('/schema_versions/history?name=users&amp;object_type=table')
     end
@@ -676,6 +684,7 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       expect(entries).to eq([[ids[3], :changed], [ids[1], :added]])
       expect(response.body.squish).to include('Skipped 2 versions larger than 10 MB. What changed in them is listed under the next newer version.')
       expect(response.body).not_to include('Searched only')
+      expect(response.body).to include("/schema_versions/compare?from=#{ids[1]}&amp;to=#{ids[3]}")
     end
   end
 

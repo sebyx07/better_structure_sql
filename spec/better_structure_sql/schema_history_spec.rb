@@ -33,6 +33,7 @@ RSpec.describe BetterStructureSql::SchemaHistory do
       ]
     )
     expect(history.entries.map(&:created_at)).to eq(versions.values_at(4, 2, 1).map(&:created_at))
+    expect(history.entries.map(&:previous_version_id)).to eq(versions.values_at(3, 1, 0).map(&:id))
     expect(history.entries[1].change).to have_attributes(old_sql: users, new_sql: changed_users)
     expect(history).not_to be_in_oldest_version
   end

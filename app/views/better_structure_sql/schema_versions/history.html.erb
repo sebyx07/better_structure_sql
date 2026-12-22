@@ -12,6 +12,7 @@
 <% if @searched_count < @total_count %>
   <p class="notice">
     Searched only the newest <%= @searched_count %> of <%= number_with_delimiter(@total_count) %> SQL versions, to keep this page fast.
+    This searches all of them: <code>rails "db:schema:history[NAME]"</code>
   </p>
 <% end %>
 <% if @too_large_count.positive? %>
@@ -31,7 +32,7 @@
     </summary>
     <%= risk_list([item]) if item.risks.any? %>
     <%= line_diff(item.change, room) %>
-    <a class="button" href="<%= compare_schema_versions_path(to: entry.version_id) %>">All changes in version #<%= entry.version_id %></a>
+    <a class="button" href="<%= compare_schema_versions_path(from: entry.previous_version_id, to: entry.version_id) %>">All changes from #<%= entry.previous_version_id %> to #<%= entry.version_id %></a>
   <% end %>
 <% end %>
 <% if entries.size > limit %>

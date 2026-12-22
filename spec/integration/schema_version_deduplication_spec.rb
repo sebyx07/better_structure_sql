@@ -200,17 +200,32 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       expect(BetterStructureSql::SchemaVersions.store_current(connection).stored?).to be true
     end
 
-    it 'neither builds nor reads a ZIP archive to find out that nothing changed' do
-      BetterStructureSql::SchemaVersions.store_current(connection)
-      allow(BetterStructureSql::ZipGenerator).to receive(:create_from_directory)
-      statements = []
-      subscriber = ActiveSupport::Notifications.subscribe('sql.active_record') { |event| statements << event.payload[:sql] }
+    it 'stores the schema again when a restore would refuse the archive of the latest version' do
+      latest = BetterStructureSql::SchemaVersions.store_current(connection).version
+      other_archive = BetterStructureSql::ZipGenerator.create_from_file_map('01_tables/000001.sql' => 'CREATE TABLE cars (id serial);')
 
-      expect(BetterStructureSql::SchemaVersions.store_current(connection).skipped?).to be true
-      expect(BetterStructureSql::ZipGenerator).not_to have_received(:create_from_directory)
-      expect(statements.grep(/schema_versions/).join("\n")).not_to match(/schema_versions"?\.\*|zip_archive/)
-    ensure
-      ActiveSupport::Notifications.unsubscribe(subscriber)
+      [latest.zip_archive[0, 50], other_archive, nil].each do |zip_archive|
+        latest.update_columns(zip_archive:)
+
+        result = BetterStructureSql::SchemaVersions.store_current(connection)
+
+        expect(result.stored?).to be true
+        latest = result.version.reload
+        expect(BetterStructureSql::ZipGenerator.read(latest.zip_archive).keys).to contain_exactly('_header.sql', '01_tables/000001.sql')
+        expect(BetterStructureSql::SchemaVersions.store_current(connection)).to have_attributes(skipped?: true, version_id: latest.id)
+      end
+    end
+
+    it 'takes text and archive from one read of the files, also when a dump rewrites them meanwhile' do
+      table_file = multi_file_path.join('01_tables', '000001.sql')
+      allow(BetterStructureSql::SchemaLoader).to receive(:join).and_wrap_original do |original, files|
+        original.call(files).tap { File.write(table_file, 'CREATE TABLE users (id serial, name text);') }
+      end
+
+      version = BetterStructureSql::SchemaVersions.store_current(connection).version
+
+      expect(version.content).to end_with('CREATE TABLE users (id serial);')
+      expect(BetterStructureSql::ZipGenerator.read(version.zip_archive)['01_tables/000001.sql']).to eq('CREATE TABLE users (id serial);')
     end
 
     it 'creates ZIP archive when storing multi-file schema' do
@@ -424,7 +439,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       end
     end
 
-    # Holds the other process once it has read which version is the latest
+    # Holds the other process when it is about to wait for its turn
     #
     # @return [Queue] Lets it go on when something is pushed
     def store_in_another_process_and_pause
@@ -432,7 +447,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       paused = Queue.new
       resume = Queue.new
       subscriber = ActiveSupport::Notifications.subscribe('sql.active_record') do |event|
-        next if Thread.current == this_process || !event.payload[:sql].match?(/\ASELECT.*content_hash/)
+        next if Thread.current == this_process || !event.payload[:sql].match?(/\ASELECT .*schema_versions.* FOR UPDATE/)
 
         ActiveSupport::Notifications.unsubscribe(subscriber)
         paused << true
@@ -480,6 +495,38 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       expect(stored.stored?).to be true
       expect(@other_process.value).to have_attributes(skipped?: true, version_id: stored.version_id, total_count: 3)
     end
+
+    # From its first read on, such a transaction sees the rows of that moment on MySQL
+    it 'does so in a transaction of the caller that has read the versions before' do
+      skip 'MariaDB refuses it: "Record has changed since last read"' if version_connection.try(:mariadb?)
+      BetterStructureSql::SchemaVersions.store_current(connection)
+      File.write(output_path, '-- Schema content v2')
+
+      BetterStructureSql::SchemaVersion.transaction do
+        expect(BetterStructureSql::SchemaVersion.count).to eq(1)
+        store_in_another_process
+        stored = @other_process.value
+
+        expect(stored.stored?).to be true
+        expect(BetterStructureSql::SchemaVersions.store_current(connection)).to have_attributes(skipped?: true, version_id: stored.version_id)
+      end
+    end
+  end
+
+  # Threads would not show it: they share the one connection of an in-memory database
+  it 'takes the write lock of SQLite first, because a transaction that has read cannot wait for it' do
+    skip 'SQLite only' unless connection.adapter_name.match?(/sqlite/i)
+    statements = []
+    subscriber = ActiveSupport::Notifications.subscribe('sql.active_record') do |event|
+      statements << event.payload[:sql] unless event.payload[:name] == 'SCHEMA'
+    end
+
+    BetterStructureSql::SchemaVersions.store_current(connection)
+
+    # A savepoint, as the example runs in a transaction
+    expect(statements.drop_while { |sql| !sql.start_with?('SAVEPOINT') }.grep(/schema_versions/).first).to start_with('UPDATE')
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber)
   end
 
   describe 'several processes storing at once on PostgreSQL' do

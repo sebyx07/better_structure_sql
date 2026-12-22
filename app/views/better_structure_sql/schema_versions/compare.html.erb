@@ -24,9 +24,13 @@
   </dl>
 <% end %>
 
+<% @damaged&.each do |version| %>
+  <p class="notice">Version #<%= version.id %> is damaged: its content does not match its hash. It may have been cut off.</p>
+<% end %>
+
 <% if @obstacle %>
   <p class="notice"><%= @obstacle %></p>
-<% elsif @from.content_hash == @to.content_hash %>
+<% elsif @identical %>
   <p class="notice">No changes: both versions are the same.</p>
 <% elsif @changes.empty? %>
   <p class="notice">No object changed: the versions differ only in order, SQL comments or blank lines.</p>

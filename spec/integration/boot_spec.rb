@@ -70,6 +70,39 @@ RSpec.describe 'Booting a Rails application with the gem' do
     end
   end
 
+  # Rails builds its watchers from config.watchable_files when it has booted, after the after_initialize callbacks
+  it 'reloads a running development server when the dump at a custom path changes' do
+    Dir.mktmpdir do |root|
+      %w[config/initializers db].each { |directory| FileUtils.mkdir_p(File.join(root, directory)) }
+      File.write(File.join(root, 'config/database.yml'), "test: { adapter: sqlite3, database: ':memory:' }\n")
+      File.write(File.join(root, 'db/custom.sql'), "CREATE TABLE a (id bigint);\n")
+      File.write(File.join(root, 'config/initializers/better_structure_sql.rb'), <<~RUBY)
+        BetterStructureSql.configure do |config|
+          config.replace_default_dump = true
+          config.output_path = 'db/custom.sql'
+        end
+      RUBY
+
+      result = fresh_process(<<~RUBY)
+        #{require_frameworks}
+        class HostApplication < Rails::Application
+          config.root = #{root.inspect}
+          config.eager_load = false
+          config.enable_reloading = true
+          config.logger = Logger.new(nil)
+          config.secret_key_base = 'test'
+        end
+        HostApplication.initialize!
+        updated = -> { Rails.application.reloaders.any?(&:updated?) }
+        before = updated.call
+        File.write(#{File.join(root, 'db/custom.sql').inspect}, 'CREATE TABLE b (id bigint);')
+        puts JSON.generate(before:, after: updated.call)
+      RUBY
+
+      expect(result).to eq('before' => false, 'after' => true)
+    end
+  end
+
   # With :disallowed, ActiveRecord::Base.connection raises (Rails 7.2 and newer). Without include_all_helpers
   # a controller has the helper of its own name only
   it 'works in an application that forbids permanent connection checkouts and includes no helpers by itself' do

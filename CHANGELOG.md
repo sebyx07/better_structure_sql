@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Dumps contain much of what earlier versions left out without saying so, and `rails db:schema:doctor` names most of what is still left out ([the full list](docs/known-limits.md)). A PostgreSQL dump of plain tables, indexes and foreign keys changes by one line break at the end of the file.
+
 ### Added
 - `rails db:schema:verify` compares the committed schema with the database, object by object. It exits 1 on a difference and 2 when it could not compare, because the database does not answer for example. Made for CI: it never writes the committed files
 - `rails db:schema:diff[from,to]` compares two stored versions, or one with the database; `rails db:schema:history[object]` lists the versions that added, changed or removed an object. Both, like `verify`, flag changes that lose data, row level security policies that were changed or dropped, and row level security that was switched off or is no longer forced
@@ -29,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **BREAKING**: `config.schemas` and on/off options are validated (see Upgrading). Configuration errors name the option, the valid values and the value given
 - **BREAKING**: removed without replacement, because the gem no longer uses them: `config.postgresql` and the adapter configuration classes (`PostgresqlConfig`, `MysqlConfig`, `SqliteConfig`), `Formatter`, `Generators::PragmaGenerator`, `Registry.clear_cache!`, `BetterStructureSql.configured?`, `major_version` and `minor_version`, `PgVersion.parse_version`, `SchemaVersions.calculate_hash_from_file`, `calculate_hash_from_directory` and `read_and_hash_content`. `SchemaVersions.cleanup!` takes `config:` instead of a connection; `latest_hash`, `hash_exists?`, `find_by_hash` and `store` no longer accept one, which they ignored
-- **BREAKING**: `Introspection` on MySQL: columns have the complete `:type` and no longer `:data_type`, `:column_type`, `:extra`, `:length`, `:precision` and `:scale`, indexes no longer have `:type`, and triggers have `:table_name` instead of `:table`, as on the other databases
+- **BREAKING**: `Introspection` on MySQL: columns have the complete `:type` and no longer `:data_type`, `:column_type`, `:extra`, `:length`, `:precision` and `:scale`, `:charset` and `:collation` are `nil` when a column has those of its table, indexes no longer have `:type`, and triggers have `:table_name` instead of `:table`, as on the other databases. On PostgreSQL, the `:indexes` of a materialized view are hashes instead of SQL strings
 - **BREAKING**: `config.include_rules` works and is `true` by default. It was `false` and did nothing
 - `db:schema:restore` refuses a stored version that does not match its hash, before it purges the database; a ZIP archive holds at most 65,534 files
 - **BREAKING**: the installer turns on `replace_default_dump` and `replace_default_load`, and creates the versions table only with `--schema-versions` (`--skip-migration` is gone). Existing initializers are not touched
@@ -37,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING**: a load refuses a database that already has tables of the schema. `CREATE TABLE IF NOT EXISTS` left them as they were, and their migrations were recorded as run
 - A dump deletes only files the gem wrote, and does not rewrite files that did not change. Hand-written SQL files in a schema directory are kept, except under the names of the gem: `_header.sql` and six digits (`000001.sql`). With `file_layout = :per_object`, a dump that needs the name of a hand-written file stops with an error and writes nothing
 - PostgreSQL: a dump reads one read-only snapshot, and the application's `statement_timeout` does not apply to it. It fails when row level security hides `schema_migrations` rows from the dumping role; those versions were left out before
-- Files in every numbered directory are loaded, `30_custom/` for example. Directories above `20_` were skipped before
+- Files in every numbered directory are loaded, `30_custom/` for example. Directories from `30_` on were skipped before
 - PostgreSQL: a materialized view whose query fails on empty tables, for example a division by `count(*)`, no longer stops a load. It is created without rows, with a warning
 - MySQL: comments are written inside `CREATE TABLE` and `CREATE INDEX`
 - PostgreSQL: invalid indexes left by a failed `CREATE INDEX CONCURRENTLY` are not dumped
@@ -93,8 +95,8 @@ Other:
 - MySQL: a dump loads the same whatever the connection's `sql_mode`, `encoding` and `collation` are
 - A file that ends within a comment is refused, because it may be cut off
 - Web UI: a large download was held in memory as a whole, and a version deleted while it was read was sent as an empty file
-- `db:schema:restore` emptied the database and then failed for multi-file versions of earlier releases whose files lack a final `;`. It loads the archive now, and refuses a damaged one before the database is touched
-- `db:schema:store` skipped when the latest version had the right hash but damaged content, and servers that stored at the same time could store one schema twice
+- `db:schema:restore` emptied the database and then failed for multi-file versions of earlier releases whose files lack a final `;`. It loads the archive now, and refuses one that is damaged, missing or not the stored text before the database is touched
+- `db:schema:store` skipped when the latest version had the right hash but damaged content or a damaged archive, and servers that stored at the same time could store one schema twice. A dump during the store could leave a version whose text and archive differ
 - `rails destroy better_structure_sql:install` deleted an initializer that was edited or written by hand
 - MySQL: a dump with many `CHECK` constraints took minutes
 - A load puts back everything it changes in the application's connection: `search_path`, the role and settings such as `app.tenant` on PostgreSQL, PRAGMAs such as `foreign_keys` on SQLite, every variable set with `SET` on MySQL

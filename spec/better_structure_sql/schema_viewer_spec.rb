@@ -38,10 +38,23 @@ RSpec.describe 'Outline of the schema viewer' do
       CREATE VIEW `plain` AS SELECT 1;
       CREATE OR REPLACE ALGORITHM = MERGE SQL SECURITY INVOKER VIEW `merged` AS SELECT 1;
       CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `defined` AS SELECT 1;
+      CREATE DEFINER=`report user`@`%` SQL SECURITY DEFINER VIEW `reported` AS SELECT 1;
+      CREATE DEFINER = 'report user'@'%' VIEW `quoted` AS SELECT 1;
     SQL
 
-    expect(outline(sql)).to eq([%w[view plain], %w[view merged], %w[view defined]])
+    expect(outline(sql)).to eq([%w[view plain], %w[view merged], %w[view defined], %w[view reported], %w[view quoted]])
     expect_history_of_each(sql, :mysql)
+  end
+
+  it 'tells a name that begins with "public." from one in the schema public' do
+    sql = <<~SQL
+      CREATE TABLE "public.orders" (id bigint);
+      CREATE TABLE public.orders (id bigint);
+      CREATE TABLE "public"."public.items" (id bigint);
+    SQL
+
+    expect(outline(sql)).to eq([%w[table public.orders], %w[table orders], %w[table public.items]])
+    expect_history_of_each(sql, :postgresql)
   end
 
   it 'tells names apart that differ only in a quote' do

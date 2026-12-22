@@ -67,7 +67,7 @@
   const BACKSLASH_STRING = /'(?:[^'\\]+|\\[^])*'?/;
   const NAME = /(?:"[^"]*"|`[^`]*`|[^\s"`(;]+)+/;
   const CREATE = new RegExp('CREATE (?:OR REPLACE |UNLOGGED |FOREIGN |VIRTUAL |CONSTRAINT |' +
-    'ALGORITHM ?= ?\\w+ |DEFINER ?= ?\\S+ |SQL SECURITY \\w+ )*' +
+    'ALGORITHM ?= ?\\w+ |DEFINER ?= ?(?:`[^`]*`|\'[^\']*\'|[^\\s`\'])+ |SQL SECURITY \\w+ )*' +
     '(TABLE|VIEW|MATERIALIZED VIEW|FUNCTION|PROCEDURE|TYPE|DOMAIN|TRIGGER) (?:IF NOT EXISTS )?' +
     `(${NAME.source})`, 'y');
   // Generated SQL writes keywords in capitals; the rest are for function bodies
@@ -115,9 +115,10 @@
     const [, kind, quotedName] = language.object.exec(text) ?? [];
     if (!kind) return;
 
+    // The schema first: a quoted name may begin with "public." itself
     const name = quotedName
-      .replace(/"((?:[^"]|"")*)"|`((?:[^`]|``)*)`/g, (_, double, back) => double?.replaceAll('""', '"') ?? back.replaceAll('``', '`'))
-      .replace(/^public\./, '');
+      .replace(/^(?:public|"public")\./, '')
+      .replace(/"((?:[^"]|"")*)"|`((?:[^`]|``)*)`/g, (_, double, back) => double?.replaceAll('""', '"') ?? back.replaceAll('``', '`'));
     const label = kind.toLowerCase();
     objects.push({ kind: label, name, line: lineAt(offset), search: `${label} ${name}`.toLowerCase() });
   };
