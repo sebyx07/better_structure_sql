@@ -400,12 +400,26 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       end
     end
 
+    it 'depends on what the functions of a policy do' do
+      policy = %(CREATE POLICY "a" ON "public"."users"\n  USING (f());)
+
+      expect_conflict(dump(functions: [function('f')], tables: users), dump(functions: [function('f', '', '2')], tables: users),
+                      dump(functions: [function('f')], tables: users, policies: [policy]), 'policy a on users')
+    end
+
     it 'is not one when both changed it alike, or for different tables' do
       other = policies.first.sub('users', 'accounts')
 
       expect(merge(dump(tables: users), dump(tables: users, policies:), dump(tables: users, policies:)).to_s).to eq(dump(tables: users, policies:))
       expect(merge(dump(tables: users), dump(tables: users, policies:), dump(tables: users, policies: [other])).to_s).to eq(dump(tables: users, policies: [other, *policies]))
     end
+  end
+
+  it 'is a conflict when each side dropped another one of two equal indexes: a foreign key may need one of them' do
+    indexes = %w[a b].map { |name| index(name, 'users', 'id', 'UNIQUE INDEX') }
+
+    expect_conflict(dump(indexes:), dump(indexes: indexes.first(1)), dump(indexes: indexes.last(1)), 'index a on users', 'index b on users')
+    expect(merge(dump(indexes:), dump(indexes: indexes.first(1)), dump(indexes: indexes.first(1))).to_s).to eq(dump(indexes: indexes.first(1)))
   end
 
   describe 'an object under a new name' do
@@ -644,6 +658,18 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       with_index = dump('t', indexes: [index('i', 't', 'id')])
 
       expect_conflict(with_index, with_index.sub('bigint', 'bigint AUTO_INCREMENT'), dump('t'), 'table t')
+    end
+
+    it 'is a conflict when each side put a column behind one that the other side dropped: neither can have run first' do
+      tables = lambda do |t, u|
+        "-- Tables\n\n#{{ t:, u: }.map { |name, columns| table(name, *columns.map { |column| "\"#{column}\" int" }) }.join("\n\n")}\n".tr('"', '`')
+      end
+      base = tables[%w[id a b], %w[id a b]]
+      ours = tables[%w[id a x b], %w[id b]]
+      theirs = tables[%w[id b], %w[id a y b]]
+
+      expect([merge(base, ours, theirs), merge(base, theirs, ours)].map(&:conflicts)).to eq([['table t: both sides changed it'], ['table u: both sides changed it']])
+      expect(merge(base, tables[%w[id a x b], %w[id a b]], tables[%w[id b], %w[id a b]]).to_s).to eq(tables[%w[id x b], %w[id a b]])
     end
 
     it 'keeps a routine together with the settings it was created under' do

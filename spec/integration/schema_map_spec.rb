@@ -69,6 +69,12 @@ RSpec.describe BetterStructureSql::SchemaMap do
     expect(lines).to include(a_string_including('map_team_id= ~> map_teams'), '  "map_teams" |o..o| "map_users" : "map_team_id"')
   end
 
+  it 'takes the columns of a unique index from its list, not from its name' do
+    connection.execute('CREATE UNIQUE INDEX "by (map_team_id)" ON map_users (id)')
+
+    expect(lines).to include(a_string_including('map_team_id ~> map_teams'))
+  end
+
   describe 'foreign keys of several columns' do
     let(:tables) { %w[map_orders] }
 

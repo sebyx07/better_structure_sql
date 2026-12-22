@@ -21,7 +21,7 @@ module BetterStructureSql
     # A column in an index, however it is sorted; an expression is something else
     INDEX_COLUMN = /(?<name>#{IDENTIFIER})(?:\s+COLLATE\s+#{SchemaDiff::ObjectKey::NAME})?(?:\s+[\w.]+_ops)?(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?/i
     # The columns of a unique index. A partial one makes nothing unique
-    UNIQUE_INDEX = /\ACREATE\s+UNIQUE\s+INDEX\s[^(]+\((?<columns>#{INDEX_COLUMN}(?:,\s*#{INDEX_COLUMN})*)\)(?!.*\sWHERE\s)/im
+    UNIQUE_INDEX = /\ACREATE\s+UNIQUE\s+INDEX\s(?:#{SchemaDiff::ObjectKey::QUOTED_IDENTIFIER}|[^("`])+\((?<columns>#{INDEX_COLUMN}(?:,\s*#{INDEX_COLUMN})*)\)(?!.*\sWHERE\s)/im
     # PostgreSQL reports a foreign key as text: FOREIGN KEY (a, b) REFERENCES t(c, d) ...
     KEY_COLUMN = /(?:PERIOD\s+)?(?<name>#{IDENTIFIER})/
     FOREIGN_KEY = /\AFOREIGN KEY \((?<columns>#{KEY_COLUMN}(?:,\s*#{KEY_COLUMN})*)\) REFERENCES (?<table>#{SchemaDiff::ObjectKey::NAME})/
@@ -140,7 +140,8 @@ module BetterStructureSql
 
     # Whether no two rows have the same values in the columns: a key of some of them is enough
     def unique?(table, columns)
-      unique_keys.fetch(table[:name], []).any? { |key| (key - columns).empty? }
+      @unique ||= Hash.new { |known, (name, set)| known[[name, set]] = unique_keys.fetch(name, []).any? { |key| (key - set).empty? } }
+      @unique[[table[:name], columns]]
     end
 
     # @return [Hash<String, Array<Array<String>>>] Table => columns of each primary key, unique constraint and unique index

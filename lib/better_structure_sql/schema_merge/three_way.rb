@@ -101,7 +101,7 @@ module BetterStructureSql
         mine, other = runs.map { |run| groups(run) }
         woven = []
         woven.concat(compare(mine.first.first, other.first.first).positive? ? other.shift : mine.shift) while mine.any? && other.any?
-        woven.concat(*mine, *other).map(&:key)
+        woven.concat(mine.flatten(1), other.flatten(1)).map(&:key)
       end
 
       # The parts of what stands before the run, one by one, then every other item with its parts

@@ -8,7 +8,7 @@ module BetterStructureSql
   class SchemaMerge
     # Finds the statements that are fine on their own side and may be wrong in the merged dump
     #
-    # Six rules, all by name. A statement that only looks like a case of one is a conflict too.
+    # Seven rules, all by name. A statement that only looks like a case of one is a conflict too.
     class Disputes
       # Types whose names have to differ, by database. PostgreSQL and SQLite allow a trigger of one name on two tables, MySQL does not
       NAMESPACES = {
@@ -50,6 +50,7 @@ module BetterStructureSql
         same_inheritance_tree
         [@lists.ours, @lists.theirs].permutation(2) { |side, other| broken_order(side, other) if (@order & side.keys) != side.keys }
         same_row_security
+        equal_indexes
         @disputes
       end
 
@@ -240,6 +241,17 @@ module BetterStructureSql
         end
         (ours.keys & theirs.keys).each do |table|
           [*ours[table], *theirs[table]].each { |entry| dispute(entry, 'both sides changed the row level security of its table') }
+        end
+      end
+
+      # 7. Each side dropped another one of two indexes on the same columns, and may count on the one it kept, as a
+      # foreign key does
+      def equal_indexes
+        ours, theirs = @own.map do |side|
+          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [entry.object.name.split(' on ').last, entry.text[/\(.*/m]] }
+        end
+        (ours.keys & theirs.keys).each do |index|
+          [*ours[index], *theirs[index]].each { |entry| dispute(entry, 'the other side dropped an equal one') }
         end
       end
 

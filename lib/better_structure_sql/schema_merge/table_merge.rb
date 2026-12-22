@@ -27,7 +27,7 @@ module BetterStructureSql
         return [] unless @lists
 
         { ours: sides.first, theirs: sides.first.reverse }.filter_map do |name, (side, other)|
-          name if added_before_common?(side, other) || (added_again?(side, other) && own_columns(other, side).any?)
+          name if added_before_common?(side, other) || added_after_lost?(side, other) || (added_again?(side, other) && own_columns(other, side).any?)
         end
       end
 
@@ -84,6 +84,11 @@ module BetterStructureSql
       def added_before_common?(side, other)
         new = side.values.select { |element| element.column? && !@lists.base.key?(element.key) }
         new.drop_while { |element| other.key?(element.key) }.any? { |element| other.key?(element.key) }
+      end
+
+      # Whether the side put a column behind one that the other side dropped. Only MySQL can, at any place but the end
+      def added_after_lost?(side, other)
+        @lists.news(side).any? { |place, elements| elements.first.column? && place != columns.last.key && @lists.base.key?(place) && !other.key?(place) }
       end
 
       # Whether what stands at the end may be the last column of the base, removed and added again

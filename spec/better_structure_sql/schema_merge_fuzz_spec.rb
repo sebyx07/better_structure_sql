@@ -155,14 +155,14 @@ class ModelDatabase
   end
 
   def code(kind, name, object, quote, dialect)
-    block = "BEGIN\n  SELECT 'it''s; #{object[:body]}';\nEND;"
+    block = "BEGIN\n  #{dialect == :mysql ? 'SET @x =' : 'SELECT'} 'it''s; #{object[:body]}';\nEND;"
     case [kind, dialect]
     in [:table, _] then "CREATE TABLE IF NOT EXISTS #{name} (\n#{object[:columns].map { |column, type| "  #{quote[column]} #{type}" }.join(",\n")}\n);"
     in [:index, _] then "CREATE INDEX #{name} ON #{quote[object[:on]]} (#{quote[object[:column]]}, #{object[:body]});"
     in [:view, _]
       column = object[:column] ? "#{quote[object[:reads].first]}.#{quote[object[:column]]} AS y, " : ''
       "CREATE OR REPLACE VIEW #{name} AS\nSELECT #{column}#{object[:body]} AS x#{" FROM #{object[:reads].map(&quote).join(', ')}" if object[:reads].any?};"
-    in [:trigger, :postgresql] then "CREATE TRIGGER #{name} BEFORE UPDATE ON #{quote[object[:on]]} WHEN (#{object[:body]} > 0) EXECUTE FUNCTION f();"
+    in [:trigger, :postgresql] then "CREATE TRIGGER #{name} BEFORE UPDATE ON #{quote[object[:on]]} WHEN (#{object[:body]} > 0) EXECUTE FUNCTION suppress_redundant_updates_trigger();"
     in [:trigger, _] then "CREATE TRIGGER #{name} AFTER INSERT ON #{quote[object[:on]]} FOR EACH ROW #{block}"
     in [:routine, :postgresql] then "CREATE OR REPLACE FUNCTION public.#{name}()\n RETURNS void\nAS $function$\n#{block}\n$function$;"
     in [:routine, _] then "CREATE PROCEDURE #{name}()\n#{block}"
