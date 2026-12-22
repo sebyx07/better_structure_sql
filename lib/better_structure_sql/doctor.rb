@@ -122,7 +122,7 @@ module BetterStructureSql
     def hidden_from_account
       adapter.fetch_hidden_kinds(connection).map do |kind, privilege|
         warning("The database hides #{kind} from this account, so a dump misses them without an error",
-                "Grant the account #{privilege} on the database, or dump with another account")
+                "Grant the account #{privilege}, or dump with another account")
       end
     end
 
@@ -161,6 +161,9 @@ module BetterStructureSql
         return error("#{output} is #{kind}", 'Change config.output_path, or move it away')
       end
 
+      file = written_directories.find { |directory| !directory.directory? }
+      return error("#{display(file)} is a file, but a dump needs a directory there", 'Change config.output_path, or move the file away') if file
+
       read_only = written_directories.find { |directory| !directory.writable? }
       return error("A dump cannot write to #{display(read_only)}", 'Make the directory writable for this user') if read_only
       return if (multi_file? ? full_path.join(FileWriter::HEADER_FILENAME) : full_path).exist?
@@ -170,14 +173,14 @@ module BetterStructureSql
       warning("There is no dump at #{output}", "Run rails #{task}")
     end
 
-    # Directories a dump creates files in, or the closest existing one above
+    # Directories a dump creates files in, or the closest above that exists: a file can be in the way
     def written_directories
       directories = multi_file? ? [full_path, *section_directories] : [full_path.dirname]
       directories.map { |directory| directory.ascend.find(&:exist?) }
     end
 
     def section_directories
-      FileWriter::SECTION_DIRECTORIES.values.uniq.map { |name| full_path.join(name) }.select(&:directory?)
+      FileWriter::SECTION_DIRECTORIES.values.uniq.map { |name| full_path.join(name) }.select(&:exist?)
     end
 
     def ignored_by_git

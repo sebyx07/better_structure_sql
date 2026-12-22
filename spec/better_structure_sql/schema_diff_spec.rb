@@ -405,6 +405,13 @@ RSpec.describe BetterStructureSql::SchemaDiff do
       )
     end
 
+    it 'reports a comma that disappears inside a value, whatever else changes' do
+      old_sql = "CREATE TABLE t (\n  a text DEFAULT 'x,\ny',\n  b int\n);"
+      new_sql = "CREATE TABLE t (\n  a text DEFAULT 'x\ny',\n  b int,\n  c int\n);"
+
+      expect(diff(old_sql, new_sql).changes.sole.to_s.lines(chomp: true).grep(/\A[+-]/)).to eq(["-  a text DEFAULT 'x,", "+  a text DEFAULT 'x", '+  c int'])
+    end
+
     it 'reports a comma when it is the only difference' do
       hunk = hunks("CREATE TABLE t (\na text DEFAULT 'x,\ny');", "CREATE TABLE t (\na text DEFAULT 'x\ny');").first
 
@@ -451,6 +458,13 @@ RSpec.describe BetterStructureSql::SchemaDiff do
       expect(diff('CREATE POLICY p ON t USING (true);', '').changes.first).not_to be_destructive
     end
 
+    it 'flags row level security that a statement switches off' do
+      expect(risks('ALTER TABLE t ENABLE ROW LEVEL SECURITY;', 'ALTER TABLE t DISABLE ROW LEVEL SECURITY;')).to eq(['security: switches row level security off'])
+      expect(risks('ALTER TABLE t FORCE ROW LEVEL SECURITY;', 'ALTER TABLE t NO FORCE ROW LEVEL SECURITY;'))
+        .to eq(['security: exempts the table owner from row level security'])
+      expect(risks('ALTER TABLE t DISABLE ROW LEVEL SECURITY;', 'ALTER TABLE t ENABLE ROW LEVEL SECURITY;')).to be_empty
+    end
+
     it 'flags a changed policy: its text does not tell whether it lets more rows through' do
       expect(risks('CREATE POLICY p ON t USING (owner = CURRENT_USER);', 'CREATE POLICY p ON t USING (true);'))
         .to eq(['security: changes who can see or write which rows'])
@@ -478,6 +492,15 @@ RSpec.describe BetterStructureSql::SchemaDiff do
       expect(risks(old_sql, new_sql)).to eq(['destructive: drops column "b"', 'destructive: makes column c NOT NULL: fails if it holds a NULL'])
     end
 
+    it 'flags the columns of a table that has none left, not of one that has them from another relation' do
+      old_sql = %(CREATE TABLE IF NOT EXISTS "t" (\n  a int,\n  b int\n);)
+
+      expect(risks(old_sql, %(CREATE TABLE IF NOT EXISTS "t" (\n\n);))).to eq(['destructive: drops column a', 'destructive: drops column b'])
+      expect(risks(old_sql, 'CREATE TABLE "t" (CHECK (true));')).to eq(['destructive: drops column a', 'destructive: drops column b'])
+      expect(risks(old_sql, 'CREATE TABLE "t" () INHERITS (p);')).to be_empty
+      expect(risks(old_sql, 'CREATE TABLE "t" OF kind (PRIMARY KEY (a));')).to be_empty
+    end
+
     it 'does not flag a dropped generated column, nor a table that became a partition' do
       expect(risks('CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a * 2) STORED);', 'CREATE TABLE t (a int);')).to be_empty
       expect(risks('CREATE TABLE t (a int);', 'CREATE TABLE t PARTITION OF p DEFAULT;')).to be_empty
@@ -499,7 +522,9 @@ RSpec.describe BetterStructureSql::SchemaDiff do
 
     {
       'int unsigned' => 'int', 'int' => 'bigint unsigned', 'longtext' => 'text', 'text' => 'varchar(255)', 'datetime(6)' => 'datetime',
-      "enum('a','b')" => "enum('a')", "enum('do not ship','done')" => "enum('do not ship')", 'mediumint(8)' => 'smallint(6)', 'varbinary(20)' => 'binary(10)'
+      "enum('a','b')" => "enum('a')", "enum('do not ship','done')" => "enum('do not ship')", "enum('--x','b')" => "enum('--x')",
+      "enum('A','b')" => "enum('a','b')", "enum('on  hold','on hold')" => "enum('on hold')", 'decimal(10,2)' => 'decimal(10,2) unsigned',
+      'double' => 'double unsigned', 'mediumint(8)' => 'smallint(6)', 'varbinary(20)' => 'binary(10)'
     }.each do |old_type, new_type|
       it "flags #{old_type} to #{new_type} on MySQL" do
         expect(column_risks(old_type, new_type, dialect: :mysql)).to eq(["destructive: changes column c from #{old_type} to #{new_type}"])
@@ -512,6 +537,11 @@ RSpec.describe BetterStructureSql::SchemaDiff do
       expect(risks(old_sql, 'CREATE TABLE t (a int, e int);', dialect: :sqlite)).to eq(['destructive: drops column b', 'destructive: drops column d'])
       expect(risks("CREATE TABLE t (`a` varchar(9) DEFAULT 'it\\'s, (', `b` int, `c` int);", 'CREATE TABLE t (`a` int, `c` int);', dialect: :mysql))
         .to eq(['destructive: drops column `b`'])
+    end
+
+    it 'reads the options after a value that looks like a comment' do
+      expect(risks("CREATE TABLE t (a text DEFAULT '--x', b text DEFAULT '/*');", "CREATE TABLE t (a text DEFAULT '--x' NOT NULL, b text DEFAULT '/*' NOT NULL);"))
+        .to eq(['destructive: makes column a NOT NULL: fails if it holds a NULL', 'destructive: makes column b NOT NULL: fails if it holds a NULL'])
     end
 
     it 'knows a column from a table constraint by what the database reserves' do
@@ -551,6 +581,8 @@ RSpec.describe BetterStructureSql::SchemaDiff do
       expect(column_risks('int unsigned', 'bigint', dialect: :mysql)).to be_empty
       expect(column_risks('int(11)', 'int', dialect: :mysql)).to be_empty
       expect(column_risks("enum('a')", "enum('a','b')", dialect: :mysql)).to be_empty
+      expect(column_risks("enum('A')", "ENUM( 'A' )", dialect: :mysql)).to be_empty
+      expect(column_risks('decimal(10,2) unsigned', 'decimal(12,2)', dialect: :mysql)).to be_empty
     end
 
     it 'does not flag types SQLite does not enforce' do
@@ -579,6 +611,12 @@ RSpec.describe BetterStructureSql::SchemaDiff do
 
       expect([function.named?('add'), function.named?('add(a integer)'), function.named?('ad')]).to eq([true, true, false])
       expect([index.named?('i'), index.named?('i on t'), index.named?('t')]).to eq([true, true, false])
+    end
+
+    it 'is named without the quotes its name needs in SQL' do
+      index = described_class.of('CREATE INDEX "by ""day""" ON t (a);', :postgresql)
+
+      expect([index.named?('by "day"'), index.named?('"by ""day"""'), index.named?('by')]).to eq([true, true, false])
     end
 
     it 'loads and works without Rails, ActiveRecord and ActiveSupport' do

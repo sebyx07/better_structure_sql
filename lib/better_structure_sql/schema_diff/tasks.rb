@@ -39,7 +39,7 @@ module BetterStructureSql
 
         # Compares two stored versions, or a stored version with the database
         #
-        # @param from [String, nil] Version ID or "current"; nil: the two latest versions
+        # @param from [String, nil] Version ID or "current"; nil: the two latest SQL versions
         # @param to [String, nil] Version ID or "current"; nil: the database
         # @return [Array(Array<String>, Integer)] Lines and exit status
         def diff(from = nil, to = nil)
@@ -117,12 +117,12 @@ module BetterStructureSql
 
         def latest_two
           check_versions_table
-          ids = SchemaVersion.order(created_at: :desc, id: :desc).limit(2).pluck(:id)
+          ids = SchemaVersion.by_format('sql').recent(2).pluck(:id)
           return ids.reverse if ids.size == 2
 
-          raise SchemaVersionError, "Needs two stored versions, found #{ids.size}. Store one with: rails db:schema:store" if ids.empty?
+          raise SchemaVersionError, "Needs two stored SQL versions, found #{ids.size}. Store one with: rails db:schema:store" if ids.empty?
 
-          raise SchemaVersionError, "Needs two stored versions, found only #{ids.first}. Compare it with the database: rails \"db:schema:diff[#{ids.first}]\""
+          raise SchemaVersionError, "Needs two stored SQL versions, found only #{ids.first}. Compare it with the database: rails \"db:schema:diff[#{ids.first}]\""
         end
 
         # @return [Array(String, String)] What the version is called in the output, and its SQL

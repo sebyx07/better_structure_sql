@@ -30,7 +30,7 @@ namespace :db do
       end
     end
 
-    desc 'Compare two stored schema versions (default: the two latest), or one with the database: ' \
+    desc 'Compare two stored schema versions (default: the two latest SQL ones), or one with the database: ' \
          'db:schema:diff[3,5], db:schema:diff[3,current]. Exit status: 0 same, 1 different, 2 could not compare'
     task :diff, %i[from to] => :environment do |_task, args|
       finish.call(tasks.diff(args[:from], args[:to]))

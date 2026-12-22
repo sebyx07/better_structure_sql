@@ -1,0 +1,764 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'timeout'
+require 'better_structure_sql/schema_merge'
+
+RSpec.describe BetterStructureSql::SchemaMerge do
+  def merge(base, ours, theirs, **)
+    described_class.new(base, ours, theirs, **)
+  end
+
+  def table(name, *lines)
+    "CREATE TABLE IF NOT EXISTS \"#{name}\" (\n#{lines.map { |line| "  #{line}" }.join(",\n")}\n);"
+  end
+
+  def index(name, table, columns, kind = 'INDEX')
+    "CREATE #{kind} \"#{name}\" ON \"#{table}\" USING btree (#{columns});"
+  end
+
+  def view(name, body)
+    "CREATE OR REPLACE VIEW \"#{name}\" AS\n SELECT #{body};"
+  end
+
+  def function(name, arguments = '', body = '1')
+    "CREATE OR REPLACE FUNCTION public.#{name}(#{arguments})\n RETURNS integer\n LANGUAGE sql\nAS $function$SELECT #{body}$function$;"
+  end
+
+  def foreign_key(name, table, column, target)
+    "ALTER TABLE \"#{table}\" ADD CONSTRAINT \"#{name}\" FOREIGN KEY (#{column}) REFERENCES #{target};"
+  end
+
+  # Section kind => its statements in dump order, or a text to stand there
+  def dump(spacing: true, **sections)
+    sections.filter_map do |kind, statements|
+      next "\n\n#{statements}" if statements.is_a?(String)
+
+      BetterStructureSql::Section.new(kind:, statements: statements.map { |sql| BetterStructureSql::Statement.new(name: '', sql:) }).to_sql(spacing:) if statements.any?
+    end.join.sub(/\A\n+/, '').concat("\n")
+  end
+
+  # Both directions: each branch is the current one once
+  def expect_conflict(base, ours, theirs, *about)
+    [[ours, theirs], [theirs, ours]].each do |sides|
+      result = merge(base, *sides)
+
+      expect(result.conflicts.map { |conflict| conflict[/\A[^:]+/] }).to match_array(about)
+      expect(result.to_s).to include('<<<<<<< ours', '=======', '>>>>>>> theirs')
+    end
+  end
+
+  describe 'everyday changes on two branches' do
+    let(:schema) do
+      {
+        types: { 'mood' => %(CREATE TYPE "mood" AS ENUM ('ok');) },
+        functions: { 'touch' => function('touch') },
+        tables: { 'accounts' => ['"id" bigint NOT NULL', '"name" text'], 'users' => ['"id" bigint NOT NULL', '"email" text'] },
+        keys: { 'accounts' => ['PRIMARY KEY ("id")'], 'users' => ['PRIMARY KEY ("id")'] },
+        indexes: { %w[users index_users_on_email] => index('index_users_on_email', 'users', 'email') },
+        foreign_keys: {},
+        views: { 'emails' => view('emails', 'email FROM users') },
+        versions: ['20260101000000']
+      }
+    end
+
+    let(:changes) do
+      {
+        a_table: ->(schema) { add_table(schema, 'orders') },
+        another_table: ->(schema) { add_table(schema, 'payments') },
+        a_column: ->(schema) { schema[:tables]['users'] << '"age" integer' },
+        another_column: ->(schema) { schema[:tables]['users'] << '"nickname" text' },
+        a_column_of_another_table: ->(schema) { schema[:tables]['accounts'] << '"zone" text' },
+        an_index: ->(schema) { schema[:indexes][%w[users index_users_on_id_and_email]] = index('index_users_on_id_and_email', 'users', 'id, email') },
+        a_reference: ->(schema) { add_reference(schema, 'users', 'account_id', 'accounts') },
+        another_reference: ->(schema) { add_reference(schema, 'users', 'inviter_id', 'users') },
+        a_view: ->(schema) { schema[:views]['names'] = view('names', 'name FROM accounts') },
+        a_function: ->(schema) { schema[:functions]['add_one'] = function('add_one', 'x integer', 'x + 1') },
+        another_function: ->(schema) { schema[:functions]['total'] = function('total') },
+        a_changed_function: ->(schema) { schema[:functions]['touch'] = function('touch', '', '2') },
+        an_enum_with_a_column: lambda do |schema|
+          schema[:types]['size'] = %(CREATE TYPE "size" AS ENUM ('s', 'm');)
+          schema[:tables]['accounts'] << %("size" size DEFAULT 's'::size)
+        end,
+        a_label_of_an_enum: ->(schema) { schema[:types]['mood'] = %(CREATE TYPE "mood" AS ENUM ('bad', 'ok');) },
+        a_column_of_that_enum: ->(schema) { schema[:tables]['accounts'] << '"mood" mood' },
+        a_migration: ->(schema) { schema[:versions] << '20260201000000' },
+        another_migration: ->(schema) { schema[:versions] << '20260301000000' }
+      }
+    end
+
+    def add_table(schema, name)
+      schema[:tables][name] = ['"id" bigint NOT NULL']
+      schema[:keys][name] = ['PRIMARY KEY ("id")']
+    end
+
+    def add_reference(schema, table, column, target)
+      schema[:tables][table] << "\"#{column}\" bigint"
+      schema[:indexes][[table, "index_#{table}_on_#{column}"]] = index("index_#{table}_on_#{column}", table, column)
+      schema[:foreign_keys][[table, "fk_#{column}"]] = foreign_key("fk_#{column}", table, column, "#{target}(id)")
+    end
+
+    def dump_after(*names)
+      copy = Marshal.load(Marshal.dump(schema))
+      names.each { |name| changes.fetch(name).call(copy) }
+      tables = copy[:tables].sort.map { |name, columns| table(name, *columns, *copy[:keys][name]) }
+      versions = "INSERT INTO \"schema_migrations\" (version) VALUES\n#{copy[:versions].sort.map { |version| "('#{version}')" }.join(",\n")}\nON CONFLICT DO NOTHING;"
+      types, functions, indexes, foreign_keys, views = copy.values_at(:types, :functions, :indexes, :foreign_keys, :views).map { |list| list.sort.map(&:last) }
+
+      dump(types:, functions:, tables:, indexes:, foreign_keys:, views:, migrations: [versions])
+    end
+
+    {
+      'a table each' => [%i[a_table], %i[another_table]],
+      'a column of the same table each' => [%i[a_column], %i[another_column]],
+      'columns of different tables' => [%i[a_column], %i[a_column_of_another_table]],
+      'a column and an index of the same table' => [%i[a_column], %i[an_index]],
+      'a reference each' => [%i[a_reference], %i[another_reference]],
+      'a reference and a column of the table it points to' => [%i[a_reference], %i[a_column_of_another_table]],
+      'an index and a view' => [%i[an_index], %i[a_view]],
+      'a column and a view' => [%i[a_column], %i[a_view]],
+      'two functions' => [%i[a_function], %i[another_function]],
+      'a new function and a changed one' => [%i[a_function], %i[a_changed_function]],
+      'an enum with a column, and an unrelated table' => [%i[an_enum_with_a_column], %i[a_table]],
+      'a new label of an enum and a column of that type' => [%i[a_label_of_an_enum], %i[a_column_of_that_enum]],
+      'migrations that add to the same tables' => [%i[a_migration a_column a_column_of_another_table an_index a_table], %i[another_migration another_column a_reference another_table a_view]]
+    }.each do |what, (ours, theirs)|
+      it "merges #{what} into the dump of a database that has both" do
+        [[ours, theirs], [theirs, ours]].each do |mine, others|
+          result = merge(dump_after, dump_after(*mine), dump_after(*others))
+
+          expect(result.conflicts).to eq([])
+          expect(result.to_s).to eq(dump_after(*mine, *others))
+        end
+      end
+    end
+  end
+
+  describe 'columns' do
+    let(:base) { "#{table('t', '"id" int', '"a" int', '"b" int')}\n" }
+
+    it 'stay where they were when one side renames them' do
+      renamed = base.sub('"b"', '"x"')
+      added = base.sub('"b" int', "\"b\" int,\n  \"c\" int")
+      both = "#{table('t', '"id" int', '"a" int', '"x" int', '"c" int')}\n"
+
+      expect([merge(base, renamed, added), merge(base, added, renamed)].map(&:to_s)).to eq([both, both])
+      expect(merge(base, base.sub('"b"', '"y"'), base.sub('"a"', '"x"')).to_s).to eq("#{table('t', '"id" int', '"x" int', '"y" int')}\n")
+    end
+
+    it 'follow one side first when it dropped the last one and added it again' do
+      again = "#{table('t', '"id" int', '"a" int', '"b" text', '"c" int')}\n"
+      added = "#{table('t', '"id" int', '"a" int', '"b" int', '"d" int')}\n"
+
+      expect(merge(base, added, again).to_s).to eq("#{table('t', '"id" int', '"a" int', '"b" text', '"c" int', '"d" int')}\n")
+    end
+
+    # A database runs all changes of one side before those of the other
+    it 'follow the same side first in every table of the dump' do
+      tables = ->(columns, others) { dump(tables: [table('a', '"id" int', *columns), table('t', '"id" int', *others)]) }
+      start = tables[['"a" int'], ['"b" int']]
+      ours = tables[['"a" int', '"x" int'], ['"b" int', '"x" int']]
+      theirs = tables[['"a" int', '"y" int'], ['"y" int']]
+      expected = tables[['"a" int', '"y" int', '"x" int'], ['"y" int', '"x" int']]
+
+      expect([merge(start, ours, theirs), merge(start, theirs, ours)].map(&:to_s)).to eq([expected, expected])
+    end
+
+    it 'follow the side that had one of its own before the one both added' do
+      with = ->(*columns) { "#{table('t', '"id" int', *columns)}\n" }
+      ours = with['"both" int', '"x" int']
+      theirs = with['"y" int', '"both" int']
+
+      expect(merge(with[], ours, theirs).to_s).to eq(with['"y" int', '"both" int', '"x" int'])
+      expect(merge(with[], ours, with['"both" int', '"y" int']).to_s).to eq(with['"both" int', '"x" int', '"y" int'])
+      expect_conflict(with[], with['"x" int', '"both" int'], theirs, 'table t')
+      expect_conflict(with[], with['"x" int', '"y" int'], with['"y" int', '"x" int'], 'table t')
+    end
+
+    it 'are a conflict when each side needs to be the first one, in one table or another' do
+      tables = ->(columns, others) { dump(tables: [table('a', '"id" int', *columns), table('t', '"id" int', *others)]) }
+      start = tables[['"a" int'], ['"b" int']]
+
+      expect(merge(start, tables[['"x" int'], ['"b" int', '"x" int']], tables[['"a" int', '"y" int'], ['"y" int']]).conflicts.size).to eq(1)
+    end
+
+    it 'are a conflict when both sides change or rename the same one' do
+      expect_conflict(base, base.sub('"b" int', '"b" text'), base.sub('"b" int', '"b" date'), 'table t')
+      expect_conflict(base, base.sub('"b"', '"x"'), base.sub('"b"', '"y"'), 'table t')
+    end
+
+    it 'are a conflict when one side renames what the other one drops' do
+      expect_conflict(base, base.sub('"b"', '"x"'), base.sub(",\n  \"b\" int", ''), 'table t')
+    end
+
+    it 'are a conflict when one side renames to a name the other one adds' do
+      expect_conflict(base, base.sub('"b"', '"c"'), base.sub('"b" int', "\"b\" int,\n  \"c\" int"), 'table t')
+    end
+
+    it 'are a conflict when one side moved them and the other one adds some' do
+      expect_conflict(base, "#{table('t', '"id" int', '"b" int', '"a" int')}\n", base.sub('"b" int', "\"b\" int,\n  \"c\" int"), 'table t')
+    end
+
+    it 'are a conflict when both sides put one in the same place between two others' do
+      expect_conflict(base, base.sub('"a" int', "\"a\" int,\n  \"x\" int"), base.sub('"a" int', "\"a\" int,\n  \"y\" int"), 'table t')
+    end
+
+    it 'are a conflict when none is left, or none was there' do
+      base = "#{table('t', '"a" int', '"b" int')}\n"
+
+      expect_conflict(base, "#{table('t', '"a" int')}\n", "#{table('t', '"b" int')}\n", 'table t')
+      expect_conflict(base, "#{table('t', '"a" int')}\n", "#{table('t', '"b" int', '"c" int')}\n", 'table t')
+      expect_conflict("#{table('t', 'CHECK (true)')}\n", "#{table('t', '"a" int', 'CHECK (true)')}\n", "#{table('t', '"b" int', 'CHECK (true)')}\n", 'table t')
+    end
+
+    it 'may hold commas, quotes and parentheses in their defaults' do
+      odd = "\"a\" text DEFAULT 'x'',\n  ''(y' CHECK ((a <> ','))"
+      base = "#{table('t', odd)}\n"
+      result = merge(base, base.sub("\n);", ",\n  \"b\" int\n);"), base.sub("\n);", ",\n  \"c\" int\n);"))
+
+      expect(result.to_s).to eq("#{table('t', odd, '"b" int', '"c" int')}\n")
+    end
+
+    it 'merge in the one line SQLite stores a table in, and with its ADD COLUMN' do
+      one_line = ->(name, *columns) { "PRAGMA foreign_keys = ON;\n\n-- Tables\n\nCREATE TABLE \"t\" (\"id\" integer PRIMARY KEY, \"#{name}\" text#{columns.join});\n" }
+      several = ->(name, *columns) { "PRAGMA foreign_keys = ON;\n\n-- Tables\n\nCREATE TABLE t (\n  id integer,\n  #{name} text\n#{columns.join});\n" }
+
+      [one_line, several].each do |sql|
+        expect(merge(sql['name'], sql['name', ', "a" text'], sql['name', ', "b" text']).to_s).to eq(sql['name', ', "a" text', ', "b" text'])
+      end
+      expect(merge(one_line['name'], one_line['title'], one_line['name', ', "a" text']).to_s).to eq(one_line['title', ', "a" text'])
+      # The line break is a part of what the database keeps
+      expect_conflict(several['name'], several['title'], several['name', ', "a" text'], 'table t')
+    end
+
+    it 'are a conflict in a table with a comment somebody wrote' do
+      base = "#{table('t', "-- the title\n  \"title\" text", '"id" bigint')}\n"
+
+      expect_conflict(base, base.sub('bigint', 'integer'), base.sub('" text', '" varchar'), 'table t')
+    end
+  end
+
+  describe 'constraints' do
+    let(:base) { "#{table('t', '"a" int', '"b" int')}\n" }
+
+    def with(*lines) = "#{table('t', '"a" int', '"b" int', *lines)}\n"
+
+    it 'stand after the columns, the primary key first and the others by name' do
+      check = ->(name) { "CONSTRAINT \"#{name}\" CHECK ((b > 0))" }
+
+      expect(merge(base, with(check['k']), with('"c" int')).to_s).to eq(with('"c" int', check['k']))
+      expect(merge(base, with(check['a']), with('PRIMARY KEY ("a")')).to_s).to eq(with('PRIMARY KEY ("a")', check['a']))
+      expect(merge(base, with(check['z']), with(check['k'])).to_s).to eq(with(check['k'], check['z']))
+    end
+
+    it 'are a conflict when both sides add a primary key, whatever its name' do
+      expect_conflict(base, with('PRIMARY KEY ("a")'), with('CONSTRAINT "key" PRIMARY KEY ("b")'), 'table t')
+    end
+
+    it 'are a conflict when one side renames what the other one drops' do
+      check = ->(name) { "CONSTRAINT \"#{name}\" CHECK ((b > 0))" }
+
+      expect_conflict(with(check['k'], check['m']), with(check['m'], check['z']), with(check['m']), 'table t')
+    end
+
+    it 'are a conflict when the options of the table changed in two ways' do
+      base = "CREATE TABLE `t` (\n  `id` bigint\n) ENGINE=InnoDB;\n"
+
+      expect_conflict(base, base.sub('InnoDB', 'MyISAM'), base.sub('InnoDB', 'Aria'), 'table t')
+    end
+  end
+
+  # Every one of these loads or runs on its own side, and not together
+  describe 'a name one side took away or changed' do
+    let(:users) { table('users', '"id" bigint', '"email" varchar', '"name" varchar', 'CONSTRAINT "one_name" UNIQUE (name)') }
+    let(:posts) { table('posts', '"id" bigint', '"author" varchar') }
+    let(:base)  { { types: ["CREATE TYPE \"mood\" AS ENUM ('ok');"], functions: [function('f')], tables: [posts, users], views: [view('emails', 'email FROM users')] } }
+
+    def changed(**sections) = dump(**base.merge(sections).sort_by { |kind, _| BetterStructureSql::Section::LAYOUT.keys.index(kind) }.to_h)
+
+    # Any change of users.email that a view needs is one of the view, too
+    def without_email = changed(tables: [posts, users.sub("  \"email\" varchar,\n", '')], views: [])
+
+    {
+      'an index on a dropped column' => ->(spec) { { indexes: [spec.index('i', 'users', 'email')] } },
+      'a comment on it' => ->(_) { { comments: [%(COMMENT ON COLUMN "users"."email" IS 'Login';)] } },
+      'a policy that reads it' => ->(_) { { policies: [%(CREATE POLICY "p" ON "public"."users"\n  USING ((email = 'x'::text));)] } },
+      'a view on a view that showed it' => ->(spec) { { views: [spec.view('a', 'email FROM emails'), spec.view('emails', 'email FROM users')] } }
+    }.each do |what, added|
+      it "is a conflict for #{what}" do
+        theirs = added.call(self)
+
+        expect(merge(changed, without_email, changed(**theirs)).conflicts).to contain_exactly(match(/: the other side changed (?:users\.email|view emails)\z/))
+        expect(merge(changed, changed(**theirs), without_email).conflicts.size).to eq(1)
+      end
+    end
+
+    it 'is a conflict for everything about a renamed table' do
+      renamed = changed(tables: [table('people', *users.lines[1..-2].map { |line| line.strip.chomp(',') }), posts], views: [view('emails', 'email FROM people')])
+
+      expect_conflict(changed, renamed, changed(foreign_keys: [foreign_key('fk', 'posts', 'id', 'users(id)')]), 'foreign key fk on posts')
+      expect_conflict(changed, renamed, changed(tables: [posts, users.sub("  \"email\" varchar,\n", "  \"email\" varchar,\n  \"x\" int,\n")]), 'table users')
+    end
+
+    it 'is a conflict for a generated column, which is part of the same table' do
+      type = changed(tables: [posts, users.sub('"name" varchar', '"name" text')])
+      generated = changed(tables: [posts, users.sub('"name" varchar', "\"name\" varchar,\n  \"upper\" text GENERATED ALWAYS AS (upper((name)::text)) STORED")])
+
+      expect_conflict(changed, type, generated, 'table users')
+    end
+
+    it 'is a conflict for a check whose text depends on the type of the column' do
+      type = changed(tables: [posts, users.sub('"name" varchar', '"name" text')])
+
+      expect_conflict(changed, type, changed(indexes: [index('i', 'users', 'id) WHERE ((name)::text = 5')]), 'index i on users')
+    end
+
+    it 'is a conflict for a foreign key that needs a dropped unique constraint' do
+      dropped = changed(tables: [posts, users.sub(",\n  CONSTRAINT \"one_name\" UNIQUE (name)", '')])
+
+      expect_conflict(changed, dropped, changed(foreign_keys: [foreign_key('fk', 'posts', 'author', 'users(name)')]), 'foreign key fk on posts')
+    end
+
+    it 'is a conflict for a column of a changed type, and for what is built on that column' do
+      renamed = changed(types: ["CREATE TYPE \"mood\" AS ENUM ('fine');"])
+
+      expect_conflict(changed, renamed, changed(tables: [posts.sub("\n);", ",\n  \"m\" mood\n);"), users]), 'table posts')
+    end
+
+    it 'is a conflict for a column whose default calls a function that is gone' do
+      expect_conflict(changed, changed(functions: []), changed(tables: [posts.sub("\n);", ",\n  \"n\" integer DEFAULT f()\n);"), users]), 'table posts')
+    end
+
+    it 'is a conflict for all new statements when an extension is gone: nobody knows what it provided' do
+      base = dump(extensions: ['CREATE EXTENSION IF NOT EXISTS "pgcrypto";'])
+
+      expect_conflict(base, "\n", "#{base}\n-- Tables\n\n#{table('t', '"id" uuid DEFAULT gen_random_uuid()')}\n", 'table t')
+    end
+
+    it 'is not one for what only reads a column that is now NOT NULL, or has another default' do
+      required = changed(tables: [posts, users.sub('"name" varchar', %("name" varchar NOT NULL DEFAULT 'x'))])
+      reading = { indexes: [index('i', 'users', 'name')], views: [view('emails', 'email FROM users'), view('names', 'name FROM users')] }
+
+      expect(merge(changed, required, changed(**reading)).to_s)
+        .to eq(changed(tables: [posts, users.sub('"name" varchar', %("name" varchar NOT NULL DEFAULT 'x'))], **reading))
+      expect_conflict(changed, required, changed(tables: [posts, users.sub(",\n  CONSTRAINT", ",\n  PRIMARY KEY (\"name\"),\n  CONSTRAINT")]), 'table users')
+    end
+
+    it 'is not one for those who call a function that has only another body' do
+      call = table('posts', '"id" bigint DEFAULT f()', '"author" varchar')
+
+      expect(merge(changed, changed(functions: [function('f', '', '2')]), changed(tables: [call, users])).to_s)
+        .to eq(changed(functions: [function('f', '', '2')], tables: [call, users]))
+    end
+  end
+
+  describe 'an object under a new name' do
+    it 'is a conflict when the other side renamed it, too' do
+      expect_conflict("#{index('i', 't', 'a')}\n", "#{index('i1', 't', 'a')}\n", "#{index('i2', 't', 'a')}\n", 'index i1 on t', 'index i2 on t')
+      expect_conflict("#{function('f', 'a integer')}\n", "#{function('f', 'a integer, b text')}\n", "#{function('f', 'a integer, b date')}\n",
+                      'function f(a integer, b text)', 'function f(a integer, b date)')
+    end
+
+    it 'is a conflict when the other side dropped it' do
+      other = table('zebras', '"id" int')
+      base = "#{table('links', '"a" int')}\n\n#{other}\n"
+
+      expect_conflict(base, "#{table('joins', '"a" int')}\n\n#{other}\n", "#{other}\n", 'table joins')
+      expect_conflict("#{view('v', 1)}\n", "CREATE MATERIALIZED VIEW IF NOT EXISTS \"v\" AS\n SELECT 1;\n", "\n", 'materialized view v')
+    end
+
+    it 'is a conflict when it took the name of a dropped one' do
+      base = "#{view('a', 1)}\n\n#{view('b', 2)}\n"
+
+      expect_conflict(base, "#{view('b', 1)}\n", "#{view('b', 2)}\n", 'view b')
+    end
+
+    it 'is a conflict when a new table has the old name, and the other side changed the old one' do
+      old = '"id" bigint'
+      renamed = dump(tables: [table('a', old, '"x" text'), table('b', old)])
+
+      expect_conflict(dump(tables: [table('a', old)]), renamed, dump(tables: [table('a', old, '"y" text')]), 'table a')
+      expect_conflict(dump(tables: [table('a', old)]), renamed, dump(tables: [table('a', old)], views: [view('v', 'id FROM a')]), 'view v')
+    end
+
+    it 'does not bring back an index the other side dropped from a renamed table' do
+      base = "#{table('t', '"a" int')}\n\n#{index('i', 't', 'a')}\n"
+
+      expect_conflict(base, "#{table('u', '"a" int')}\n\n#{index('i', 'u', 'a')}\n", "#{table('t', '"a" int')}\n", 'index i on u')
+    end
+
+    it 'is no question when both sides did the same' do
+      base = "#{index('i', 't', 'a')}\n\n#{view('v', 1)}\n"
+      renamed = base.sub('"i"', '"j"')
+
+      expect(merge(base, renamed, renamed.sub('SELECT 1', 'SELECT 2')).to_s).to eq(renamed.sub('SELECT 1', 'SELECT 2'))
+    end
+  end
+
+  describe 'the same name on both sides' do
+    it 'is a conflict where the database has one namespace' do
+      expect_conflict("\n", "#{index('i', 't', 'a')}\n", "#{index('i', 'u', 'a')}\n", 'index i on t', 'index i on u')
+      expect_conflict("\n", "#{table('a', '"id" int')}\n", "#{view('a', 1)}\n", 'table a', 'view a')
+      expect_conflict("\n", "#{function('f', 'a integer')}\n", "#{function('f', 'b integer')}\n", 'function f(a integer)', 'function f(b integer)')
+      expect_conflict("#{table('t', '"a" int')}\n", "#{table('t', '"a" int', 'CONSTRAINT "u" UNIQUE (a)')}\n", "#{table('t', '"a" int')}\n\n#{index('u', 't', 'a')}\n",
+                      'table t', 'index u on t')
+      expect_conflict("#{table('t', '"a" int')}\n", "#{table('t', '"a" int', 'CONSTRAINT "c" CHECK (a > 0)')}\n", "#{table('t', '"a" int')}\n\n#{foreign_key('c', 't', 'a', 'u(id)')}\n",
+                      'table t', 'foreign key c on t')
+    end
+
+    it 'is a conflict in MySQL also when it has other capitals' do
+      expect_conflict("\n", "CREATE PROCEDURE `clean`()\nSELECT 1;\n", "CREATE PROCEDURE `Clean`()\nSELECT 2;\n", 'procedure clean', 'procedure Clean')
+      expect_conflict("\n", "CREATE INDEX `i` ON `t` (`a`);\n", "CREATE INDEX `I` ON `t` (`b`);\n", 'index i on t', 'index I on t')
+    end
+
+    it 'is none for triggers of two tables, except in MySQL' do
+      trigger = ->(name, table) { "CREATE TRIGGER \"#{name}\" BEFORE UPDATE ON \"#{table}\" FOR EACH ROW EXECUTE FUNCTION f();" }
+
+      expect(merge("\n", "#{trigger['touch', 'a']}\n", "#{trigger['touch', 'b']}\n").to_s).to eq("#{trigger['touch', 'a']}\n\n#{trigger['touch', 'b']}\n")
+      expect_conflict("\n", "CREATE TRIGGER `touch` BEFORE UPDATE ON `a` FOR EACH ROW SET NEW.x = 1;\n", "CREATE TRIGGER `touch` BEFORE UPDATE ON `b` FOR EACH ROW SET NEW.x = 1;\n",
+                      'trigger touch on a', 'trigger touch on b')
+    end
+  end
+
+  describe 'tables that inherit' do
+    let(:logs) { "#{table('logs', '"id" bigint', '"at" date').delete_suffix(';')} PARTITION BY RANGE (at);" }
+    let(:base) { dump(tables: [logs, table('users', '"id" bigint')]) }
+
+    def partition(year) = "CREATE TABLE IF NOT EXISTS \"logs_#{year}\" PARTITION OF \"logs\" FOR VALUES FROM ('#{year}-01-01') TO ('#{year + 1}-01-01');"
+
+    it 'are a conflict when each side adds a partition: they may overlap' do
+      expect_conflict(base, base.sub(logs, "#{logs}\n\n#{partition(2026)}"), base.sub(logs, "#{logs}\n\n#{partition(2027)}"), 'table logs_2026', 'table logs_2027')
+    end
+
+    it 'are a conflict when one side changes the parent and the other one adds a child' do
+      child = "#{table('old', '"at" date', '"id" bigint')}\n\nALTER TABLE ONLY \"logs\" ATTACH PARTITION \"old\" DEFAULT;"
+
+      expect_conflict(base, base.sub('"at" date', "\"at\" date,\n  \"level\" int"), base.sub(logs, "#{logs}\n\n#{child}"), 'table logs', 'table old', 'partition old on logs')
+    end
+
+    it 'are a conflict when one side adds an index to the parent and the other one to a child: it may become a part of the first' do
+      base = dump(tables: [logs, partition(2026)])
+      with = ->(index) { dump(tables: [logs, partition(2026)], indexes: [index]) }
+
+      expect_conflict(base, with[index('i', 'logs', 'id')], with[index('j', 'logs_2026', 'id')], 'index i on logs', 'index j on logs_2026')
+      expect(merge(base, with[index('i', 'logs', 'id')], dump(tables: [logs, partition(2026), partition(2027)])).conflicts).to eq([])
+    end
+
+    it 'keep their parts with them' do
+      settings = %(ALTER TABLE ONLY "logs" ALTER COLUMN "id" SET STATISTICS 5;)
+      mails = table('mails', '"id" bigint')
+
+      expect(merge(base, base.sub(logs, "#{logs}\n\n#{mails}"), base.sub(logs, "#{logs}\n\n#{partition(2026)}")).to_s).to eq(base.sub(logs, [logs, partition(2026), mails].join("\n\n")))
+      expect(merge(base, base.sub(logs, "#{logs}\n\n#{partition(2026)}"), base.sub(logs, "#{logs}\n\n#{settings}")).to_s).to eq(base.sub(logs, [logs, settings, partition(2026)].join("\n\n")))
+    end
+  end
+
+  describe 'the order of statements' do
+    let(:base)      { "-- Views\n\n#{view('a_report', '1 AS x')}\n\n#{view('b_base', '2 AS x')}\n" }
+    let(:reordered) { "-- Views\n\n#{view('b_base', '2 AS x')}\n\n#{view('a_report', 'x FROM b_base')}\n" }
+
+    it 'follows the side that changed it: a view must stand after the one it reads' do
+      ours = base.sub("-- Views\n\n", "-- Views\n\n#{view('a_first', '0 AS x')}\n\n")
+
+      expected = "-- Views\n\n#{view('a_first', '0 AS x')}\n\n#{reordered.delete_prefix("-- Views\n\n")}"
+      expect(merge(base, ours, reordered).to_s).to eq(expected)
+      expect(merge(base, reordered, ours).to_s).to eq(expected)
+    end
+
+    it 'is a conflict when both sides changed it' do
+      three = "#{base}\n#{view('c', '3 AS x')}\n"
+      ours = "#{reordered}\n#{view('c', '3 AS x')}\n"
+      theirs = "-- Views\n\n#{[view('c', '3 AS x'), view('a_report', '1 AS x'), view('b_base', '2 AS x')].join("\n\n")}\n"
+
+      expect(merge(three, ours, theirs).conflicts).to eq(['the order of the statements changed on both sides'])
+    end
+
+    it 'is a conflict when a statement would stand before one it names' do
+      views = ->(*list) { dump(views: list) }
+      base = views[view('a', 1), view('b', 2), view('c', 3)]
+
+      # Ours: a reads c. Theirs: c reads b
+      expect_conflict(base, views[view('c', 3), view('a', '* FROM c'), view('b', 2)], views[view('a', 1), view('b', 2), view('c', '* FROM b')], 'view a', 'view c')
+
+      # Ours: f needs a table now. Theirs: a table needs g, which stands after f
+      base = dump(functions: [function('f')], tables: [table('t', '"id" int')])
+      moved = dump(tables: [table('t', '"id" int')], functions: [function('f', '', 'count(*) FROM t')])
+      added = dump(functions: [function('f'), function('g')], tables: [table('t', '"id" int'), table('u', '"id" int DEFAULT g()')])
+      expect_conflict(base, moved, added, 'table u')
+    end
+
+    it 'does not move with a sequence whose table has a new name' do
+      owner = ->(table) { %(ALTER SEQUENCE "users_id_seq" OWNED BY "#{table}"."id";) }
+      base = [table('tags', '"id" int'), table('users', '"id" int'), owner['users']]
+      renamed = [table('clients', '"id" int'), owner['clients'], table('tags', '"id" int')]
+      index = [index('i', 'tags', 'id')]
+
+      expect(merge(dump(tables: base), dump(tables: renamed), dump(tables: base, indexes: index)).to_s).to eq(dump(tables: renamed, indexes: index))
+    end
+
+    it 'puts a new statement behind the section before it, also when that has another order now' do
+      views = [view('b_base', '2 AS x'), view('a_report', 'x FROM b_base')]
+      free = [view('a_report', '1 AS x'), views.first]
+      triggers = ['CREATE TRIGGER "t" BEFORE UPDATE ON "zoo" FOR EACH ROW EXECUTE FUNCTION touch();']
+      migrations = [%(INSERT INTO "schema_migrations" (version) VALUES\n('1')\nON CONFLICT DO NOTHING;)]
+      base = dump(views:, migrations:)
+
+      [dump(views: free, migrations:), dump(views:, triggers:, migrations:)].permutation(2) do |ours, theirs|
+        expect(merge(base, ours, theirs).to_s).to eq(dump(views: free, triggers:, migrations:))
+      end
+    end
+
+    it 'puts what both sides added before what one side dropped from a later section' do
+      base = { tables: [table('t', '"id" int')], views: [view('v', '1 AS x')] }
+      ours = dump(tables: base[:tables], indexes: [index('i', 't', 'id')], triggers: [%(CREATE TRIGGER "b" AFTER INSERT ON "t" EXECUTE FUNCTION f();)])
+      theirs = dump(tables: base[:tables], indexes: [index('i', 't', 'id')], views: base[:views], triggers: [%(CREATE TRIGGER "a" AFTER INSERT ON "t" EXECUTE FUNCTION f();)])
+      expected = dump(tables: base[:tables], indexes: [index('i', 't', 'id')], triggers: %w[a b].map { |name| %(CREATE TRIGGER "#{name}" AFTER INSERT ON "t" EXECUTE FUNCTION f();) })
+
+      expect([merge(dump(**base), ours, theirs), merge(dump(**base), theirs, ours)].map(&:to_s)).to eq([expected, expected])
+    end
+
+    it 'puts new statements where the dump has them' do
+      base = { tables: [table('zoo', '"id" int')] }
+      type = %(CREATE TYPE "z" AS ENUM ('a');)
+      domain = 'CREATE DOMAIN "a" AS integer;'
+      odd = table('zoo-keepers', '"id" int')
+
+      expect(merge(dump(**base), dump(domains: [domain], **base), dump(types: [type], **base)).to_s).to eq(dump(types: [type], domains: [domain], **base))
+      expect(merge(dump(**base), dump(tables: [*base[:tables], table('zoos', '"id" int')]), dump(tables: [*base[:tables], odd])).to_s)
+        .to eq(dump(tables: [*base[:tables], odd, table('zoos', '"id" int')]))
+    end
+
+    it 'puts a function that needs a table between the indexes and the triggers' do
+      triggers = %w[a zoo].map { |name| "CREATE TRIGGER \"touch\" BEFORE UPDATE ON \"#{name}\" FOR EACH ROW EXECUTE FUNCTION touch();" }
+      base = { tables: [table('zoo', '"id" int')], triggers: triggers.last(1) }
+      late = { tables: base[:tables], functions: [function('of_zoo', '', 'count(*) FROM zoo')] }
+
+      expect(merge(dump(**base), dump(**late, **base), dump(tables: base[:tables], indexes: [index('i', 'zoo', 'id')], triggers:)).to_s)
+        .to eq(dump(tables: base[:tables], indexes: [index('i', 'zoo', 'id')], functions: late[:functions], triggers:))
+    end
+
+    it 'has the comments on columns by table' do
+      comment = ->(column) { %(COMMENT ON COLUMN "#{column.sub('.', '"."')}" IS 'x';) }
+
+      expect(merge("\n", dump(comments: [comment['users.name']]), dump(comments: [comment['users.email'], comment['zoo.id']])).to_s)
+        .to eq(dump(comments: %w[users.name users.email zoo.id].map(&comment)))
+    end
+  end
+
+  describe 'schema_migrations' do
+    def insert(*versions)
+      "INSERT INTO \"schema_migrations\" (version) VALUES\n#{versions.map { |version| "('#{version}')" }.join(",\n")}\nON CONFLICT DO NOTHING;\n"
+    end
+
+    it 'is the sorted union of what both sides added, without what either removed' do
+      expect(merge(insert(1, 2, 3), insert(1, 3, 5), insert(1, 2, 3, 4)).to_s).to eq(insert(1, 3, 4, 5))
+    end
+
+    it 'keeps the INSERT of MySQL and SQLite' do
+      base = "INSERT IGNORE INTO `schema_migrations` (version) VALUES\n('1')\n;"
+      merged = merge(base, base.sub("('1')", "('1'),\n('2')"), base.sub("('1')", "('1'),\n('3')"))
+
+      expect(merged.to_s).to eq("INSERT IGNORE INTO `schema_migrations` (version) VALUES\n('1'),\n('2'),\n('3')\n;")
+    end
+  end
+
+  describe 'MySQL' do
+    def dump(*tables, indexes: [], foreign_keys: [])
+      super(tables: tables.map { |name| table(name, '"id" bigint', '"account_id" bigint') }, indexes:, foreign_keys:).tr('"', '`')
+    end
+
+    it 'is a conflict when one side adds a foreign key and the other one an index that may make its own needless' do
+      own = index('fk', 'users', 'account_id')
+      key = foreign_key('fk', 'users', '`account_id`', '`accounts` (`id`)')
+
+      expect_conflict(dump('users'), dump('users', indexes: [own], foreign_keys: [key]), dump('users', indexes: [index('i', 'users', 'account_id, id')]), 'foreign key fk on users')
+      expect(merge(dump('users'), dump('users', indexes: [own], foreign_keys: [key]), dump('users', indexes: [index('i', 'users', 'created_at')])).conflicts).to eq([])
+    end
+
+    it 'keeps a routine together with the settings it was created under' do
+      routine = lambda do |name, mode = 'ANSI_QUOTES'|
+        "SET @saved_sql_mode = @@sql_mode, sql_mode = '#{mode}';\nCREATE PROCEDURE `#{name}`()\nBEGIN\n  SELECT 1;\nEND;\nSET sql_mode = @saved_sql_mode;"
+      end
+      dump = ->(*routines) { "-- Functions\n\n#{routines.join("\n\n")}\n" }
+
+      merged = merge(dump[routine['b'], routine['d'], routine['e']], dump[routine['a'], routine['b'], routine['d'], routine['e']], dump[routine['b'], routine['e', '']])
+
+      expect(merged.to_s).to eq(dump[routine['a'], routine['b'], routine['e', '']])
+    end
+
+    it 'is a conflict when the setting a new routine relies on goes away with the last other one' do
+      procedure = ->(name) { "CREATE PROCEDURE `#{name}`()\nSELECT 1;" }
+      setting = "SET collation_connection = 'utf8mb4_bin';\n\n-- Functions\n\n"
+      result = merge("#{setting}#{procedure['m']}\n", "#{setting}#{procedure['a']}\n\n#{procedure['m']}\n", "\n")
+
+      expect(result.conflicts).to eq(['procedure a: the other side changed setting collation_connection'])
+    end
+  end
+
+  describe 'the database' do
+    it 'is known by the header of the dump, not by what a comment says' do
+      header = "SET client_encoding = 'UTF8';\n\n"
+      comment = "\n\n-- Comments\nCOMMENT ON TABLE \"t\" IS 'Run\nALTER TABLE `t`;\nPRAGMA x';\n"
+      sql = ->(*functions) { "#{header}-- Functions\n\n#{functions.join("\n\n")}#{comment}" }
+      one = function('f', 'a integer')
+      two = function('f', 'b text')
+
+      # Read as MySQL, both are the function f
+      expect(merge(sql[one, two], sql[two], sql[one]).to_s).to eq("#{header}#{comment.strip}\n")
+    end
+
+    it 'is known by the header next to the directory of a file' do
+      Dir.mktmpdir do |directory|
+        procedure = ->(name) { "CREATE PROCEDURE #{name}()\nSELECT 'it\\'s; one';" }
+        path = File.join(directory, '03_functions/000001.sql')
+        File.write(File.join(directory, '_header.sql'), '')
+
+        expect(described_class.for(path, "#{procedure['a']}\n", "#{procedure['a']}\n\n#{procedure['b']}\n", "#{procedure['a']}\n\n#{procedure['c']}\n").to_s)
+          .to eq("#{%w[a b c].map(&procedure).join("\n\n")}\n")
+      end
+    end
+  end
+
+  describe 'the text around the statements' do
+    it 'loses the title of a section with its last statement' do
+      preamble = "SET default_tablespace = '';"
+      tables = [table('t', '"id" int')]
+      sequence = 'CREATE SEQUENCE IF NOT EXISTS "s";'
+      base = dump(sequences: [sequence], preamble:, tables:)
+
+      expect(merge(base, dump(sequences: [sequence], preamble:, tables:, indexes: [index('i', 't', 'id')]), dump(preamble:, tables:)).to_s)
+        .to eq(dump(preamble:, tables:, indexes: [index('i', 't', 'id')]))
+    end
+
+    it 'has no blank lines before the titles when the dumps have none' do
+      sections = { tables: [table('t', '"id" int')], indexes: [index('i', 't', 'id')], views: [view('v', 1)] }
+      dumps = [sections.slice(:tables), sections.slice(:tables, :indexes), sections.slice(:tables, :views)].map { |part| dump(spacing: false, **part) }
+
+      expect(merge(*dumps).to_s).to eq(dump(spacing: false, **sections))
+    end
+
+    it 'keeps the line breaks of Windows, and those within a function' do
+      base = dump(functions: [function('f', '', "1,\r\n2")], tables: [table('t', '"id" int')])
+      versions = [base, "#{base}\n#{index('i', 't', 'id')}\n", base.sub('-- Tables', "-- Tables\n\n#{table('a', '"id" int')}")]
+      merged = merge(*versions).to_s
+
+      expect(merged).to include("1,\r\n2").and include("\n);\n")
+      expect(merge(*versions.map { |sql| sql.gsub(/\r?\n/, "\r\n") }).to_s).to eq(merged.gsub(/\r?\n/, "\r\n"))
+    end
+  end
+
+  describe 'the manifest' do
+    def manifest(tables, triggers = nil, **settings)
+      directories = { '05_tables' => tables, '09_triggers' => triggers }.compact.transform_values { |files, lines| { files:, lines: } }
+      totals = directories.values.then { |all| { total_files: all.sum { |one| one[:files] }, total_lines: all.sum { |one| one[:lines] } } }
+      "#{JSON.pretty_generate(version: '1.0', **totals, max_lines_per_file: 500, **settings, directories:)}\n"
+    end
+
+    def merge(*) = described_class.for('db/schema/_manifest.json', *)
+
+    it 'adds up the lines both sides added, and the totals of what is left' do
+      expect(merge(manifest([1, 10]), manifest([1, 14], [1, 3]), manifest([1, 15])).to_s).to eq(manifest([1, 19], [1, 3]))
+      expect(merge(manifest([1, 10], [1, 5]), manifest([1, 10]), manifest([1, 12])).to_s).to eq(manifest([1, 12]))
+    end
+
+    it 'takes a setting from the side that changed it' do
+      expect(merge(manifest([1, 10]), manifest([1, 11]), manifest([1, 10], max_lines_per_file: 800)).to_s).to eq(manifest([1, 11], max_lines_per_file: 800))
+      expect(merge('', manifest([1, 10]), manifest([1, 10])).conflicts).to eq(['files'])
+    end
+
+    it 'is a conflict when both sides have other files, which may be the same ones, or other settings' do
+      result = merge(manifest([1, 10]), manifest([1, 10], [1, 3]), manifest([1, 10], [1, 4]))
+
+      expect(result.conflicts).to eq(['files'])
+      expect(result.to_s.lines.grep(/<<<|===|>>>|"lines"/).map(&:strip))
+        .to eq(['<<<<<<< ours', '"lines": 10', '"lines": 3', '=======', '"lines": 10', '"lines": 4', '>>>>>>> theirs'])
+      expect(merge(manifest([1, 10]), manifest([1, 10], max_lines_per_file: 300), manifest([1, 10], max_lines_per_file: 800)).conflicts).to eq(['max_lines_per_file'])
+    end
+
+    it 'leaves the settings of one file per object alone' do
+      json = "{\n  \"version\": \"1.0\",\n  \"file_layout\": \"per_object\"\n}\n"
+
+      expect(merge('', json, json).to_s).to eq(json)
+    end
+  end
+
+  describe 'what is not part of a dump' do
+    it 'is a conflict: comments written by hand would be lost' do
+      base = "-- Why this exists\nCREATE INDEX \"a\" ON \"t\" (x);\n"
+      result = merge(base, base.sub('(x)', '(y)'), base.sub('Why', 'Reason'))
+
+      expect(result.conflicts).to eq(['text between the statements: -- Why this exists'])
+      expect(result.to_s).to include('-- Why this exists', '-- Reason this exists')
+    end
+
+    it 'is a conflict: a statement of an unknown kind' do
+      result = merge("VACUUM FULL;\n", "VACUUM FULL;\nSELECT 1;\n", "VACUUM FULL;\nSELECT 2;\n")
+
+      expect(result.conflicts).to eq(['a statement of an unknown kind: VACUUM FULL;'])
+      expect(result.to_s).to eq("VACUUM FULL;\n<<<<<<< ours\nSELECT 1;\n=======\nSELECT 2;\n>>>>>>> theirs\n")
+    end
+  end
+
+  describe 'files of a directory' do
+    let(:comment) { '-- Generated by better_structure_sql. The next dump overwrites changes made here.' }
+
+    it 'keep the comment that says who wrote them, whichever statement comes first' do
+      index = ->(*names) { [comment, *names.map { |name| "CREATE INDEX \"#{name}\" ON \"users\" (#{name});" }, ''].join("\n\n").chomp }
+
+      merged = described_class.for('db/schema/06_indexes/users.sql', index['a', 'b'], index['a', 'b', 'c'], index['b'])
+
+      expect(merged.to_s).to eq(index['b', 'c'])
+    end
+
+    it 'keep the parts of a table with it, although they have no titles' do
+      owner = %(ALTER SEQUENCE "s" OWNED BY "a"."id";)
+      file = ->(*statements) { "#{statements.join("\n\n")}\n" }
+      a = table('a', '"id" int')
+      b = table('b', '"id" int')
+
+      expect(described_class.for('db/schema/05_tables/000001.sql', file[a], file[a, b], file[a, owner]).to_s).to eq(file[a, owner, b])
+    end
+
+    it 'are read as the database that wrote them, also without a header' do
+      trigger = ->(name) { "CREATE TRIGGER \"#{name}\" AFTER INSERT ON \"t\"\nBEGIN\n  UPDATE t SET x = 1;\n  SELECT 1;\nEND;" }
+      base = "#{trigger['m']}\n"
+
+      merged = described_class.for('db/schema/09_triggers/000001.sql', base, "#{trigger['a']}\n\n#{base}", "#{base}\n#{trigger['z']}\n")
+
+      expect(merged.conflicts).to be_empty
+      expect(merged.to_s).to eq("#{trigger['a']}\n\n#{trigger['m']}\n\n#{trigger['z']}\n")
+    end
+
+    it 'are read as MySQL also when the code in them has no backticks' do
+      sql = <<~SQL
+        SET @saved_sql_mode = @@sql_mode, sql_mode = 'ANSI_QUOTES,NO_BACKSLASH_ESCAPES';
+        CREATE PROCEDURE "p"()
+        BEGIN
+          DECLARE a VARCHAR(10) DEFAULT 'C:\\';
+          SELECT a;
+        END;
+        SET sql_mode = @saved_sql_mode;
+      SQL
+
+      expect(described_class.for('db/schema/03_functions/p.sql', sql, sql, sql).to_s).to eq(sql)
+    end
+  end
+
+  it 'reads statements, not lines: a function body holding semicolons and blank lines is one object' do
+    function = "CREATE OR REPLACE FUNCTION public.f()\n RETURNS void\nAS $function$\nBEGIN\n\n  PERFORM 1;\nEND $function$;"
+    base = "-- Functions\n\n#{function}\n"
+    theirs = base.sub('PERFORM 1', 'PERFORM 2')
+
+    expect(merge(base, "#{base.chomp}\n\n#{function.sub('.f()', '.g()')}\n", theirs).to_s)
+      .to eq("#{theirs.chomp}\n\n#{function.sub('.f()', '.g()')}\n")
+  end
+
+  it 'takes time in proportion to the size of the dump, whatever changed' do
+    dump = ->(names) { dump(tables: names.map { |name| table(name, '"id" bigint', '"name" text') }, indexes: names.map { |name| index("i_#{name}", name, 'id') }) }
+    names = Array.new(1000) { |number| "t#{number.to_s.rjust(4, '0')}" }
+    kept = names.drop(300)
+
+    # Comparing every table that is gone with every new one took minutes
+    Timeout.timeout(20) { merge(dump[names], *%w[a b].map { |side| dump[Array.new(300) { |number| "#{side}#{number}" }.sort + kept] }) }
+  end
+end

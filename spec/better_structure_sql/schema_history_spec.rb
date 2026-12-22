@@ -64,6 +64,42 @@ RSpec.describe BetterStructureSql::SchemaHistory do
     expect(summary(described_class.new('table users', object_type: 'comment'))).to eq([[second.id, :added, 'comment', 'table users']])
   end
 
+  it 'finds an object whose name needs quotes by the name alone' do
+    second = store(posts, 'CREATE TABLE "order-items" (id bigint);').last
+
+    expect(summary(described_class.new('order-items'))).to eq([[second.id, :added, 'table', '"order-items"']])
+  end
+
+  it 'starts again after an error half way, instead of reporting what it had' do
+    second = store(posts, users).last
+    history = described_class.new('users')
+    calls = 0
+    allow(BetterStructureSql::SchemaDiff).to receive(:statements).and_wrap_original do |original, *arguments|
+      raise ActiveRecord::ConnectionFailed, 'no answer' if (calls += 1) == 2
+
+      original.call(*arguments)
+    end
+
+    expect { history.entries }.to raise_error(ActiveRecord::ConnectionFailed)
+    expect(summary(history)).to eq([[second.id, :added, 'table', 'users']])
+  end
+
+  it 'reads the content of the versions where they are' do
+    elsewhere = Class.new(BetterStructureSql::SchemaVersion) { def self.name = 'VersionElsewhere' }
+    elsewhere.establish_connection(adapter: 'sqlite3', database: ':memory:')
+    BetterStructureSql.connection(elsewhere).create_table(elsewhere.table_name) do |t|
+      t.string(:format_type)
+      t.text(:content)
+      t.timestamps
+    end
+    elsewhere.insert_all!([posts, users].map { |content| { format_type: 'sql', content: } })
+
+    expect(BetterStructureSql::SchemaVersion.count).to eq(0)
+    expect(summary(described_class.new('users', versions: elsewhere.all))).to eq([[2, :added, 'table', 'users']])
+  ensure
+    elsewhere&.remove_connection
+  end
+
   it 'finds a MySQL routine together with its session settings' do
     adapter = instance_double(BetterStructureSql::Adapters::BaseAdapter, dialect: :mysql)
     allow(BetterStructureSql::Adapters::Registry).to receive(:adapter_for).and_return(adapter)

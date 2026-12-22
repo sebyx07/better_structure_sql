@@ -33,9 +33,8 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       stub_const('SchemaLoaderSpecRecord', Class.new(ActiveRecord::Base) { self.abstract_class = true })
       @server = PG.connect(ActiveRecord::Base.connection.raw_connection.conninfo_hash.compact)
       @server.set_notice_processor { |_notice| nil }
-      @database = "#{@server.db}_schema_loader"
+      @database = "bss_schema_loader_#{SecureRandom.hex(6)}"
       # On a connection of its own: DatabaseCleaner opened a transaction, where CREATE DATABASE is refused
-      @server.exec("DROP DATABASE IF EXISTS #{@database}")
       @server.exec("CREATE DATABASE #{@database}")
       SchemaLoaderSpecRecord.establish_connection(ActiveRecord::Base.connection_db_config.configuration_hash.merge(url: nil, database: @database))
       allow(BetterStructureSql).to receive(:connection).and_return(connection)
@@ -352,14 +351,14 @@ RSpec.describe BetterStructureSql::SchemaLoader do
   # BSS_MYSQL_URL=mysql2://root:root@127.0.0.1:3306, with DB_ADAPTER=mysql2 and BUNDLE_GEMFILE=gemfiles/matrix.gemfile
   context 'with MySQL' do
     let(:connection) { SchemaLoaderSpecRecord.connection }
-    let(:database)   { 'bss_schema_loader_spec' }
+    let(:database)   { "bss_schema_loader_#{SecureRandom.hex(6)}" }
 
     before do
       skip 'needs a MySQL server (BSS_MYSQL_URL)' if ENV['BSS_MYSQL_URL'].blank?
 
       stub_const('SchemaLoaderSpecRecord', Class.new(ActiveRecord::Base) { self.abstract_class = true })
       SchemaLoaderSpecRecord.establish_connection(ENV.fetch('BSS_MYSQL_URL'))
-      connection.recreate_database(database)
+      connection.create_database(database)
       connection.execute("USE #{database}")
       allow(BetterStructureSql).to receive(:connection).and_return(connection)
     end

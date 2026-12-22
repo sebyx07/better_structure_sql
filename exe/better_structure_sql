@@ -1,0 +1,50 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Command line tools that need no application and no database.
+usage = <<~TEXT
+  better_structure_sql merge-driver BASE OURS THEIRS [PATH]
+
+    Git merge driver for schema dumps: merges object by object and writes the result to OURS.
+    What it is not sure about is left as a conflict.
+    Exit status: 0 merged, 100 conflicts left between markers (listed on standard error).
+    Anything else: failed, nothing was written.
+
+    git takes 1 to 128 for a conflict, and "1" is also what Ruby, Bundler and version managers
+    exit with when they cannot run this. The line below therefore tells git "conflict" for 100
+    only, and stops the merge for everything else.
+
+  Set it up once per clone, and commit the .gitattributes lines:
+
+    git config merge.schema.name "schema dump, object by object"
+    git config merge.schema.driver 'bundle exec better_structure_sql merge-driver %O %A %B %P || { test $? -eq 100 && exit 1; exit 129; }'
+
+    # .gitattributes
+    db/structure.sql merge=schema
+    db/schema/**/*.sql merge=schema
+    db/schema/_manifest.json merge=schema
+TEXT
+
+command, base, ours, theirs, path = ARGV
+if %w[-h --help help].include?(command)
+  puts usage
+  exit
+end
+abort usage unless command == 'merge-driver' && theirs
+
+# Not Kernel#warn, which says nothing under RUBYOPT=-W0
+report = ->(message) { $stderr.write("#{message}\n") }
+
+begin
+  require 'better_structure_sql/schema_merge'
+
+  versions = [base, ours, theirs].map { |file| File.binread(file).force_encoding(Encoding::UTF_8) }
+  merge = BetterStructureSql::SchemaMerge.for(path || ours, *versions)
+  File.binwrite(ours, merge.to_s)
+rescue StandardError, LoadError => e
+  report.call("better_structure_sql merge-driver: #{path || ours}: #{e.class}: #{e.message}")
+  exit 129
+end
+
+merge.conflicts.each { |conflict| report.call("CONFLICT (schema): #{path || ours}: #{conflict}") }
+exit(merge.conflicts.empty? ? 0 : 100)

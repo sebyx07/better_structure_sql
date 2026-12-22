@@ -9,11 +9,12 @@ module BetterStructureSql
         DUMPED_TABLE_TYPES = ['BASE TABLE', 'SYSTEM VERSIONED', 'VIEW', 'SEQUENCE', 'TEMPORARY'].freeze
         DUMPED_ROUTINE_TYPES = ['PROCEDURE', 'FUNCTION', 'PACKAGE', 'PACKAGE BODY'].freeze
 
-        # Objects the server hides, without an error, from accounts that hold none of these privileges
+        # Objects the server hides, without an error, from accounts that hold none of these privileges. To see a
+        # routine is not to see its body: see #unreadable_routines
         VISIBILITY_PRIVILEGES = {
           'triggers' => %w[TRIGGER],
           'events' => %w[EVENT],
-          'stored routines' => ['EXECUTE', 'CREATE ROUTINE', 'ALTER ROUTINE', 'SHOW_ROUTINE']
+          'stored routines' => ['EXECUTE', 'CREATE ROUTINE', 'ALTER ROUTINE', 'SHOW_ROUTINE', 'SHOW CREATE ROUTINE']
         }.freeze
         private_constant :DUMPED_TABLE_TYPES, :DUMPED_ROUTINE_TYPES, :VISIBILITY_PRIVILEGES
 
@@ -22,20 +23,22 @@ module BetterStructureSql
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
         # @return [Array<Hash>] See {BaseAdapter#fetch_undumped_objects}
         def fetch_undumped_objects(connection)
-          undumped_kinds(connection) + undumped_remote_tables(connection) + undumped_views(connection) + undumped_triggers(connection) + finished_events(connection) + table_grants(connection)
+          undumped_kinds(connection) + undumped_remote_tables(connection) + undumped_views(connection) +
+            unreadable_routines(connection) + undumped_triggers(connection) + finished_events(connection) + table_grants(connection)
         end
 
         # Objects the account of the connection may not see
         #
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-        # @return [Hash<String, String>] Kind of object => privilege that shows it
+        # @return [Hash<String, String>] Kind of object => privilege that shows it, and where to grant it
         def fetch_hidden_kinds(connection)
           account, role = connection.select_rows('SELECT CURRENT_USER(), CURRENT_ROLE()').first
           # information_schema does not tell which privileges come from a role
           return {} unless [nil, 'NONE'].include?(role)
 
           privileges = account_privileges(connection, account)
-          VISIBILITY_PRIVILEGES.reject { |_kind, any| privileges.intersect?(any) }.transform_values(&:first)
+          hidden = VISIBILITY_PRIVILEGES.reject { |_kind, any| privileges.intersect?(any) }
+          hidden.to_h { |kind, any| [kind, kind == 'stored routines' ? routine_privilege : "#{any.first} on the database"] }
         end
 
         private
@@ -61,6 +64,24 @@ module BetterStructureSql
         # Views {Views#fetch_views} skips
         def undumped_views(connection)
           unloadable_views(connection).map { |view| { type: 'view', **view } }
+        end
+
+        # The only privilege, other than reading every table, that shows the body of another account's routine
+        def routine_privilege
+          mariadb? ? 'SELECT on mysql.proc' : 'SHOW_ROUTINE on *.*'
+        end
+
+        # Routines of another account that this one may run, change or create, but not read
+        def unreadable_routines(connection)
+          names = connection.select_values(<<~SQL.squish)
+            SELECT ROUTINE_NAME FROM information_schema.ROUTINES
+            WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE IN (#{quoted_list(connection, DUMPED_ROUTINE_TYPES)}) AND ROUTINE_DEFINITION IS NULL
+            ORDER BY ROUTINE_NAME
+          SQL
+          names.map do |name|
+            { type: 'routine', name:, reason: 'the server hides its body from this account', error: 'The dump fails when it reads the routine',
+              fix: "Grant the account #{routine_privilege}, or dump with another account" }
+          end
         end
 
         # Triggers {Triggers#fetch_triggers} skips
@@ -99,7 +120,8 @@ module BetterStructureSql
           [{ type: 'grants', name: "on tables and columns: #{count}", reason: 'accounts belong to the server' }]
         end
 
-        # @return [Array<String>] Privileges the account holds on the server or the current database
+        # @return [Array<String>] Privileges the account holds on the server or the current database. Whoever may read
+        #   every table, or on MariaDB the one that holds the routines, sees the routines as with SHOW_ROUTINE
         def account_privileges(connection, account)
           user, _, host = account.rpartition('@')
           grantee = connection.quote("'#{user}'@'#{host}'")
@@ -109,6 +131,11 @@ module BetterStructureSql
             UNION
             SELECT PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES
             WHERE GRANTEE = #{grantee} AND DATABASE() LIKE TABLE_SCHEMA
+            UNION
+            SELECT 'SHOW_ROUTINE' FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = #{grantee} AND PRIVILEGE_TYPE = 'SELECT'
+            UNION
+            SELECT 'SHOW_ROUTINE' FROM information_schema.TABLE_PRIVILEGES
+            WHERE GRANTEE = #{grantee} AND TABLE_SCHEMA = 'mysql' AND TABLE_NAME = 'proc' AND PRIVILEGE_TYPE = 'SELECT'
           SQL
         end
 

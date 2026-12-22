@@ -13,12 +13,12 @@ module BetterStructureSql
       MYSQL_STRING = /'(?:[^'\\]++|\\.|'')*+'/m
 
       # How to step over a piece of SQL: commas and parentheses in strings, quoted identifiers and comments are text
-      Patterns = Data.define(:string, :group, :head, :element)
+      Patterns = Data.define(:string, :text, :group, :head, :element)
       PATTERNS = %i[postgresql mysql sqlite].to_h do |dialect|
         string = dialect == :mysql ? MYSQL_STRING : ObjectKey::SINGLE_QUOTED
         text = %r{#{string}|#{ObjectKey::QUOTED_IDENTIFIER}|#{ObjectKey::SQL_COMMENT}|[/-]}
         group = %r{(?<group>\((?:[^()'"`/-]++|#{text}|\g<group>)*+\))}
-        [dialect, Patterns.new(string:, group:, head: %r{(?:[^('"`/-]++|#{text})*+}, element: %r{(?:[^(),'"`/-]++|#{text}|#{group})++})]
+        [dialect, Patterns.new(string:, text:, group:, head: %r{(?:[^('"`/-]++|#{text})*+}, element: %r{(?:[^(),'"`/-]++|#{text}|#{group})++})]
       end.freeze
 
       # What opens an item that is not a column. A word the database does not reserve may be the name of one
@@ -30,6 +30,8 @@ module BetterStructureSql
       COLUMN_NAMES = TABLE_ITEMS.transform_values do |table_item|
         /\A(?:#{ObjectKey::QUOTED_IDENTIFIER}|(?!#{table_item})#{ObjectKey::IDENTIFIER})/
       end.freeze
+      # What stands before a list of columns. A partition or a typed table names another relation in between
+      LIST_HEAD = /\sTABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?#{ObjectKey::NAME}\s*\z/i
       # What can follow the type of a column
       COLUMN_OPTION = /
         (?:\s|\A)(?:COLLATE|CHARACTER\s+SET|GENERATED|NOT|NULL|DEFAULT|AUTO_INCREMENT|ON\s+UPDATE|PRIMARY|UNIQUE|CHECK|REFERENCES|CONSTRAINT|COMMENT|AS)\b
@@ -42,6 +44,8 @@ module BetterStructureSql
         @dialect = dialect
         @patterns = PATTERNS.fetch(dialect)
 
+        # Positions of the commas between elements, in bytes
+        @commas = []
         scanner = StringScanner.new(sql)
         @head = scanner.scan(@patterns.head)
         @elements = scanner.skip(/\(/) ? scan_elements(scanner) : []
@@ -49,30 +53,50 @@ module BetterStructureSql
         @tail = scanner.rest
       end
 
-      # @return [Array<String>] One line per element
-      def lines
-        return [@sql] if @elements.empty?
+      # @return [Definition] The same with a line per element, when the statement stands on one line
+      def in_lines
+        return self if @elements.empty? || @sql.include?("\n")
 
-        ["#{@head}(", *@elements[..-2].map { |element| "  #{element}," }, "  #{@elements.last}", ")#{@tail}"]
+        self.class.new("#{@head}(\n#{@elements.map { |element| "  #{element}" }.join(",\n")}\n)#{@tail}", @dialect)
+      end
+
+      # @return [Array<String>] Its lines
+      def lines
+        @sql.lines(chomp: true)
+      end
+
+      # @return [Array<String>] What to compare the lines by: without a comma between elements at their end. The
+      #   last column gains one when another column follows it
+      def line_keys
+        sql = @sql.b
+        @commas.each { |position| sql.setbyte(position, 0) }
+        sql.lines(chomp: true).map { |line| line.delete_suffix("\0") }
+      end
+
+      # @return [Boolean] Whether every column is in the statement: a partition, a typed table or an inheritance
+      #   child has some from another relation
+      def lists_columns?
+        @head.match?(LIST_HEAD) && !@tail.match?(/\A\s*INHERITS\b/i)
       end
 
       # @return [Hash<String, Column>] Columns by the name the database knows them by, whatever the quotes
       #   (and the case, where it ignores that); empty when the statement lists none
       def columns
         @columns ||= @elements.each_with_object({}) do |element, columns|
-          text = element.gsub(ObjectKey::SQL_COMMENT, '').strip
+          text = element.gsub(@patterns.text) { |part| part.start_with?('--', '/*') ? '' : part }.strip
           name = text.slice!(COLUMN_NAMES.fetch(@dialect))
           columns[identity(name)] = Column.new(name:, text: text.strip) if name
         end
       end
 
       # @param column [Column]
-      # @return [String] Its type, e.g. "varchar(50)"
+      # @return [String] Its type in lower case, e.g. "varchar(50)"; the values of an enum as they are
       def type_of(column)
         # The values of an enum are not options, whatever words they hold
         text = column.text
         options = text.gsub(@patterns.group) { |arguments| '-' * arguments.length }
-        text[0...(options.index(COLUMN_OPTION) || text.length)].gsub(/\s+/, ' ').strip.downcase
+        type = text[0...(options.index(COLUMN_OPTION) || text.length)]
+        type.gsub(/#{@patterns.string}|[^']+/) { |part| part.start_with?("'") ? part : part.gsub(/\s+/, ' ').downcase }.strip
       end
 
       # @param column [Column]
@@ -105,6 +129,8 @@ module BetterStructureSql
         loop do
           elements << scanner.scan(@patterns.element).to_s.strip
           return elements.reject(&:empty?) unless scanner.skip(/,/)
+
+          @commas << (scanner.pos - 1)
         end
       end
     end
