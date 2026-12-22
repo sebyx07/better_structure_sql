@@ -227,13 +227,26 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       skip 'PostgreSQL 19 has no other setting' if connection.database_version >= 190_000
 
       connection.execute('SET escape_string_warning = off')
-      loader.load(write('structure.sql', "SET standard_conforming_strings = off;\nCREATE TABLE a (s text DEFAULT E'x' || 'a\\\\b');\n"))
+      loader.load(write('structure.sql', "SET standard_conforming_strings = off;\nCREATE TABLE a (s text DEFAULT E'x' || 'a\\\\b');\nSET standard_conforming_strings = on;\n"))
 
       expect(connection.select_value('SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef')).to eq("('x'::text || 'a\\b'::text)")
     end
 
+    it 'creates extensions in public when the path of the connection starts with another schema' do
+      connection.execute('CREATE SCHEMA extra; SET search_path TO extra, public')
+      schema = -> { connection.select_value("SELECT extnamespace::regnamespace FROM pg_extension WHERE extname = 'unaccent'") }
+
+      loader.load(write('structure.sql', %(CREATE EXTENSION IF NOT EXISTS unaccent;\nSET search_path TO "$user", public;\n)))
+      expect(schema.call).to eq('public')
+      expect(connection.select_value('SHOW search_path')).to eq('extra, public')
+
+      connection.execute('DROP EXTENSION unaccent')
+      loader.load(write('structure.sql', "CREATE EXTENSION unaccent;\n"))
+      expect(schema.call).to eq('extra')
+    end
+
     it 'refuses a file that ends within a comment' do
-      expect(load_error(write('structure.sql', "CREATE TABLE a (id int);\n/* cut off")).message).to include('structure.sql:2: ', 'unterminated /* comment')
+      expect(load_error(write('structure.sql', "CREATE TABLE a (id int);\n/* cut off")).message).to include('structure.sql:2: ', 'the file ends within a comment')
       expect(tables).to eq([])
     end
 
@@ -299,7 +312,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       SQL
       before = connection.select_rows(hidden)
       statements = <<~SQL
-        RESET app.kept;
+        RESET "app.kept";
         SET SESSION app.tenant TO 'example';
         SELECT pg_catalog.set_config('app.user.id', '1', false);
         SET work_mem = '7MB';
@@ -611,6 +624,14 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       end
       loader.load(write('structure.sql', "CREATE TEMP TABLE IF NOT EXISTS users (id int);\nCREATE TABLE IF NOT EXISTS temp.users (id int);\n"))
       expect(objects).to eq(['users'])
+    end
+
+    it 'refuses a file that ends within a comment, which SQLite would accept, and a VACUUM in a transaction' do
+      expect(load_error(write('structure.sql', "CREATE TABLE a (id int);\n/* cut off")).message).to include('structure.sql:2: the file ends within a comment')
+
+      file = write('structure.sql', "PRAGMA user_version = 7;\nPRAGMA auto_vacuum = 1;\nVACUUM;\n")
+      connection.transaction { expect(load_error(file).message).to include('structure.sql:3: SQLite changes auto_vacuum outside of a transaction only') }
+      expect([connection.tables, connection.select_value('PRAGMA user_version')]).to eq([[], 0])
     end
 
     it 'applies PRAGMA auto_vacuum to a database that has a page already, with the VACUUM after it' do

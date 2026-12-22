@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **BREAKING**: `config.schemas` and on/off options are validated (see Upgrading). Configuration errors name the option, the valid values and the value given
 - **BREAKING**: `Introspection` returns the same keys on every database. `fetch_comments` returns a list with the kind, name and table of each comment instead of six hashes. On MySQL, `fetch_triggers` has `:table_name` instead of `:table`, and columns have the complete `:type` instead of `:data_type`, `:length`, `:precision` and `:scale`
-- A load that fails raises `SchemaLoader::LoadError` with file, line and statement, and is rolled back: whole on SQLite, up to 500 statements on PostgreSQL. A schema with `CREATE INDEX CONCURRENTLY`, which the gem never writes, cannot be loaded any more
+- A load that fails raises `SchemaLoader::LoadError` with file, line and statement, and is rolled back: on SQLite all but the PRAGMAs the dump starts with, up to 500 statements on PostgreSQL. A schema with `CREATE INDEX CONCURRENTLY`, which the gem never writes, cannot be loaded any more
 - **BREAKING**: a load refuses a database that already has tables of the schema. `CREATE TABLE IF NOT EXISTS` left them as they were, and their migrations were recorded as run
 - A dump deletes only files the gem wrote, and does not rewrite files that did not change. Hand-written SQL files in a schema directory are kept, except under the names of the gem: `_header.sql` and six digits (`000001.sql`). With `file_layout = :per_object`, a dump that needs the name of a hand-written file stops with an error and writes nothing
 - PostgreSQL: a dump reads one read-only snapshot, and the application's `statement_timeout` does not apply to it. It fails when row level security hides `schema_migrations` rows from the dumping role; those versions were left out before
@@ -71,7 +71,7 @@ Other:
 - A file that ends within a comment is refused, because it may be cut off
 - MySQL: a dump with many `CHECK` constraints took minutes
 - A load puts back everything it changes in the application's connection: `search_path`, the role and settings such as `app.tenant` on PostgreSQL, PRAGMAs such as `foreign_keys` on SQLite, every variable set with `SET` on MySQL
-- PostgreSQL: a load is not cancelled by the `statement_timeout` of the application, keeps every character over a connection with `encoding: latin1`, and creates tables as heap whatever `default_table_access_method` is
+- PostgreSQL: a load is not cancelled by the `statement_timeout` of the application, keeps every character over a connection with `encoding: latin1`, creates tables as heap whatever `default_table_access_method` is, and extensions in `public` whatever `schema_search_path` is
 - SQLite: a failed load inside a transaction of the caller is undone
 - Two dumps into the same directory at the same time crashed, or left a mixture of both
 - Dumping no longer fails on long chains of dependent objects, and reads the catalog with a constant number of queries on PostgreSQL and SQLite

@@ -189,12 +189,13 @@ module BetterStructureSql
               CASE WHEN r.rngcollation <> st.typcollation THEN r.rngcollation::regcollation::text END AS collation,
               NULLIF(r.rngcanonical, 0)::regproc::text AS canonical,
               NULLIF(r.rngsubdiff, 0)::regproc::text AS subtype_diff,
-              CASE WHEN mt.typnamespace <> t.typnamespace THEN format('%I.%I', mt.typnamespace::regnamespace::name, mt.typname)
+              CASE WHEN mt.typnamespace <> t.typnamespace THEN format('%I.%I', mtn.nspname, mt.typname)
                    WHEN mt.typname <> #{default_multirange_name('t.typname')} THEN format_type(mt.oid, NULL) END AS multirange_type_name
             FROM pg_range r
             JOIN pg_type t ON t.oid = r.rngtypid
             JOIN pg_type st ON st.oid = r.rngsubtype
             JOIN pg_type mt ON mt.oid = r.rngmultitypid
+            JOIN pg_namespace mtn ON mtn.oid = mt.typnamespace
             JOIN pg_opclass opc ON opc.oid = r.rngsubopc
             JOIN pg_namespace opcn ON opcn.oid = opc.opcnamespace
             WHERE r.rngtypid IN (#{oid_list(oids)})

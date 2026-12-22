@@ -68,10 +68,10 @@ module BetterStructureSql
 
     # The value a MySQL statement gives to sql_mode, which decides what a backslash means from there on. @sql_mode
     # is a variable of the user
-    SQL_MODE_ASSIGNMENT = %r{\A(?:/\*!\d*\s*)?SET\b.*(?<!(?<!@)@)\bsql_mode\s*=\s*('[^']*'|[^\s,;]+)}im
+    SQL_MODE_ASSIGNMENT = %r{\A(?:/\*!\d*\s*)?SET\b.*(?<!(?<!@)@)\bsql_mode\s*:?=\s*('[^']*'|[^\s,;]+)}im
 
     # The variable a statement keeps the current sql_mode in, to set it again later
-    SAVED_SQL_MODE = %r{\A(?:/\*!\d*\s*)?SET\b.*?(@\w+)\s*=\s*@@(?:SESSION\.)?sql_mode\b}im
+    SAVED_SQL_MODE = %r{\A(?:/\*!\d*\s*)?SET\b.*?(@\w+)\s*:?=\s*@@(?:SESSION\.)?sql_mode\b}im
 
     # MariaDB's packages and Oracle mode have a block syntax of their own. A dump sets the sql_mode
     # for each such object and restores it right after, which tells where the object ends.
@@ -177,8 +177,8 @@ module BetterStructureSql
       nil while @scanner.skip(/\s+/) || skip_comment
     end
 
-    # A conditional comment (/*! ... */) is code, not a comment. One without an end is left for the server
-    # to refuse: the file may be cut off.
+    # A conditional comment (/*! ... */) is code, not a comment. One without an end is given as a
+    # statement: the file may be cut off, and SQLite accepts that.
     def skip_comment
       return if @dialect == :mysql && @scanner.match?(%r{/\*M?!})
 

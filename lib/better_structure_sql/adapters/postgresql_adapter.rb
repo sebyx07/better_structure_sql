@@ -81,7 +81,7 @@ module BetterStructureSql
       # @return [String] SQL statement
       def search_path_statement(search_path)
         entries = search_path.scan(/"(?:[^"]|"")*"|'(?:[^']|'')*'|[^\s,"']+/)
-        search_path = entries.grep_v(/\A(["'])\$user\1\z/).join(', ') if extension_in_role_schema?(connection)
+        search_path = entries.grep_v(/\A(["'])\$user\1\z/).join(', ').presence || Postgresql::DUMPED_SCHEMA if extension_in_role_schema?(connection)
         "SET search_path TO #{search_path};"
       end
 

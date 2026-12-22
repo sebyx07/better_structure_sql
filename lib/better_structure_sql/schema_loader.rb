@@ -25,7 +25,7 @@ module BetterStructureSql
     USER_SETTINGS = %w[session_authorization role].freeze
 
     # Nor does it list settings of the application: SET app.tenant = ..., SELECT set_config('app.tenant', ...)
-    CUSTOM_SETTING = /\A(?:SET\s+(?:SESSION\s+)?|RESET\s+|SELECT\s+(?:pg_catalog\.)?set_config\(\s*')(\w+(?:\.\w+)+)/i
+    CUSTOM_SETTING = /\A(?:SET\s+(?:SESSION\s+)?|RESET\s+|SELECT\s+(?:pg_catalog\.)?set_config\(\s*')"?(\w+(?:\.\w+)+)/i
     private_constant :USER_SETTINGS, :CUSTOM_SETTING
 
     # What a load counts on: no timeout, which is meant for web requests; the strings SqlLexer reads; and
@@ -34,9 +34,12 @@ module BetterStructureSql
     private_constant :POSTGRESQL_LOAD_SETTINGS
 
     # What a dump consists of: a rollback undoes all of it, so it can run twice. Unlike a COMMIT or nextval()
-    # in a hand-written file. How the server reads strings holds for the whole batch, so it cannot change in one.
-    REPEATABLE_STATEMENT = /\A(?!SET\b.*\bstandard_conforming_strings\b(?! = on;))(?:CREATE|ALTER|COMMENT ON|SET|INSERT INTO "schema_migrations")\b/i
-    private_constant :REPEATABLE_STATEMENT
+    # in a hand-written file.
+    REPEATABLE_STATEMENT = /\A(?:CREATE|ALTER|COMMENT ON|SET|INSERT INTO "schema_migrations")\b/
+
+    # The server reads the strings of a whole batch in one way, so a file that changes it goes one by one
+    STRINGS_CHANGED = /\bstandard_conforming_strings\b(?! = on;)/i
+    private_constant :REPEATABLE_STATEMENT, :STRINGS_CHANGED
 
     # SQLite PRAGMAs of the connection. The others are stored in the database file, or answer a question
     CONNECTION_PRAGMAS = %w[
@@ -236,6 +239,9 @@ module BetterStructureSql
         lexer = SqlLexer.new(File.read(file), dialect:, sql_mode:)
         statements = lexer.statements.map { |statement| SourceStatement.new(path: file, line: statement.line, text: statement.text) }
         sql_mode = lexer.sql_mode
+        cut_off = statements.last if statements.last&.text&.match?(%r{\A/\*(?!M?!)})
+        raise LoadError, "#{position(cut_off)}: the file ends within a comment, it may be cut off" if cut_off
+
         statements
       end
     end
@@ -245,7 +251,8 @@ module BetterStructureSql
         case dialect
         when :postgresql
           with_postgresql_session(connection, statements) do
-            statements.each_slice(STATEMENTS_PER_TRANSACTION) { |batch| execute_batch(connection, batch) }
+            one_by_one = statements.any? { |statement| statement.text.match?(STRINGS_CHANGED) }
+            statements.each_slice(STATEMENTS_PER_TRANSACTION) { |batch| one_by_one ? execute_in_transaction(connection, batch) : execute_batch(connection, batch) }
           end
         when :sqlite
           with_sqlite_session(connection) { execute_after_pragmas(connection, statements) }
@@ -266,6 +273,8 @@ module BetterStructureSql
     def execute_after_pragmas(connection, statements)
       settings = statements.take_while { |statement| statement.text.match?(/\A(?:PRAGMA|VACUUM)\b/i) }
       others = statements.drop(settings.size)
+      vacuum = settings.find { |statement| statement.text.match?(/\AVACUUM\b/i) }
+      raise LoadError, "#{position(vacuum)}: SQLite changes auto_vacuum outside of a transaction only. Load the schema outside of yours" if vacuum && connection.transaction_open?
 
       execute_each(connection, settings)
       execute_in_transaction(connection, others) if others.any?
@@ -300,6 +309,8 @@ module BetterStructureSql
         custom = statements.filter_map { |statement| statement.text[CUSTOM_SETTING, 1] }.uniq
         before = postgresql_settings(connection, custom)
         connection.execute(POSTGRESQL_LOAD_SETTINGS)
+        # A single file sets its path after the extensions, and those are of public. One that sets none means the connection's
+        connection.execute('SET search_path TO public') if statements.any? { |statement| statement.text.start_with?('SET search_path') }
         yield
       ensure
         changed = before.to_a - postgresql_settings(connection, custom)

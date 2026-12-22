@@ -7,7 +7,7 @@ What a dump leaves out on purpose, and the few cases that do not work.
 | What | Why, and what to do |
 |---|---|
 | PostgreSQL schemas other than `public`, and a partition that lives in one | Not supported |
-| Grants, roles, owners, default privileges; `DEFINER` on MySQL | They belong to a server's accounts. Create roles that policies name before the load. On MySQL and MariaDB, views, routines, triggers and events get the rights of the account that loads the dump, which can be more than their definer had: load as an account with no more rights than the code needs |
+| Grants, roles, owners, default privileges; `DEFINER` on MySQL | They belong to a server's accounts. Create roles that policies name before the load. On MySQL and MariaDB, triggers, events and what is not declared `SQL SECURITY INVOKER` get the rights of the account that loads the dump, which can be more than their definer had: load as an account with no more rights than the code needs |
 | Foreign tables, foreign servers, user mappings, publications, subscriptions, event triggers, tablespaces, security labels, `ALTER DATABASE` settings | They belong to a server, and some hold credentials |
 | MySQL and MariaDB tables that live on another server: engines `FEDERATED`, `CONNECT`, `SPIDER`, `SPHINX` | Their options and comments can hold the password of that server. Create them in a step of their own, with the views and triggers that use them: those are left out too |
 | MySQL and MariaDB views that read a table, column or function that no longer exists | `CREATE VIEW` would stop the load. Repair or drop them |
@@ -32,7 +32,7 @@ What a dump leaves out on purpose, and the few cases that do not work.
 | A range type with a `CANONICAL` function; an aggregate whose `SORTOP` is an operator of your own | They need something that is not dumped, or each other |
 | An index of a materialized view that uses the view's own row type | The index is written with the view |
 | PostgreSQL: a column default or check that names an index as a constant, `'index_name'::regclass` | Indexes are created after the tables. Tables, views and sequences work |
-| PostgreSQL: a view or a column default that calls `f()`, when an overload whose arguments all have defaults, such as `f(a text DEFAULT 'x')`, was created later | The call is ambiguous. The source database cannot run its own definition any more, and a `pg_dump` dump does not load either |
+| PostgreSQL: a view or a column default that calls `f()`, when an overload whose arguments all have defaults, such as `f(a text DEFAULT 'x')`, was created later | The text of the call is ambiguous now. The existing object still works, because it keeps the function it was created with, but its definition cannot be run again, not from a `pg_dump` dump either |
 | PostgreSQL: an index, a generated column or a later check that calls an SQL function, when that function calls one with a table's row type as argument, and its body is a string | PostgreSQL does not record what a string body calls. Write the body as `BEGIN ATOMIC ... END`, which it does record |
 | An inheritance child of several parents, when a column is generated in only one of them | PostgreSQL refuses to create such a child. A `pg_dump` dump does not load either |
 | An inheritance child whose parent has a `CHECK` on the whole row that calls a function needing the table | The check can only be added later |
@@ -74,7 +74,7 @@ What a dump leaves out on purpose, and the few cases that do not work.
 
 ## Between server versions
 
-The same schema gives the same dump on every machine with the same major version of the server. Between major versions these differ:
+The same schema gives the same dump on every machine with the same major version of the server; the one exception is a default of type `money`, see [Surprises](#surprises). Between major versions these differ:
 
 | What | Difference |
 |---|---|
@@ -93,7 +93,7 @@ Use the same major version in development, CI and production, and none of this s
 - A schema with more than 65,534 objects cannot be stored as a schema version in the one-file-per-object layout.
 - Two dumps into one directory at the same time wait for each other, except on Windows: there they can remove each other's files. The next dump repairs that.
 - A `COMMIT` in a hand-written PostgreSQL file is obeyed: what comes before it stays when the load fails later.
-- A load that fails is undone on SQLite, on PostgreSQL per 500 statements, and not at all on MySQL.
+- A load that fails is undone on SQLite, except for the PRAGMAs the dump starts with, on PostgreSQL per 500 statements, and not at all on MySQL.
 - With both `replace_default_*` options off and a directory as `output_path`, `db:test:prepare` and Rails' parallel tests still look for `db/structure.sql`. Turn the options on.
 
 A case that is missing here is a bug: please [report it](https://github.com/sebyx07/better_structure_sql/issues) with the definition of the object.

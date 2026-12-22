@@ -65,6 +65,7 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Types do
     it 'qualifies types, collations and operator classes of other schemas' do
       connection.execute(<<~SQL)
         CREATE SCHEMA types_other;
+        CREATE SCHEMA "types Other";
         CREATE TYPE types_other."Mood" AS ENUM ('happy');
         CREATE COLLATION types_other.exact (locale = 'C');
         CREATE OPERATOR CLASS types_other.text_ops FOR TYPE text USING btree AS
@@ -73,7 +74,7 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Types do
         CREATE DOMAIN types_exact AS text COLLATE types_other.exact;
         CREATE TYPE types_moods AS (moods types_other."Mood"[], label text COLLATE types_other.exact);
         CREATE TYPE types_words AS RANGE (
-          subtype = text, subtype_opclass = types_other.text_ops, collation = types_other.exact, multirange_type_name = types_other.types_words_multirange
+          subtype = text, subtype_opclass = types_other.text_ops, collation = types_other.exact, multirange_type_name = "types Other"."Many"
         );
       SQL
 
@@ -84,7 +85,7 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Types do
         { name: 'label', type: 'text', collation: 'types_other.exact' }
       ])
       expect(custom_type('types_words')).to include(
-        subtype_opclass: 'types_other.text_ops', collation: 'types_other.exact', multirange_type_name: 'types_other.types_words_multirange'
+        subtype_opclass: 'types_other.text_ops', collation: 'types_other.exact', multirange_type_name: '"types Other"."Many"'
       )
     end
 

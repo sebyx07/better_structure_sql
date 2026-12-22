@@ -34,7 +34,7 @@ RSpec.describe BetterStructureSql::SqlLexer do
         expect(texts.flat_map { |sql| split(sql, dialect) }).to eq([])
       end
 
-      it 'leaves a comment without an end for the server to refuse: the file may be cut off' do
+      it 'gives a comment without an end as a statement: the file may be cut off' do
         expect(split("SELECT 1;\n/* a; b\n", dialect)).to eq(['SELECT 1;', '/* a; b'])
       end
 
@@ -290,7 +290,7 @@ RSpec.describe BetterStructureSql::SqlLexer do
       expect_whole(
         :mysql,
         "SET @Old = @@sql_mode, sql_mode = 'NO_BACKSLASH_ESCAPES';", "SELECT 'C:\\', 'x;';", 'SET sql_mode = @OLD;',
-        "SET @sql_mode = 'NO_BACKSLASH_ESCAPES';", "SELECT 'it\\'s;';", "SET @@sql_mode = 'NO_BACKSLASH_ESCAPES';", "SELECT 'C:\\', 'x;';"
+        "SET @sql_mode = 'NO_BACKSLASH_ESCAPES';", "SELECT 'it\\'s;';", "SET @@SESSION.sql_mode := 'NO_BACKSLASH_ESCAPES';", "SELECT 'C:\\', 'x;';"
       )
     end
 
