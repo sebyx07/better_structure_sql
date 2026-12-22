@@ -257,20 +257,23 @@ module BetterStructureSql
       end
 
       # The tables whose rows a statement can show or hide: a policy also does what the functions and views
-      # in it do, and those they use
+      # in it do, and those they use, and it sees of another table what the policies there let through
       def secured_tables(entry)
         case entry.object.object_type
-        when *ROW_SECURITY then [table_of(entry)]
-        when *QUERIES
-          name = Names.words_of(entry.object)
-          name.map { |word| policies.fetch(word, []) }.min_by(&:size).to_a.select { |_table, words| name <= words }.map(&:first).uniq
+        when *ROW_SECURITY then [table_of(entry), *tables_secured_with(table_of(entry))].uniq
+        when *QUERIES then tables_secured_with(Names.words_of(entry.object))
         else []
         end
       end
 
+      # The tables with a policy that uses the name
+      def tables_secured_with(name)
+        name.map { |word| policies.fetch(word, []) }.min_by(&:size).to_a.select { |_table, words| name <= words }.map(&:first).uniq
+      end
+
       # @return [Hash<String, Array<Array(Set, Set)>>] Word => table and words of the policies that hold it, or use a function or view that does
       def policies
-        @policies ||= [@lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, policies|
+        @policies ||= [@lists.base, @lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, policies|
           next unless entry.object.object_type == 'policy'
 
           policy = [table_of(entry), with_used(Names.words(entry.text))]
@@ -278,7 +281,7 @@ module BetterStructureSql
         end
       end
 
-      # The words of a statement and of all functions and views it uses
+      # The words of a statement, of all functions and views it uses, and of the policies of the tables it reads
       def with_used(words)
         queue = words.to_a
         queue.each do |word|
@@ -287,12 +290,13 @@ module BetterStructureSql
         words
       end
 
-      # @return [Hash<String, Array<Array(Set, Set)>>] Word => name and words of the functions and views with that word in their name
+      # @return [Hash<String, Array<Array(Set, Set)>>] Word => name and words of the functions and views with that word in their name. A
+      #   policy goes by the name of its table
       def queries
-        @queries ||= [@lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, queries|
-          next unless QUERIES.include?(entry.object.object_type)
+        @queries ||= [@lists.base, @lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, queries|
+          next unless [*QUERIES, 'policy'].include?(entry.object.object_type)
 
-          query = [Names.words_of(entry.object), Names.words(entry.text)]
+          query = [entry.object.object_type == 'policy' ? table_of(entry) : Names.words_of(entry.object), Names.words(entry.text)]
           query.first.each { |word| (queries[word] ||= []) << query }
         end
       end

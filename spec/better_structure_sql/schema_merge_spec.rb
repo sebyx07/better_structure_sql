@@ -428,6 +428,19 @@ RSpec.describe BetterStructureSql::SchemaMerge do
         expect_conflict(schema(policies: [policy, reading], views: one), schema(policies: [policy, reading], views: two), schema(policies: [reading], views: one),
                         'view mine', 'policy a on users')
       end
+
+      it 'is a conflict when each side drops a guard, one of them on a table that a policy of the other table reads' do
+        reading = %(CREATE POLICY "b" ON "public"."users"\n  USING ((tenant IN ( SELECT mine.id FROM mine)));)
+        guard = %(CREATE POLICY "c" ON "public"."memberships"\n  AS RESTRICTIVE\n  USING ((tenant = 1));)
+        versions = [[guard, policy, reading], [guard, reading], [policy, reading]].map { |policies| schema(policies:, views: [view('mine', 'id FROM memberships')]) }
+
+        expect_conflict(*versions, 'policy c on memberships', 'policy a on users')
+
+        teams = guard.gsub('memberships', 'teams')
+        through = %(CREATE POLICY "d" ON "public"."memberships"\n  USING ((team IN ( SELECT teams.id FROM teams)));)
+        versions = [[through, teams, policy, reading], [through, teams, reading], [through, policy, reading]].map { |policies| schema(policies:, views: [view('mine', 'id FROM memberships')]) }
+        expect_conflict(*versions, 'policy c on teams', 'policy a on users')
+      end
     end
 
     it 'is not one when both changed it alike, or for different tables' do
@@ -517,6 +530,12 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       columns = %w[a b].map { |name| %("#{name}" int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME "shared")) }
 
       expect_conflict(*[[], *columns.zip].map { |added| "#{table('t', '"id" int', *added)}\n" }, 'table t')
+    end
+
+    it 'is none for what a string says' do
+      columns = %w[a b].map { |name| %("#{name}" text DEFAULT 'SEQUENCE NAME shared') }
+
+      expect(merge(*[[], *columns.zip].map { |added| "#{table('t', '"id" int', *added)}\n" }).to_s).to eq("#{table('t', '"id" int', *columns)}\n")
     end
 
     it 'is none for a function whose name has no letters' do

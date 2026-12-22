@@ -59,7 +59,7 @@ module BetterStructureSql
         elements = order.filter_map { |key| merge_element(*@lists.versions(key)) }
         return if elements.include?(:conflict) || !columns.map(&:key).intersect?(elements.map(&:key))
 
-        return if elements.filter_map { |element| element.text[SEQUENCE, 1] }.uniq!
+        return if elements.filter_map { |element| element.text.gsub(SchemaDiff::ObjectKey::SINGLE_QUOTED, '')[SEQUENCE, 1] }.uniq!
 
         texts = elements.map { |element| @tables.first.unquoted(element.text) }
         elements if ONCE.none? { |pattern| texts.many? { |text| text.match?(pattern) } }
