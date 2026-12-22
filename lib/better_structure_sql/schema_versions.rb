@@ -152,29 +152,37 @@ module BetterStructureSql
       private
 
       def store_if_changed(connection, config)
-        path = Rails.root.join(config.output_path)
-        # Read once: a dump at this moment must not leave a version whose text and archive are two schemas
-        files = FileWriter.new.read_directory(path) if path.directory?
-        content = files ? SchemaLoader.join(files) : (path.read if path.exist?)
-        raise SchemaVersionError, missing_schema_message(config.output_path) if content.blank?
-
-        attributes = { content:, content_hash: calculate_hash(content), pg_version: DatabaseVersion.detect(connection), **format_of(path, files) }
+        pg_version = DatabaseVersion.detect(connection)
 
         one_at_a_time do |versions|
+          # Not before it is this one's turn: another process may have dumped and stored a newer schema meanwhile
+          schema, files = read_schema(config)
           latest = versions.latest_first.select(:id, :content_hash, :format_type, :output_mode, :created_at).first
-          unchanged = latest && same_schema?(latest, attributes) && damage_of(versions.find(latest.id)).nil?
+          unchanged = latest && same_schema?(latest, schema) && damage_of(versions.find(latest.id)).nil?
           next StoreResult.new(skipped: true, version_id: latest.id, hash: latest.content_hash, total_count: versions.count) if unchanged
 
-          version = store(created_at: created_after(latest&.created_at), **attributes, **archive_of(files))
+          version = store(pg_version:, created_at: created_after(latest&.created_at), **schema, **archive_of(files))
           refuse_unrestorable(versions.find(version.id))
           delete_excess(versions, config.schema_versions_limit)
           StoreResult.new(skipped: false, version:, total_count: versions.count)
         end
       end
 
+      # @return [Array(Hash, Hash)] What is stored of the schema on disk, and the files of a directory
+      def read_schema(config)
+        path = Rails.root.join(config.output_path)
+        # Read once: a dump at this moment must not leave a version whose text and archive are two schemas
+        files = FileWriter.new.read_directory(path) if path.directory?
+        content = files ? SchemaLoader.join(files) : (path.read if path.exist?)
+        raise SchemaVersionError, missing_schema_message(config.output_path) if content.blank?
+
+        format_type = !files && path.extname == '.rb' ? 'rb' : 'sql'
+        [{ content:, content_hash: calculate_hash(content), format_type:, output_mode: files ? 'multi_file' : 'single_file' }, files]
+      end
+
       # The text of a directory can equal that of a file, which has no archive
-      def same_schema?(version, attributes)
-        %i[content_hash format_type output_mode].all? { |name| version[name] == attributes[name] }
+      def same_schema?(version, schema)
+        %i[content_hash format_type output_mode].all? { |name| version[name] == schema[name] }
       end
 
       # Before the cleanup deletes what could be restored. The version is the one read back: the database may have cut it
@@ -350,10 +358,6 @@ module BetterStructureSql
       end
 
       # @param files [Hash, nil] Contents of the files, if the schema is a directory
-      def format_of(path, files)
-        { format_type: !files && path.extname == '.rb' ? 'rb' : 'sql', output_mode: files ? 'multi_file' : 'single_file' }
-      end
-
       def archive_of(files)
         files ? { zip_archive: ZipGenerator.create_from_file_map(files), file_count: SchemaLoader.in_load_order(files.keys).size } : {}
       end

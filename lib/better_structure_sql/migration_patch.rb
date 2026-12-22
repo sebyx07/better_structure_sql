@@ -86,7 +86,7 @@ module BetterStructureSql
 
       # SchemaLoader loads into the connected database, which need not be the one Rails names
       def load_sql_schema(configuration, path)
-        with_temporary_connection(resolve_configuration(configuration)) { SchemaLoader.new.load(path) }
+        with_temporary_connection(resolve_configuration(configuration)) { SchemaLoader.new.load(path, format: :sql) }
       end
 
       # The checksum Rails records to tell whether a database matches its schema

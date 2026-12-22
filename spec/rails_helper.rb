@@ -75,6 +75,7 @@ RSpec.configure do |config|
 
   # The first connection of the process. bin/parallel-rspec loads the specs once and forks its workers from
   # there, each with a DATABASE_URL of its own: nothing may connect while the specs are loaded.
+  worker_database = nil
   config.before(:suite) do
     # Read again, with the DATABASE_URL of this process
     ActiveRecord::Base.configurations = Rails.application.config.database_configuration
@@ -84,6 +85,7 @@ RSpec.configure do |config|
         create_suite_tables(template)
         ActiveRecord::Base.remove_connection
       end
+      worker_database = settings
       ActiveRecord::Base.establish_connection(:test)
     else
       # DATABASE_URL may name the database of an application. Rails recorded there which environment it belongs to
@@ -93,11 +95,11 @@ RSpec.configure do |config|
   end
 
   config.after(:suite) do
-    next unless ENV['BSS_TEST_WORKER']
+    # Not the connected one: when the migration fails, that is the template the workers share
+    next unless worker_database
 
-    settings = ActiveRecord::Base.connection_db_config.configuration_hash
     ActiveRecord::Base.remove_connection
-    PreparedDatabase.drop(settings, settings[:database])
+    PreparedDatabase.drop(worker_database, worker_database[:database])
   end
 
   # Every example runs in a transaction that is rolled back, controller specs included:

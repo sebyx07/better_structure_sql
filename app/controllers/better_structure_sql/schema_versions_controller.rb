@@ -286,8 +286,9 @@ module BetterStructureSql
     # Rails caches the results of a request's queries until it ends, every slice with them
     def content_slice(version_id, position)
       SchemaVersion.uncached do
-        SchemaVersion.where(id: version_id)
-                     .pick(Arel.sql("SUBSTR(content, #{position.to_i}, #{MAX_MEMORY_SIZE.to_i})"))&.encode(Encoding::UTF_8)
+        slice = SchemaVersion.where(id: version_id)
+                             .pick(Arel.sql("SUBSTR(content, #{position.to_i}, #{MAX_MEMORY_SIZE.to_i})"))
+        SchemaVersion.type_for_attribute('content').deserialize(slice)
       end
     end
   end

@@ -130,13 +130,15 @@ module BetterStructureSql
     # The connection keeps the session settings (search_path, ...) it had before.
     #
     # @param path [String, nil] Path to schema file or directory (defaults to config.output_path)
+    # @param format [Symbol] :sql or :ruby (defaults to what the name of the file says)
     # @return [void]
     # @raise [LoadError] If there is no schema at the path or a statement fails
-    def load(path = nil)
+    def load(path = nil, format: nil)
       full_path = Rails.root.join(path || config.output_path)
+      format ||= full_path.file? && full_path.extname == '.rb' ? :ruby : :sql
 
       Instrumentation.instrument(:load, path: full_path.to_s) do |event|
-        if full_path.file? && full_path.extname == '.rb'
+        if format == :ruby
           # Not load_schema_current: that one loads the file into every database of the environment
           ActiveRecord::Tasks::DatabaseTasks.load_schema(ActiveRecord::Base.connection_db_config, :ruby, full_path.to_s)
         else

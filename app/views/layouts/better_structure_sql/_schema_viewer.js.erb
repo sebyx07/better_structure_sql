@@ -65,7 +65,7 @@
   // which keeps one pass over any input linear.
 
   const BACKSLASH_STRING = /'(?:[^'\\]+|\\[^])*'?/;
-  const NAME = /(?:"[^"]*"|`[^`]*`|[^\s"`(;]+)+/;
+  const NAME = /(?:"[^"]*"|`[^`]*`|\[[^\]]*\]|[^\s"`(;[]+)+/;
   const CREATE = new RegExp('CREATE (?:OR REPLACE |UNLOGGED |VIRTUAL |CONSTRAINT |' +
     'ALGORITHM ?= ?\\w+ |DEFINER ?= ?(?:`[^`]*`|\'[^\']*\'|[^\\s`\'])+ |SQL SECURITY \\w+ )*' +
     '((?:FOREIGN )?TABLE|(?:MATERIALIZED )?VIEW|FUNCTION|PROCEDURE|TYPE|DOMAIN|TRIGGER) (?:IF NOT EXISTS )?' +
@@ -113,9 +113,9 @@
   // The name to show, and the one the history page tells "a.b" from a.b by: with the quotes a reader needs, see
   // SchemaDiff::ObjectKey. The schema goes first: a quoted name may begin with "public." itself
   const readName = (quotedName) => {
-    const inSchema = quotedName.replace(/^(?:public|"public")\./, '');
-    const unquote = (write) => inSchema.replace(/"((?:[^"]|"")*)"|`((?:[^`]|``)*)`/g,
-      (_, double, back) => write(double?.replaceAll('""', '"') ?? back.replaceAll('``', '`')));
+    const inSchema = quotedName.replace(/^(?:public|"public"|`public`)\./, '');
+    const unquote = (write) => inSchema.replace(/"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[([^\]]*)\]/g,
+      (_, double, back, bracket) => write(double?.replaceAll('""', '"') ?? back?.replaceAll('``', '`') ?? bracket));
     return {
       name: unquote((bare) => bare),
       key: unquote((bare) => (/^[\p{L}\p{M}\p{N}\p{Pc}$]+$/u.test(bare) ? bare : `"${bare.replaceAll('"', '""')}"`)),

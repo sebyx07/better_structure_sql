@@ -61,6 +61,15 @@ RSpec.describe 'Outline of the schema viewer' do
     expect_history_of_each(sql, :postgresql)
   end
 
+  it 'reads the name of a MySQL table with its schema, and one in brackets, as SQLite keeps it' do
+    sql = "CREATE TABLE `public`.`orders` (id int);\nCREATE TABLE public.items (id int);\n"
+
+    expect(labels(sql)).to eq([%w[table orders], %w[table items]])
+    expect_history_of_each(sql, :mysql)
+    expect(labels('CREATE TABLE [Order items] (id int);')).to eq([['table', 'Order items']])
+    expect_history_of_each('CREATE TABLE [Order items] (id int);', :sqlite)
+  end
+
   it 'tells a name that begins with "public." from one in the schema public' do
     sql = <<~SQL
       CREATE TABLE "public.orders" (id bigint);

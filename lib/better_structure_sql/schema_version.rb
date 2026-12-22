@@ -7,12 +7,14 @@ module BetterStructureSql
   # and restoration. Supports both single-file and multi-file formats
   # with optional ZIP archive storage.
   class SchemaVersion < ActiveRecord::Base
-    # Text in UTF-8, as every dump is written and hashed: a connection with encoding: latin1 returns it in that one
+    # Text in UTF-8, as every dump is written and hashed: a connection with encoding: latin1 returns it in that one,
+    # a PostgreSQL database with SQL_ASCII as bytes
     class Utf8Text < ActiveRecord::Type::Text
       # @param value [String, nil] What the database returned
       # @return [String, nil]
       def deserialize(value)
-        super&.encode(Encoding::UTF_8)
+        text = super
+        text&.encoding == Encoding::BINARY ? text.dup.force_encoding(Encoding::UTF_8) : text&.encode(Encoding::UTF_8)
       end
     end
 

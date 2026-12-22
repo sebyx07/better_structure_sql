@@ -556,6 +556,18 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       expect(@other_process.value).to have_attributes(skipped?: true, version_id: stored.version_id, total_count: 3)
     end
 
+    it 'stores what is on disk when it is its turn, not what was there when it was called' do
+      BetterStructureSql::SchemaVersions.store_current(connection)
+      File.write(output_path, '-- Schema content v2')
+      resume = store_in_another_process_and_pause
+      File.write(output_path, '-- Schema content v3')
+      stored = BetterStructureSql::SchemaVersions.store_current(connection)
+      resume << true
+
+      expect(@other_process.value).to have_attributes(skipped?: true, version_id: stored.version_id)
+      expect(BetterStructureSql::SchemaVersion.count).to eq(2)
+    end
+
     # From its first read on, such a transaction sees the rows of that moment on MySQL
     it 'does so in a transaction of the caller that has read the versions before' do
       skip 'MariaDB refuses it: "Record has changed since last read"' if version_connection.try(:mariadb?)

@@ -13,6 +13,10 @@ RSpec.describe BetterStructureSql::SchemaVersion do
     expect(returned.encoding).to eq(Encoding::UTF_8)
   end
 
+  it 'takes the bytes of a PostgreSQL database with SQL_ASCII for UTF-8' do
+    expect(described_class.type_for_attribute('content').deserialize('größe'.b)).to eq('größe')
+  end
+
   describe 'scopes' do
     let!(:old)    { create(:schema_version, format_type: 'rb', created_at: Time.utc(2026, 1, 1)) }
     let!(:first)  { create(:schema_version, :multi_file, created_at: Time.utc(2026, 1, 2)) }

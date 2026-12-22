@@ -331,6 +331,13 @@ RSpec.describe BetterStructureSql::Railtie do
       expect(tables(cache)).to eq(['entries'])
     end
 
+    it 'loads a file as SQL when it is asked for SQL, whatever the name of the file' do
+      backup = write_schema('backup.rb', "CREATE TABLE entries (id integer);\n")
+      on(cache) { tasks.load_schema(cache, :sql, backup.to_s) }
+
+      expect(tables(cache)).to include('entries')
+    end
+
     it 'stores no schema version, which is a task of its own' do
       config.enable_schema_versions = true
       allow(BetterStructureSql::SchemaVersions).to receive(:store_current)

@@ -96,9 +96,10 @@ module BetterStructureSql
 
       # @return [Array<Zip::Entry>] The files of an archive that passed every check
       def safe_entries(zip_binary)
-        entries = open_zip(zip_binary).reject(&:directory?)
+        entries = open_zip(zip_binary)
         raise ZipError, "Too many files in ZIP (max #{MAX_FILES_IN_ZIP})" if entries.size > MAX_FILES_IN_ZIP
 
+        entries = entries.reject(&:directory?)
         raise_too_large if entries.sum(&:size) > MAX_UNCOMPRESSED_SIZE
 
         unsafe = entries.find { |entry| entry.symlink? || !plain_relative_path?(entry.name) } || file_used_as_directory(entries)

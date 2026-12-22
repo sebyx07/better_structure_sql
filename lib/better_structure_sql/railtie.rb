@@ -80,8 +80,11 @@ module BetterStructureSql
       # @param file [String, Pathname, nil] Schema file or directory, nil for the database's own
       # @return [void]
       def load_schema(db_config, format = nil, file = nil)
-        file ||= schema_dump_path(db_config, format)
-        super(db_config, schema_format_of(file, db_config, format), file)
+        own_file = schema_dump_path(db_config, format)
+        file ||= own_file
+        # Rails itself asks for :sql with the Ruby schema of a database, to fill those of parallel tests
+        by_name = format.nil? || file.to_s == own_file.to_s
+        super(db_config, by_name ? schema_format_of(file, db_config, format) : format.to_sym, file)
       end
 
       # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database configuration
