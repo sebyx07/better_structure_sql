@@ -83,8 +83,8 @@ module BetterStructureSql
         own_file = schema_dump_path(db_config, format)
         file ||= own_file
         # Rails itself asks for :sql with the Ruby schema of a database, to fill those of parallel tests
-        by_name = format.nil? || file.to_s == own_file.to_s
-        super(db_config, by_name ? schema_format_of(file, db_config, format) : format.to_sym, file)
+        format = schema_format_of(file, db_config, format) if format.nil? || file.to_s == own_file.to_s
+        super(db_config, format.to_sym, file)
       end
 
       # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database configuration
@@ -96,7 +96,10 @@ module BetterStructureSql
 
       private
 
+      # A file named in SCHEMA has the format asked for, whatever its name, as in Rails
       def schema_format_of(path, db_config, format)
+        return requested_schema_format(db_config, format) if ENV['SCHEMA']
+
         path.to_s.end_with?('.rb') ? :ruby : requested_schema_format(db_config, format)
       end
 

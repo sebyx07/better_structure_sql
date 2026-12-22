@@ -232,13 +232,23 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     it 'stores nothing a restore would refuse, and keeps the version before' do
       config.schema_versions_limit = 1
       before = BetterStructureSql::SchemaVersions.store_current(connection).version
-      File.write(multi_file_path.join('notes.txt'), 'x' * 2_000)
-      stub_const('BetterStructureSql::ZipGenerator::MAX_UNCOMPRESSED_SIZE', 1_000)
+      stub_const('BetterStructureSql::ZipGenerator::MAX_NAME_BYTES', 30)
+      File.write(multi_file_path.join("#{'long' * 10}.txt"), 'a name longer than an archive may have')
       File.write(multi_file_path.join('_header.sql'), 'SET a.b = 2;')
 
       expect { BetterStructureSql::SchemaVersions.store_current(connection) }
-        .to raise_error(BetterStructureSql::SchemaVersionError, /not stored.*could not be restored: ZIP content too large/)
+        .to raise_error(BetterStructureSql::SchemaVersionError, /not stored.*could not be restored: Unsafe/)
       expect(BetterStructureSql::SchemaVersion.ids).to eq([before.id])
+    end
+
+    it 'refuses a directory that is larger than an archive may be, before it reads the files' do
+      stub_const('BetterStructureSql::ZipGenerator::MAX_UNCOMPRESSED_SIZE', 1_000)
+      File.write(multi_file_path.join('notes.txt'), 'x' * 2_000)
+      allow(File).to receive(:read).and_call_original
+
+      expect { BetterStructureSql::SchemaVersions.store_current(connection) }
+        .to raise_error(BetterStructureSql::FileError, /holds \d+ bytes, more than a schema version may \(1000\)/)
+      expect(File).not_to have_received(:read).with(a_string_including('notes.txt'))
     end
 
     it 'stores nothing that this server could not extract, as a.sql and A.sql on a disk that takes them for one' do

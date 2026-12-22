@@ -145,12 +145,14 @@ module BetterStructureSql
     #
     # @param base_path [Pathname, String] The base directory path
     # @return [Hash<String, String>] Map of relative file path => content
+    # @raise [FileError] If the files are larger than an archive of them may be; none is read then
     def read_directory(base_path)
       full_base_path = Rails.root.join(base_path).to_s
       exclusively(full_base_path) do
         paths = Dir.glob('**/*', base: full_base_path).select { |path| File.file?(File.join(full_base_path, path)) }
         # "**" does not follow a link to a directory, a load does
         paths |= SchemaLoader.sql_files(full_base_path)
+        refuse_oversized(base_path, paths.sum { |path| File.size(File.join(full_base_path, path)) })
         paths.index_with { |path| File.read(File.join(full_base_path, path)) }
       end
     end
@@ -166,6 +168,14 @@ module BetterStructureSql
     end
 
     private
+
+    def refuse_oversized(base_path, bytes)
+      limit = ZipGenerator::MAX_UNCOMPRESSED_SIZE
+      return if bytes <= limit
+
+      raise FileError, "#{base_path} holds #{bytes} bytes, more than a schema version may (#{limit}). " \
+                       'Move files that do not belong to the schema somewhere else'
+    end
 
     # Merge section contents that share a directory, preserving load order
     # @param sections [Hash<Symbol, Array<Statement>>] Section name => statements

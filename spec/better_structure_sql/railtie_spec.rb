@@ -338,6 +338,19 @@ RSpec.describe BetterStructureSql::Railtie do
       expect(tables(cache)).to include('entries')
     end
 
+    it 'loads the file that SCHEMA names in the format asked for, and writes no SQL into a .rb file' do
+      backup = write_schema('backup.rb', "CREATE TABLE entries (id integer);\n")
+      ENV['SCHEMA'] = backup.to_s
+      on(cache) { tasks.load_schema(cache, :sql, ENV.fetch('SCHEMA')) }
+
+      expect(tables(cache)).to include('entries')
+      expect { on(cache) { tasks.dump_schema(cache, :sql) } }
+        .to raise_error(BetterStructureSql::ConfigurationError, /backup\.rb, a Ruby schema that Rails writes/)
+      expect(backup.read).to eq("CREATE TABLE entries (id integer);\n")
+    ensure
+      ENV.delete('SCHEMA')
+    end
+
     it 'stores no schema version, which is a task of its own' do
       config.enable_schema_versions = true
       allow(BetterStructureSql::SchemaVersions).to receive(:store_current)

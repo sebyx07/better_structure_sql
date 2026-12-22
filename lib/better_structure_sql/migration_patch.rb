@@ -19,14 +19,11 @@ module BetterStructureSql
       # @return [void]
       # @raise [ActiveRecord::ProtectedEnvironmentError, ActiveRecord::EnvironmentMismatchError]
       #   If the database was last used by another environment
-      # @raise [ConfigurationError] If the process is connected to an in-memory database other than the test database
       def maintain_test_schema!
         db_config = test_database if Rails.env.test? && ActiveRecord.maintain_test_schema && unmanaged_schema_directory?
         return super unless db_config
 
-        refuse_to_leave_memory(ActiveRecord::Base.connection_db_config, db_config)
-        tasks = ActiveRecord::Tasks::DatabaseTasks
-        load_schema_directory(tasks, db_config) unless tasks.schema_up_to_date?(db_config, :sql, schema_directory)
+        with_connection_to(db_config) { load_schema_directory(ActiveRecord::Tasks::DatabaseTasks, db_config) }
         check_pending_migrations
       end
 
@@ -48,26 +45,36 @@ module BetterStructureSql
         Rails.root.join(BetterStructureSql.configuration.output_path).to_s
       end
 
-      # load_schema records the environment and the schema checksum in ar_internal_metadata
-      def load_schema_directory(tasks, db_config)
-        connected_db_config = ActiveRecord::Base.connection_db_config
-        tasks.check_protected_environments!(Rails.env)
+      # Rails looks at a database and erases it over the connections of the process. Those to another
+      # database are kept out of it: that one may be in memory, or have an open transaction.
+      def with_connection_to(db_config)
+        return yield if ActiveRecord::Base.connection_db_config.configuration_hash == db_config.configuration_hash
+
+        handler = ActiveRecord::Base.connection_handler
         begin
-          tasks.purge(db_config)
+          ActiveRecord::Base.connection_handler = ActiveRecord::ConnectionAdapters::ConnectionHandler.new
           ActiveRecord::Base.establish_connection(db_config)
-          tasks.load_schema(db_config, :sql, schema_directory)
+          yield
         ensure
-          ActiveRecord::Base.establish_connection(connected_db_config)
+          ActiveRecord::Base.connection_handler.clear_all_connections!(:all)
+          ActiveRecord::Base.connection_handler = handler
         end
       end
 
-      # Rails looks at the test database over the connection of the application, even when its schema is current.
-      # A database in memory ends with its connection
-      def refuse_to_leave_memory(connected_db_config, db_config)
-        return if connected_db_config.database == db_config.database || !connected_db_config.database.to_s.match?(/:memory:|mode=memory/)
+      # load_schema records the environment and the schema checksum in ar_internal_metadata
+      def load_schema_directory(tasks, db_config)
+        return if tasks.schema_up_to_date?(db_config, :sql, schema_directory)
 
-        raise ConfigurationError, "maintain_test_schema! connects to the test database #{db_config.database}, which would discard the " \
-                                  'in-memory database this process is connected to. Call it before you connect to that one'
+        # Before the database is erased, not when it is time to load
+        tasks.check_schema_file(schema_directory)
+        tasks.check_protected_environments!(Rails.env)
+        begin
+          tasks.purge(db_config)
+        ensure
+          # A purge on PostgreSQL leaves the process connected to the maintenance database
+          ActiveRecord::Base.establish_connection(db_config)
+        end
+        tasks.load_schema(db_config, :sql, schema_directory)
       end
     end
 
@@ -78,7 +85,7 @@ module BetterStructureSql
       # @return [void]
       def check_schema_file(filename)
         return super unless File.directory?(filename)
-        return if Dir.glob(File.join(filename, '**', '*.sql')).any?
+        return if SchemaLoader.sql_files(filename).any?
 
         # db:migrate loads whatever exists at the schema path into an empty database, so the directory has to go first
         Kernel.abort "#{filename} contains no SQL files. If it is empty, delete it and run `bin/rails db:migrate` to create it again. " \

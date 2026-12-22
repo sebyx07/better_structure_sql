@@ -155,12 +155,33 @@ RSpec.describe BetterStructureSql::MigrationPatch do
       expect(tables).to include('bss_patch_users')
     end
 
-    it 'does not discard an in-memory database the process is connected to' do
+    it 'keeps the connection to another database, with what is in memory and in an open transaction' do
       connect(sqlite_config(':memory:'))
       ActiveRecord::Base.connection.create_table(:kept)
+      ActiveRecord::Base.transaction do
+        ActiveRecord::Base.connection.execute('INSERT INTO kept DEFAULT VALUES')
+        migration.maintain_test_schema!
+      end
 
-      expect { migration.maintain_test_schema! }.to raise_error(BetterStructureSql::ConfigurationError, /in-memory database.*before you connect/)
+      expect(ActiveRecord::Base.connection.select_value('SELECT count(*) FROM kept')).to eq(1)
+      expect(tables).to include('bss_patch_users')
+    end
+
+    it 'keeps an in-memory database when the test database is another one in memory' do
+      connect(sqlite_config(':memory:'))
+      ActiveRecord::Base.connection.create_table(:kept)
+      ActiveRecord::Base.configurations = [configuration.class.new('test', 'primary', { adapter: 'sqlite3', database: ':memory:', timeout: 100 })]
+      migration.maintain_test_schema!
+
       expect(ActiveRecord::Base.connection.table_exists?(:kept)).to be true
+    end
+
+    it 'erases nothing when the schema directory has no file that a load reads' do
+      FileUtils.rm_rf(File.join(schema_dir, '05_tables'))
+      File.write(File.join(schema_dir, 'notes.sql'), 'SELECT 1;')
+
+      expect { migration.maintain_test_schema! }.to raise_error(SystemExit).and output(/contains no SQL files/).to_stderr
+      expect(users).to eq(1)
     end
 
     {
