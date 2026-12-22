@@ -281,12 +281,16 @@ RSpec.describe BetterStructureSql::SchemaMerge do
     gone.any? { |key| parts.first.key?(key) && parts.first[key] == parts.last[key] }
   end
 
-  # Both branches leave an object in the same shape, but not by the same changes: one renames a table, the other
-  # drops it and adds the same under the new name. The dumps are equal there, whatever a database makes of it.
-  def same_by_other_means?(base, ours, theirs)
-    mine, others = [ours, theirs].map { |changes| base.after(*changes).objects }
-    touched = [ours, theirs].map { |changes| changes.flat_map { |change| subjects(*change).map { |key| [key, change] } }.group_by(&:first) }
-    (touched.first.keys & touched.last.keys).any? { |key| mine[key] == others[key] && touched.first[key] != touched.last[key] }
+  # Both branches may leave an object in the same shape, but not by the same changes: one renames a table, the other
+  # drops it and adds the same under the new name. The dumps are equal there, and no database runs both. What
+  # one of them did to such objects is enough then.
+  def without_same_by_other_means(base, ours, theirs)
+    after = [ours, theirs].map { |changes| base.after(*changes).objects }
+    both = [ours, theirs].map { |changes| changes.flat_map { |change| subjects(*change) } }.reduce(:&)
+    return [] unless both.any? && both.all? { |key| after.first[key] == after.last[key] }
+
+    rest = ->(changes) { changes.reject { |change| subjects(*change).intersect?(both) } }
+    [[ours, rest[theirs]], [rest[ours], theirs]]
   end
 
   # The objects a change is about
@@ -335,7 +339,9 @@ RSpec.describe BetterStructureSql::SchemaMerge do
 
         possible = possible_databases(base, ours, theirs).map { |database| listed(database.dump(dialect), dialect) }
         next :merged if possible.include?(listed(merge.to_s, dialect)) && loads?(merge.to_s)
-        next :equal if same_by_other_means?(base, ours, theirs)
+
+        others = without_same_by_other_means(base, ours, theirs).flat_map { |changes| possible_databases(base, *changes) }.map { |database| listed(database.dump(dialect), dialect) }
+        next :equal if others.include?(listed(merge.to_s, dialect)) && loads?(merge.to_s)
 
         raise "ours: #{ours}\ntheirs: #{theirs}\npossible: #{possible.size}\n\nbase\n#{dumps[0]}\nours\n#{dumps[1]}\ntheirs\n#{dumps[2]}\nmerged\n#{merge}"
       end

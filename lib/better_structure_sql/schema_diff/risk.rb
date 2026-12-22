@@ -51,7 +51,7 @@ module BetterStructureSql
           when 'table' then column_risks(change)
           when 'type' then enum_risks(change)
           when 'policy' then [CHANGED_POLICY]
-          when 'row level security', 'forced row level security' then [*(REMOVED[change.object_type] if change.new_sql.match?(/ (?:DISABLE|NO FORCE) ROW /i))]
+          when 'row level security', 'forced row level security' then [*(REMOVED[change.object_type] if change.new_sql.match?(/\s(?:DISABLE|NO\s+FORCE)\s+ROW\s/i))]
           else []
           end
         end

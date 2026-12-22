@@ -7,8 +7,8 @@ module BetterStructureSql
   class SchemaMerge
     # Merges three versions of a CREATE TABLE column by column
     class TableMerge
-      # A table has one
-      AUTO_INCREMENT = /\bAUTO_INCREMENT\b/i
+      # A table has one of each. SQLite and MySQL accept the key next to the column, too
+      ONCE = [/\bAUTO_INCREMENT\b/i, /\bPRIMARY\s+KEY\b/i].freeze
 
       # @param base [String] The statement both sides started from
       # @param ours [String]
@@ -56,7 +56,9 @@ module BetterStructureSql
         return if order.nil? || unclear_place? || sides.any? { |side, other| new_name_for_old?(side, other) || moved_and_added?(side, other) }
 
         elements = order.filter_map { |key| merge_element(*@lists.versions(key)) }
-        elements unless elements.include?(:conflict) || !columns.map(&:key).intersect?(elements.map(&:key)) || elements.many? { |element| element.text.match?(AUTO_INCREMENT) }
+        return if elements.include?(:conflict) || !columns.map(&:key).intersect?(elements.map(&:key))
+
+        elements if ONCE.none? { |pattern| elements.many? { |element| element.text.match?(pattern) } }
       end
 
       # SQLite keeps the text of a table as it was written, and adds a column after the line break at its end.

@@ -439,7 +439,11 @@ RSpec.describe 'objects a dump leaves out' do
       end
 
       it 'reads the missing role of MariaDB, NULL' do
-        expect(hidden_kinds(%w[TRIGGER EVENT], role: nil, version: '11.8.2-MariaDB')).to eq('stored routines' => 'SELECT on mysql.proc')
+        expect(hidden_kinds(%w[TRIGGER EVENT], role: nil, version: '10.11.6-MariaDB')).to eq('stored routines' => 'SELECT on mysql.proc')
+      end
+
+      it 'recommends the smaller privilege that newer versions of MariaDB have' do
+        expect(hidden_kinds(%w[TRIGGER EVENT], role: nil, version: '11.3.2-MariaDB')).to eq('stored routines' => 'SHOW CREATE ROUTINE on the database')
       end
     end
   end

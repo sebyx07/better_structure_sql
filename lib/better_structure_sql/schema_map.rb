@@ -97,14 +97,14 @@ module BetterStructureSql
 
     # Those of one column in the order of the columns, then those of several
     def relations_of(table)
-      enforced = foreign_keys.fetch(table[:name], {})
-      known = enforced.keys.flatten.to_set
-      names = table[:columns].pluck(:name)
-      single = names.filter_map do |name|
-        target = enforced[[name]] || (conventional_table(name) unless known.include?(name))
-        relation(table, [name], target, enforced: enforced.key?([name])) if target
-      end
-      single + enforced.reject { |columns, _| columns.one? }.map { |columns, target| relation(table, columns, target, enforced: true) }
+      enforced = foreign_keys.fetch(table[:name], []).map { |columns, target| relation(table, columns, target, enforced: true) }
+      single, composite = enforced.partition { |relation| relation.columns.one? }
+      by_column = single.group_by { |relation| relation.columns.first }
+      known = enforced.flat_map(&:columns).to_set
+      table[:columns].pluck(:name).flat_map do |name|
+        target = conventional_table(name) unless known.include?(name)
+        target ? [relation(table, [name], target, enforced: false)] : by_column.fetch(name, [])
+      end + composite
     end
 
     def relation(table, columns, foreign_table, enforced:)
@@ -122,11 +122,11 @@ module BetterStructureSql
       @table_names ||= all_tables.to_set { |table| table[:name] }
     end
 
-    # @return [Hash<String, Hash<Array<String>, String>>] Table => referencing columns => referenced table
+    # @return [Hash<String, Set<Array(Array<String>, String)>>] Table => referencing columns and referenced table of each key
     def foreign_keys
       @foreign_keys ||= adapter.fetch_foreign_keys(connection).each_with_object({}) do |key, result|
-        columns, foreign_table = key[:columns] ? [key[:columns], key.values_at(:foreign_schema, :foreign_table).compact.join('.')] : parse_foreign_key(key[:definition])
-        (result[key[:table]] ||= {})[columns] ||= foreign_table
+        target = key[:columns] ? [key[:columns], key.values_at(:foreign_schema, :foreign_table).compact.join('.')] : parse_foreign_key(key[:definition])
+        (result[key[:table]] ||= Set.new) << target
       end
     end
 
@@ -175,8 +175,9 @@ module BetterStructureSql
       name = column[:name]
       primary = Array(table[:primary_key]).include?(name)
       marks = [('*' if primary), ('!' unless column[:nullable] || primary), ('=' if !primary && unique?(table, [name]))].join
-      relation = relations_by_table[table[:name]].find { |candidate| candidate.columns == [name] }
-      return "#{text(name)}#{marks} #{relation.enforced ? '->' : '~>'} #{text(relation.foreign_table)}" if relation
+      relations = relations_by_table[table[:name]].select { |relation| relation.columns == [name] }
+      targets = relations.map { |relation| text(relation.foreign_table) }.join(' and ')
+      return "#{text(name)}#{marks} #{relations.first.enforced ? '->' : '~>'} #{targets}" if relations.any?
 
       "#{text(name)}#{marks} #{text(column[:type])}"
     end

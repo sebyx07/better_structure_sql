@@ -81,13 +81,19 @@ module BetterStructureSql
       # The item before a new one may stand somewhere else on the other side. The new one still goes behind
       # everything of an earlier section
       def settled(news, places, main)
+        numbers = places.each_with_index.to_h
         news.each_with_object({}) do |(place, items), settled|
-          following = places.drop(places.index(place) + 1).map { |key| [key, main[key] || base[key]] }
           groups(items).each do |group|
-            passed = following.take_while { |_key, item| item.part? || item.position.first < group.first.position.first } unless group.first.part?
-            (settled[passed&.last&.first || place] ||= []).concat(group)
+            last = numbers[place]
+            last += 1 while last + 1 < places.size && passes?(group.first, main[places[last + 1]] || base[places[last + 1]])
+            (settled[places[last]] ||= []).concat(group)
           end
         end
+      end
+
+      # Whether a new item goes behind the one that follows its place
+      def passes?(new, following)
+        !new.part? && (following.part? || following.position.first < new.position.first)
       end
 
       # Merges two runs added at the same place into the order one dump would give them

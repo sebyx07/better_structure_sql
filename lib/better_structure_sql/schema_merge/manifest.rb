@@ -41,9 +41,10 @@ module BetterStructureSql
         return theirs if ours == base
         # The same number twice may be the same file twice, or two of them
         return ours + theirs - base.to_i if key.end_with?('lines') && ours && theirs
-        return ours if ours == theirs && key != 'files'
+        # Counted again at the end
+        return ours || theirs if key == 'total_files' || (ours == theirs && key != 'files')
 
-        @conflicts << key unless key == 'total_files'
+        @conflicts << key
       end
 
       def with_totals(manifest)

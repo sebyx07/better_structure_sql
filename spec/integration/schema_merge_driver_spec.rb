@@ -90,6 +90,23 @@ RSpec.describe 'better_structure_sql merge-driver' do
     end
   end
 
+  it 'takes the three files alone, whatever their names are, and leaves ours alone when the result cannot be written' do
+    files = { 'BASE' => structure('users', [1]), 'OURS' => structure('accounts', 'users', [1, 2]), 'THEIRS' => structure('orders', 'users', [1, 3]) }
+    files.each { |name, content| File.write(File.join(repository, name), content) }
+    command = "#{documented_driver[/\A.+merge-driver /]}BASE OURS THEIRS"
+    Dir.mkdir(File.join(repository, 'OURS.merged'))
+
+    output, status = Open3.capture2e(command, chdir: repository)
+    expect(output).to include('OURS: Errno::EISDIR')
+    expect([status.exitstatus, File.read(File.join(repository, 'OURS'))]).to eq([129, files['OURS']])
+
+    Dir.rmdir(File.join(repository, 'OURS.merged'))
+    output, status = Open3.capture2e(command, chdir: repository)
+    expect(status).to be_success, output
+    expect(File.read(File.join(repository, 'OURS'))).to eq(structure('accounts', 'orders', 'users', [1, 2, 3]))
+    expect(Dir.children(repository)).not_to include('OURS.merged')
+  end
+
   it 'reads UTF-8 whatever the locale is' do
     commit('main', 'structure.sql' => structure('usérs', [1]))
     commit('theirs', 'structure.sql' => structure('orders', 'usérs', [1, 3]))

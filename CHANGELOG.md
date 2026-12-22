@@ -62,6 +62,7 @@ Dumps that lost or changed something:
 - PostgreSQL: the identity of a column in a table created with `CREATE TABLE ... OF type`
 - PostgreSQL: expressions that changed their text after a reload (`IN` lists, `BETWEEN`, negative constants), and overloads whose order depended on the collation of the database
 - PostgreSQL: an inheritance child lost its `CHECK` when its parent dropped the column
+- PostgreSQL: an ordinary column that an inheritance child has and its parent generates became a generated one on load. No statement creates such a table: the dump stops and names the column
 - PostgreSQL: dumps depended on the session: `schema_search_path`, role settings, time zone, client encoding
 - PostgreSQL: a comment on a function or procedure named like a built-in one (`public.lower`) went to the built-in object, or did not load
 - Line breaks inside string literals gained spaces with every dump; blank lines and trailing spaces inside function bodies, strings and views were removed

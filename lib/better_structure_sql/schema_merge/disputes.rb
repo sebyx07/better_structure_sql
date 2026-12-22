@@ -8,7 +8,7 @@ module BetterStructureSql
   class SchemaMerge
     # Finds the statements that are fine on their own side and may be wrong in the merged dump
     #
-    # Five rules, all by name. A statement that only looks like a case of one is a conflict too.
+    # Six rules, all by name. A statement that only looks like a case of one is a conflict too.
     class Disputes
       # Types whose names have to differ, by database. PostgreSQL and SQLite allow a trigger of one name on two tables, MySQL does not
       NAMESPACES = {
@@ -23,6 +23,8 @@ module BetterStructureSql
 
       # Types that matter to the other tables of an inheritance tree
       INHERITED = %w[table partition constraint index].freeze
+      # Types that decide together who sees which rows of a table
+      ROW_SECURITY = ['policy', 'row level security', 'forced row level security'].freeze
       INHERITANCE = /\b(?:PARTITION OF|INHERITS \()\s*(#{SchemaDiff::ObjectKey::NAME}(?:, #{SchemaDiff::ObjectKey::NAME})*)/
 
       # @param lists [ThreeWay] The statements of the three dumps
@@ -33,19 +35,21 @@ module BetterStructureSql
         @order = order
         @dialect = dialect
         @sides = [lists.ours, lists.theirs].map { |side| Changes.new(lists.base, side, dialect) }
+        @own = [lists.ours, lists.theirs].map { |side| Changes.new(agreed, side, dialect) }
         @disputes = {}
       end
 
       # @return [Hash<Array, String>] Key of a statement => what is wrong with it
       def to_h
+        @sides.zip(@own).permutation(2) { |(side, _), (_, other)| touched_names(side, other) }
         @sides.permutation(2) do |side, other|
-          touched_names(side, other)
           new_names_for_old(side, other)
           kept_sequences(side, other)
         end
         same_names
         same_inheritance_tree
-        [@lists.ours, @lists.theirs].permutation(2) { |side, other| broken_order(side, other) if @lists.reordered?(other) }
+        [@lists.ours, @lists.theirs].permutation(2) { |side, other| broken_order(side, other) if (@order & side.keys) != side.keys }
+        same_row_security
         @disputes
       end
 
@@ -55,10 +59,20 @@ module BetterStructureSql
         @disputes[entry.key] ||= reason
       end
 
-      # 1. What one side wrote names something the other side took away or changed
+      # The base with what both sides did alike: whatever one of them has goes together with that
+      def agreed
+        @agreed ||= begin
+          alike = @lists.ours.select { |key, entry| @lists.theirs[key]&.text == entry.text }
+          @lists.base.select { |key, _entry| @lists.ours.key?(key) || @lists.theirs.key?(key) }.merge(alike)
+        end
+      end
+
+      # 1. What one side wrote names something the other side took away or changed, alone. When both wrote it, nobody
+      # can tell what came first
       def touched_names(side, other)
+        uses = side.written.flat_map { |written| written.words.to_a }.tally
         anywhere, by_word = TouchedNames.new(other, @dialect, relatives).to_a.partition { |touched| touched.words.empty? }
-        by_word = by_word.group_by { |touched| touched.words.max_by(&:length) }
+        by_word = by_word.group_by { |touched| touched.words.min_by { |word| uses.fetch(word, 0) } }
 
         side.written.each do |written|
           candidates = anywhere + written.words.flat_map { |word| by_word.fetch(word, []) }
@@ -97,19 +111,20 @@ module BetterStructureSql
 
       # A sequence goes with the column that owns it, except when the other side took it from the column first
       def kept_sequences(side, other)
+        gone = other.removed.to_set(&:key)
         side.removed.each do |entry|
           sequence = side.side[[SchemaDiff::ObjectKey.new('sequence', entry.object.name), nil, 1]] if entry.object.object_type == 'sequence owner'
-          dispute(sequence, 'the other side removed it with the column that owned it') if sequence && other.removed.any? { |removed| removed.key == sequence.key }
+          dispute(sequence, 'the other side removed it with the column that owned it') if sequence && gone.include?(sequence.key)
         end
       end
 
       # 3. Both sides added something of the same name
       def same_names
-        ours, theirs = @sides.map do |side|
-          side.written.map(&:entry).flat_map { |entry| new_names(side, entry).map { |name| [name, entry] } }.to_h
+        ours, theirs = @own.map do |side|
+          side.written.map(&:entry).flat_map { |entry| new_names(side, entry).map { |name| [name, entry] } }.group_by(&:first)
         end
         (ours.keys & theirs.keys).each do |name|
-          entries = [ours[name], theirs[name]].uniq(&:key)
+          entries = [*ours[name], *theirs[name]].map(&:last).uniq(&:key)
           entries.each { |entry| dispute(entry, "both sides added #{name.last}") } if entries.many?
         end
       end
@@ -151,7 +166,7 @@ module BetterStructureSql
       # 4. What a table has goes to the tables that inherit it, and two partitions may overlap. An index of a
       # partitioned table takes in those its partitions have
       def same_inheritance_tree
-        ours, theirs = @sides.map { |side| written_trees(side) }
+        ours, theirs = @own.map { |side| written_trees(side) }
         (ours.keys & theirs.keys).each do |tree|
           tables = ours[tree].merge(theirs[tree]) { |_table, mine, others| mine + others }
           tables.each_value { |entries| entries.each { |entry| dispute(entry, 'both sides changed its inheritance tree') } } if tables.many?
@@ -177,9 +192,10 @@ module BetterStructureSql
           names = related_names(entry).map { |name| Names.words(name) }
           next unless names.many?
 
-          tree = names.filter_map { |name| trees[name] }.max_by(&:size) || []
-          names.flat_map { |name| trees[name] || [name] }.each do |name|
-            tree << name unless trees[name].equal?(tree)
+          tree, *others = names.filter_map { |name| trees[name] }.uniq(&:object_id).sort_by { |known| -known.size }
+          tree ||= []
+          [*others.flatten(1), *names.reject { |name| trees.key?(name) }].uniq.each do |name|
+            tree << name
             trees[name] = tree
           end
         end
@@ -193,20 +209,37 @@ module BetterStructureSql
         end
       end
 
-      # 5. A statement stands before one it names, because the other side brought them into a new order
+      # 5. A statement stands before one it names, because the other side has them in another order
       def broken_order(side, other)
         merged, others = [@order, other.keys].map { |keys| keys.each_with_index.to_h }
+        words_of = side.transform_values { |entry| Names.words(entry.text) }
+        uses = words_of.each_value.flat_map(&:to_a).tally
         before = {}
+        last = -1
         side.each do |key, entry|
-          if text_kept?(entry, other)
-            words = Names.words(entry.text)
+          # Otherwise everything before it stays there
+          if merged[key] < last && text_kept?(entry, other)
+            words = words_of[key]
             needed = words.flat_map { |word| before.fetch(word, []) }.find do |name, candidate|
-              name <= words && merged[candidate.key] > merged[key] && !gone?(candidate, other) && !free?(entry, candidate, other, others)
+              merged[candidate.key] > merged[key] && name <= words && !gone?(candidate, other) && !free?(entry, candidate, other, others)
             end
             dispute(other[key]&.text == entry.text ? needed.last : entry, "it would stand before #{needed.last.object.name}") if needed
           end
+          last = [last, merged[key]].max
           name = Names.words_of(entry.object)
-          (before[name.max_by(&:length)] ||= []) << [name, entry] if name.any? && TouchedNames::NAMED.include?(entry.object.object_type)
+          (before[name.min_by { |word| uses.fetch(word, 0) }] ||= []) << [name, entry] if name.any? && TouchedNames::NAMED.include?(entry.object.object_type)
+        end
+      end
+
+      # 6. Both sides changed who sees the rows of a table, and may count on what the other one took away. One of two
+      # equal policies that each side dropped, for example: together they would leave none
+      def same_row_security
+        ours, theirs = @own.map do |side|
+          entries = [*side.removed, *side.added, *side.changed.map(&:last)].select { |entry| ROW_SECURITY.include?(entry.object.object_type) }
+          entries.group_by { |entry| Names.words(entry.object.name.split(' on ').last) }
+        end
+        (ours.keys & theirs.keys).each do |table|
+          [*ours[table], *theirs[table]].each { |entry| dispute(entry, 'both sides changed the row level security of its table') }
         end
       end
 

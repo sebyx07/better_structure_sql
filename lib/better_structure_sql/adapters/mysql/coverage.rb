@@ -66,9 +66,11 @@ module BetterStructureSql
           unloadable_views(connection).map { |view| { type: 'view', **view } }
         end
 
-        # The only privilege, other than reading every table, that shows the body of another account's routine
+        # The smallest privilege that shows the body of another account's routine. MariaDB has one of its own from 11.3 on
         def routine_privilege
-          mariadb? ? 'SELECT on mysql.proc' : 'SHOW_ROUTINE on *.*'
+          return 'SHOW_ROUTINE on *.*' unless mariadb?
+
+          version_at_least?(database_version, '11.3') ? 'SHOW CREATE ROUTINE on the database' : 'SELECT on mysql.proc'
         end
 
         # Routines of another account that this one may run, change or create, but not read

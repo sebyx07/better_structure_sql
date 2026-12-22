@@ -344,11 +344,58 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       expect_conflict(changed, required, changed(tables: [posts, users.sub(",\n  CONSTRAINT", ",\n  PRIMARY KEY (\"name\"),\n  CONSTRAINT")]), 'table users')
     end
 
+    it 'is a conflict for a call that may fit a second function of the name now' do
+      one = function('f', 'a integer DEFAULT 1')
+
+      expect_conflict(dump(functions: [one]), dump(functions: [one, function('f', "a text DEFAULT 'x'::text")]), dump(functions: [one], views: [view('v', 'f()')]), 'view v')
+    end
+
     it 'is not one for those who call a function that has only another body' do
       call = table('posts', '"id" bigint DEFAULT f()', '"author" varchar')
 
       expect(merge(changed, changed(functions: [function('f', '', '2')]), changed(tables: [call, users])).to_s)
         .to eq(changed(functions: [function('f', '', '2')], tables: [call, users]))
+    end
+  end
+
+  describe 'what both sides did alike' do
+    let(:shared) { table('users', '"id" bigint', '"email" varchar(100)') }
+
+    it 'goes together with whatever one of them did besides' do
+      ours, theirs = %w[accounts zones].map { |name| [table(name, '"id" bigint'), shared].sort }
+
+      expect(merge(dump(tables: [table('users', '"id" bigint', '"email" text')]), dump(tables: ours), dump(tables: theirs)).to_s).to eq(dump(tables: ours | theirs))
+    end
+
+    it 'does not hide that only one side changed what it uses' do
+      users, changed = ['text', 'varchar(9)'].map { |type| table('users', '"id" bigint', %("email" #{type})) }
+      views = [view('emails', 'email FROM users')]
+
+      expect_conflict(dump(tables: [users]), dump(tables: [users], views:), dump(tables: [changed], views:), 'view emails')
+    end
+
+    it 'does not hide two different things of one name' do
+      text = function('f', 'z text')
+
+      expect_conflict("\n", dump(functions: [function('f', 'a integer'), text]), dump(functions: [function('f', 'b integer'), text]),
+                      'function f(a integer)', 'function f(b integer)', 'function f(z text)')
+    end
+  end
+
+  describe 'row level security' do
+    let(:policies) { %w[a b].map { |name| %(CREATE POLICY "#{name}" ON "public"."users"\n  AS RESTRICTIVE\n  USING ((tenant = 1));) } }
+    let(:users)    { [table('users', '"tenant" integer')] }
+
+    it 'is a conflict when both sides changed it for one table: each may have kept the policy the other one dropped' do
+      expect_conflict(dump(tables: users, policies:), dump(tables: users, policies: policies.first(1)), dump(tables: users, policies: policies.last(1)),
+                      'policy a on users', 'policy b on users')
+    end
+
+    it 'is not one when both changed it alike, or for different tables' do
+      other = policies.first.sub('users', 'accounts')
+
+      expect(merge(dump(tables: users), dump(tables: users, policies:), dump(tables: users, policies:)).to_s).to eq(dump(tables: users, policies:))
+      expect(merge(dump(tables: users), dump(tables: users, policies:), dump(tables: users, policies: [other])).to_s).to eq(dump(tables: users, policies: [other, *policies]))
     end
   end
 
@@ -555,10 +602,11 @@ RSpec.describe BetterStructureSql::SchemaMerge do
     end
 
     it 'keeps the INSERT of MySQL and SQLite' do
-      base = "INSERT IGNORE INTO `schema_migrations` (version) VALUES\n('1')\n;"
-      merged = merge(base, base.sub("('1')", "('1'),\n('2')"), base.sub("('1')", "('1'),\n('3')"))
+      ["INSERT IGNORE INTO `schema_migrations` (version) VALUES\n('1')\n;", "PRAGMA foreign_keys = ON;\n\n-- Schema Migrations\nINSERT INTO \"schema_migrations\" (version) VALUES\n('1')\n;\n"].each do |base|
+        merged = merge(base, base.sub("('1')", "('1'),\n('2')"), base.sub("('1')", "('1'),\n('3')"))
 
-      expect(merged.to_s).to eq("INSERT IGNORE INTO `schema_migrations` (version) VALUES\n('1'),\n('2'),\n('3')\n;")
+        expect(merged.to_s).to eq(base.sub("('1')", "('1'),\n('2'),\n('3')"))
+      end
     end
   end
 
@@ -573,6 +621,12 @@ RSpec.describe BetterStructureSql::SchemaMerge do
 
       expect_conflict(dump('users'), dump('users', indexes: [own], foreign_keys: [key]), dump('users', indexes: [index('i', 'users', 'account_id, id')]), 'foreign key fk on users')
       expect(merge(dump('users'), dump('users', indexes: [own], foreign_keys: [key]), dump('users', indexes: [index('i', 'users', 'created_at')])).conflicts).to eq([])
+    end
+
+    it 'is a conflict when one side drops the index and the other one makes its column AUTO_INCREMENT' do
+      with_index = dump('t', indexes: [index('i', 't', 'id')])
+
+      expect_conflict(with_index, with_index.sub('bigint', 'bigint AUTO_INCREMENT'), dump('t'), 'table t')
     end
 
     it 'keeps a routine together with the settings it was created under' do
@@ -592,6 +646,20 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       result = merge("#{setting}#{procedure['m']}\n", "#{setting}#{procedure['a']}\n\n#{procedure['m']}\n", "\n")
 
       expect(result.conflicts).to eq(['procedure a: the other side changed setting collation_connection'])
+    end
+  end
+
+  describe 'SQLite' do
+    def dump(*tables) = "PRAGMA foreign_keys = ON;\n\n#{super(tables:)}"
+
+    it 'is a conflict when each side makes another column the primary key' do
+      expect_conflict(dump(table('t', '"a" integer', '"b" integer')), dump(table('t', '"a" integer PRIMARY KEY', '"b" integer')),
+                      dump(table('t', '"a" integer', '"b" integer PRIMARY KEY')), 'table t')
+    end
+
+    it 'is a conflict when a new table refers to a primary key that is gone, without a name of a column' do
+      expect_conflict(dump(table('parents', '"a" integer PRIMARY KEY', '"b" text')), dump(table('parents', '"a" integer', '"b" text')),
+                      dump(table('children', '"parent" integer REFERENCES parents'), table('parents', '"a" integer PRIMARY KEY', '"b" text')), 'table children')
     end
   end
 
@@ -659,6 +727,12 @@ RSpec.describe BetterStructureSql::SchemaMerge do
     it 'adds up the lines both sides added, and the totals of what is left' do
       expect(merge(manifest([1, 10]), manifest([1, 14], [1, 3]), manifest([1, 15])).to_s).to eq(manifest([1, 19], [1, 3]))
       expect(merge(manifest([1, 10], [1, 5]), manifest([1, 10]), manifest([1, 12])).to_s).to eq(manifest([1, 12]))
+    end
+
+    it 'counts the files again when both sides added some, each another number' do
+      merged = merge(manifest([2, 10]), manifest([4, 30]), manifest([2, 10], [1, 3]))
+
+      expect(merged.to_s).to eq(manifest([4, 30], [1, 3]))
     end
 
     it 'takes a setting from the side that changed it' do
@@ -753,6 +827,15 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       .to eq("#{theirs.chomp}\n\n#{function.sub('.f()', '.g()')}\n")
   end
 
+  it 'keeps a statement of both sides behind the new one it reads, or says so' do
+    base = dump(views: [view('b', '1')])
+    ours = dump(views: [view('b', '1'), view('z', '2')])
+    theirs = dump(views: [view('z', '2'), view('b', 'x FROM z')])
+
+    expect(merge(base, ours, theirs).conflicts).to eq(['view b: it would stand before z'])
+    expect(merge(base, theirs, ours).to_s).to eq(theirs)
+  end
+
   it 'takes time in proportion to the size of the dump, whatever changed' do
     dump = ->(names) { dump(tables: names.map { |name| table(name, '"id" bigint', '"name" text') }, indexes: names.map { |name| index("i_#{name}", name, 'id') }) }
     names = Array.new(1000) { |number| "t#{number.to_s.rjust(4, '0')}" }
@@ -760,5 +843,14 @@ RSpec.describe BetterStructureSql::SchemaMerge do
 
     # Comparing every table that is gone with every new one took minutes
     Timeout.timeout(20) { merge(dump[names], *%w[a b].map { |side| dump[Array.new(300) { |number| "#{side}#{number}" }.sort + kept] }) }
+  end
+
+  it 'takes time in proportion to the number of partitions' do
+    parent = "CREATE TABLE IF NOT EXISTS \"p\" (\n  \"id\" bigint\n) PARTITION BY RANGE (id);"
+    partitions = Array.new(4000) { |number| "CREATE TABLE IF NOT EXISTS \"p_#{number.to_s.rjust(4, '0')}\" PARTITION OF \"p\" FOR VALUES FROM (#{number}) TO (#{number + 1});" }
+    dumps = [[], %w[a], %w[b]].map { |names| dump(tables: [*names.map { |name| table(name, '"id" bigint') }, parent, *partitions]) }
+
+    # Walking all partitions known so far for every one took minutes
+    Timeout.timeout(20) { expect(merge(*dumps).conflicts).to eq([]) }
   end
 end

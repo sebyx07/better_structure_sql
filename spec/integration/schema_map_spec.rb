@@ -88,6 +88,21 @@ RSpec.describe BetterStructureSql::SchemaMap do
       expect(lines.grep(/"map_accounts"/)).to eq([])
     end
 
+    it 'are all there when two of them have the same columns' do
+      connection.execute('CREATE TABLE map_ledgers (tenant_id integer NOT NULL, id integer NOT NULL, PRIMARY KEY (tenant_id, id))')
+      connection.execute(<<~SQL)
+        CREATE TABLE map_entries (
+          id integer PRIMARY KEY, tenant_id integer NOT NULL, part_id integer NOT NULL, owner_id bigint,
+          FOREIGN KEY (tenant_id, part_id) REFERENCES map_billing_accounts (tenant_id, id), FOREIGN KEY (tenant_id, part_id) REFERENCES map_ledgers (tenant_id, id),
+          FOREIGN KEY (owner_id) REFERENCES map_teams (id), FOREIGN KEY (owner_id) REFERENCES map_accounts (id)
+        )
+      SQL
+      lines = described_class.new(connection, tables: %w[map_entries]).to_s.lines.map(&:chomp)
+
+      expect(lines).to include('  "map_billing_accounts" ||--o{ "map_entries" : "tenant_id, part_id"', '  "map_ledgers" ||--o{ "map_entries" : "tenant_id, part_id"',
+                               a_string_matching(/owner_id -> (map_teams and map_accounts|map_accounts and map_teams), /))
+    end
+
     it 'are unique when some of their columns are' do
       connection.add_index(:map_orders, %i[map_account_id tenant_id], unique: true)
 

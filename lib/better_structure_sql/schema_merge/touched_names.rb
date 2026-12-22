@@ -27,6 +27,7 @@ module BetterStructureSql
         'text search dictionary', 'text search configuration', *BUILDERS
       ].freeze
 
+      PRIMARY_KEY = /\bPRIMARY\s+KEY\b/i
       KEY = /\A(?:CONSTRAINT\s.*?\s)?(?:PRIMARY KEY|UNIQUE)\b/im
       # Everything before the body of a PostgreSQL function
       SIGNATURE = /\A.*?(?=^AS \$)/m
@@ -43,7 +44,7 @@ module BetterStructureSql
       # @return [Array<Touched>] Also what is built on such a name: a view may show the column under another one
       def to_a
         taken = [*@changes.removed.map { |entry| [entry, nil] }, *@changes.changed].flat_map { |old, new| taken(old, new) }
-        [*with_what_is_built_on(taken), *@changes.changed.flat_map { |old, new| new_columns(old, new) }, *(new_keys if @dialect == :mysql)]
+        [*with_what_is_built_on(taken), *@changes.changed.flat_map { |old, new| new_columns(old, new) }, *overloads, *(new_keys if @dialect == :mysql)]
       end
 
       private
@@ -52,7 +53,8 @@ module BetterStructureSql
         case old.object.object_type
         when 'extension' then [named(old).with(words: Set[])] # nothing in a dump tells what an extension provides
         when 'setting' then [named(old).with(words: Set[], only: STORED_CODE)]
-        when 'index' then [named(old), *indexed_columns(old)]
+        # MySQL needs one for a column that is AUTO_INCREMENT
+        when 'index' then [named(old), *indexed_columns(old).map { |touched| @dialect == :mysql ? touched.with(only: [*touched.only, 'table']) : touched }]
         when 'table' then new && !@changes.taken_over?(old) ? taken_elements(old, new) : [named(old)]
         when 'type' then new && labels(old).any? && labels(old) == labels(new) & labels(old) ? [] : [named(old)]
         when *Names::ROUTINES then new && old.text[SIGNATURE] && old.text[SIGNATURE] == new.text[SIGNATURE] ? [] : [named(old)]
@@ -74,7 +76,9 @@ module BetterStructureSql
         gone = @changes.beyond(old, new) or return [named(old)]
 
         now = @changes.elements(new).index_by(&:key)
-        gone.flat_map do |element|
+        # REFERENCES may leave out the column in SQLite, and means the primary key
+        referenced = named(old).with(only: ['table']) if @dialect == :sqlite && gone.any? { |element| element.text.match?(PRIMARY_KEY) }
+        [*referenced] + gone.flat_map do |element|
           next key_columns(element).push(*element.name).flat_map { |name| part_of(old, name) } unless element.column?
 
           part_of(old, element.name).map { |touched| same_but_options?(element, now[element.key]) ? touched.with(only: OPTION_USERS) : touched }
@@ -96,7 +100,7 @@ module BetterStructureSql
         element.text.match?(KEY) ? Names.words(element.text[/\(.*\)/m].to_s).to_a : []
       end
 
-      # What is new has no old users, with two exceptions. A query may name a column of another table, which is
+      # What is new has no old users, with three exceptions. A query may name a column of another table, which is
       # ambiguous now
       def new_columns(old, new)
         before, now = [old, new].map { |entry| @changes.elements(entry) }
@@ -106,6 +110,14 @@ module BetterStructureSql
         now.select { |element| element.column? && known.exclude?(element.key) }.flat_map do |element|
           part_of(new, element.name).map { |touched| touched.with(only: QUERIES) }
         end
+      end
+
+      # A call may fit two functions of one name now
+      def overloads
+        routines = @changes.side.values.select { |entry| Names::ROUTINES.include?(entry.object.object_type) }
+        new, known = routines.partition { |entry| @changes.new?(entry) }
+        names = known.to_set { |entry| Names.bare(entry.object) }
+        new.select { |entry| names.include?(Names.bare(entry.object)) }.map { |entry| named(entry) }
       end
 
       # And MySQL makes or drops the index of a foreign key depending on the others
