@@ -41,6 +41,7 @@ RSpec.describe 'Round trip of fuzzed schemas' do
       ]
 
       expect(SchemaFuzzer::Runner.new(@databases).replay(statements.map { |sql| SchemaFuzzer::Statement.new(head: sql) }, :single_file)).to be_nil
+      expect(@databases.execute('REFRESH MATERIALIZED VIEW m')).to include('relation "public.t" does not exist')
     end
   end
 

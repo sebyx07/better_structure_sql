@@ -1,0 +1,87 @@
+# frozen_string_literal: true
+
+require 'rails_helper'
+
+RSpec.describe BetterStructureSql::SchemaMap do
+  subject(:map) { described_class.new(connection, tables:) }
+
+  let(:connection) { ActiveRecord::Base.connection }
+  let(:tables)     { %w[map_users] }
+
+  before do
+    connection.create_table(:map_accounts) { |t| t.string :name, null: false }
+    connection.create_table(:map_users) do |t|
+      t.references :map_account, null: false, foreign_key: true
+      t.string :email, null: false, index: { unique: true }
+      t.bigint :map_team_id
+      t.timestamps
+    end
+    connection.create_table(:map_teams)
+    connection.create_table(:map_unrelated)
+  end
+
+  def lines
+    map.to_s.lines.map(&:chomp)
+  end
+
+  it 'describes each table in one line: keys, nullability, uniqueness and relations' do
+    expect(lines).to include(
+      a_string_matching(/\A- \*\*map_users\*\*: id\* \w+, map_account_id! -> map_accounts, email!= varchar, map_team_id ~> map_teams, timestamps\z/)
+    )
+  end
+
+  it 'explains a table with its comment, on one line' do
+    skip 'SQLite has no comments' unless connection.supports_comments?
+
+    connection.change_table_comment(:map_users, "People;\nwho log in")
+
+    expect(lines).to include(a_string_starting_with('- **map_users** (People; who log in): id* '))
+  end
+
+  it 'shows what the database says as text, not as Markdown or HTML' do
+    skip 'Not PostgreSQL' unless connection.adapter_name == 'PostgreSQL'
+
+    connection.execute("CREATE TYPE map_state AS ENUM ('*new*', '<b>done')")
+    connection.change_table_comment(:map_users, 'See `x`, <!-- [y](z) \\')
+    connection.add_column(:map_users, :tags, :string, array: true)
+
+    expect(lines).to include(
+      a_string_starting_with('- **map_users** (See \`x\`, \<!-- \[y](z) \\\\): ').and(a_string_including(' tags varchar[], ')), '- **map_state**: \*new\*, \<b>done'
+    )
+  end
+
+  it 'marks the column of a unique index as unique, not one that is only included or in its condition' do
+    skip 'Not PostgreSQL' unless connection.adapter_name == 'PostgreSQL'
+
+    connection.execute(<<~SQL)
+      CREATE TABLE map_codes (id bigint PRIMARY KEY, code text, label text, active boolean, slug text);
+      CREATE UNIQUE INDEX map_codes_1 ON map_codes (code) INCLUDE (label);
+      CREATE UNIQUE INDEX map_codes_2 ON map_codes (slug) WHERE coalesce(active);
+    SQL
+
+    expect(described_class.new(connection, tables: %w[map_codes]).to_s)
+      .to include("- **map_codes**: id* bigint, code= text, label text, active boolean, slug text\n")
+  end
+
+  it 'draws the relations, dotted when only the column name says so' do
+    expect(lines).to include('erDiagram', '  "map_accounts" ||--o{ "map_users" : "map_account_id"', '  "map_teams" |o..o{ "map_users" : "map_team_id"')
+  end
+
+  it 'shows the chosen tables with their neighbours only' do
+    expect(lines.grep(/\A- \*\*/).map { |line| line[/\*\*(.+?)\*\*/, 1] }).to eq(%w[map_accounts map_teams map_users])
+  end
+
+  it 'is the same on every run' do
+    expect(map.to_s).to eq(described_class.new(connection, tables:).to_s)
+  end
+
+  it 'names a table that does not exist' do
+    expect { described_class.new(connection, tables: %w[map_users nope]) }.to raise_error(BetterStructureSql::Error, 'Unknown table: nope')
+  end
+
+  it 'suggests where to start instead of drawing a diagram nobody can read' do
+    stub_const("#{described_class}::MAX_DIAGRAM_RELATIONS", 1)
+
+    expect(lines.last).to match(/2 relations are too many for one diagram\. Draw a part: rails db:schema:map TABLES=map_\w+/)
+  end
+end

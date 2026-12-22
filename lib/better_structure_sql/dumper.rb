@@ -73,8 +73,18 @@ module BetterStructureSql
 
     def build_sections(**)
       adapter.with_dump_session(connection, config.search_path) do
+        warn_about_undumped_objects
         SectionBuilder.new(config, connection, adapter, **).build
       end
+    end
+
+    # One line per dump; db:schema:doctor has the names and what to do about them
+    def warn_about_undumped_objects
+      types = adapter.fetch_undumped_objects(connection).pluck(:type) - Doctor::INTENDED_TYPES
+      return if types.empty?
+
+      kinds = types.tally.map { |type, count| "#{type} (#{count})" }.join(', ')
+      Rails.logger&.warn("[BetterStructureSql] The dump leaves out: #{kinds}. Details: rails db:schema:doctor")
     end
 
     def statements_by_directory(sections)

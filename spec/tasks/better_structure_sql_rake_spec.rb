@@ -199,7 +199,7 @@ RSpec.describe 'better_structure_sql rake tasks' do
       Dir[File.expand_path('../../lib/tasks/*.rake', __dir__)].each { |file| load file }
 
       expect(Rake::Task.tasks.map(&:name)).to include(
-        'db:schema:dump_better:animals', 'db:schema:load_better:animals'
+        'db:schema:dump_better:animals', 'db:schema:load_better:animals', 'db:schema:verify:animals', 'db:schema:doctor:animals'
       )
       expect(ActiveRecord::Tasks::DatabaseTasks).to have_received(:setup_initial_database_yaml).once
     ensure

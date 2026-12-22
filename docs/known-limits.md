@@ -1,6 +1,6 @@
 # Known limits
 
-What a dump leaves out on purpose, and the few cases that do not work.
+What a dump leaves out on purpose, and the few cases that do not work. `rails db:schema:doctor` names most of what applies to your own database from the first two sections; it does not look for the rest.
 
 ## Not part of a dump
 
@@ -27,8 +27,8 @@ What a dump leaves out on purpose, and the few cases that do not work.
 
 | Case | Why |
 |---|---|
-| An object in `public` that needs one of another schema: a foreign key, a column type, a function or its argument types | Only `public` is dumped. Objects of an extension in another schema work |
-| Objects that need each other: `BEGIN ATOMIC` functions calling each other, views turned into a cycle with `CREATE OR REPLACE VIEW` | No order works. The dump logs a warning with the names |
+| An object in `public` that needs one of another schema: a foreign key, a column type, a function or its argument types | Only `public` is dumped. The doctor reports it as an error. Objects of an extension in another schema work |
+| Objects that need each other: `BEGIN ATOMIC` functions calling each other, views turned into a cycle with `CREATE OR REPLACE VIEW` | No order works. The dump logs a warning with the names, the doctor reports an error |
 | A range type with a `CANONICAL` function; an aggregate whose `SORTOP` is an operator of your own | They need something that is not dumped, or each other |
 | An index of a materialized view that uses the view's own row type | The index is written with the view |
 | PostgreSQL: a column default or check that names an index as a constant, `'index_name'::regclass` | Indexes are created after the tables. Tables, views and sequences work |

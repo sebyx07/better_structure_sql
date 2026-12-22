@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `rails db:schema:verify` compares the committed schema with the database, object by object. It exits 1 on a difference and 2 when it could not compare, because the database does not answer for example. Made for CI: it never writes the committed files
+- `rails db:schema:diff[from,to]` compares two stored versions, or one with the database; `rails db:schema:history[object]` lists the versions that added, changed or removed an object. Both, like `verify`, flag changes that lose data, row level security policies that were changed or dropped, and row level security that was switched off or is no longer forced
+- `rails db:schema:doctor` reports what a dump of your database leaves out, what stops it from loading, and settings that do not work; `STRICT=1` fails on warnings too. A dump that leaves something out logs one line that says so
+- `rails db:schema:map` prints the schema as short Markdown with a diagram, for people and coding agents (`TABLES=`, `OUT=`)
 - `config.file_layout = :per_object` writes one file per table, view or function, so a change touches only the files of the objects that changed
 - `db:schema:dump_better:<name>` and `db:schema:load_better:<name>` for applications with several databases; `db:schema:versions FORMAT=json`
 - PostgreSQL: row level security (`ENABLE`, `FORCE`, policies), rewrite rules, aggregates, collations, text search dictionaries and configurations, extended statistics
