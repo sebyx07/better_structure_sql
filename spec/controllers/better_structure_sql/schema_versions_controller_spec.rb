@@ -682,7 +682,7 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       BetterStructureSql::SchemaVersion.where(id: [ids[4], ids[2]]).update_all(content_size: described_class::MAX_COMPARE_SIZE + 1)
       get :history, params: { object_type: 'table', name: 'users' }
       expect(entries).to eq([[ids[3], :changed], [ids[1], :added]])
-      expect(response.body.squish).to include('Skipped 2 versions larger than 10 MB. What changed in them is listed under the next newer version.')
+      expect(response.body.squish).to include('Skipped 2 versions larger than 10 MB. What changed in them is listed under the next newer version, unless that one changed it back.')
       expect(response.body).not_to include('Searched only')
       expect(response.body).to include("/schema_versions/compare?from=#{ids[1]}&amp;to=#{ids[3]}")
     end

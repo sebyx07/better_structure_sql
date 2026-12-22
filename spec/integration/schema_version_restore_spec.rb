@@ -155,19 +155,47 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
     drift_from_stored_schema
     other_table = BetterStructureSql::ZipGenerator.create_from_file_map('05_tables/a.sql' => 'CREATE TABLE a (id bigint);')
     without_sql = BetterStructureSql::ZipGenerator.create_from_file_map('structure.txt' => 'notes')
+    # A load reads numbered directories only
+    not_loaded = BetterStructureSql::ZipGenerator.create_from_file_map(
+      BetterStructureSql::ZipGenerator.read(version.zip_archive).transform_keys { |name| name.sub('05_tables', 'old_tables') }
+    )
 
     {
       version.zip_archive[0, 200] => /Invalid ZIP archive/, other_table => /holds other files than its text/,
-      without_sql => /holds other files than its text/, nil => /it has no ZIP archive/
+      without_sql => /holds other files than its text/, not_loaded => /holds other files than its text/, nil => /it has no ZIP archive/
     }.each do |zip_archive, reason|
       version.update!(zip_archive:)
 
       expect { BetterStructureSql::SchemaVersions.restore(version) }
-        .to raise_error(BetterStructureSql::SchemaVersionError, /version #{version.id} is damaged.*Save it with File\.write.*The database was not changed/) { |error|
+        .to raise_error(BetterStructureSql::SchemaVersionError, /version #{version.id} is damaged.*The database was not changed.*save it with File\.write/) { |error|
           expect(error.message).to match(reason)
         }
       expect(connection.select_values('SELECT title FROM bss_restore_posts')).to eq(['lost'])
     end
+  end
+
+  # As on a file system that does not tell a.sql from A.sql
+  it 'refuses files that overwrite each other when they are extracted, before the purge' do
+    version = dump_and_store('db/schema')
+    drift_from_stored_schema
+    allow(BetterStructureSql::ZipGenerator).to receive(:extract_to_directory).and_wrap_original do |original, zip, directory|
+      original.call(zip, directory)
+      File.delete(Dir.glob("#{directory}/05_tables/*.sql").first)
+    end
+
+    expect { BetterStructureSql::SchemaVersions.restore(version) }
+      .to raise_error(BetterStructureSql::SchemaVersionError, /overwrite each other on this file system.*The database was not changed/)
+    expect(connection.select_values('SELECT title FROM bss_restore_posts')).to eq(['lost'])
+  end
+
+  it 'refuses to run in a transaction, which it would roll back by reconnecting' do
+    version = dump_and_store('db/structure.sql')
+
+    ActiveRecord::Base.transaction do
+      connection.execute("INSERT INTO bss_restore_posts (title) VALUES ('kept')")
+      expect { BetterStructureSql::SchemaVersions.restore(version) }.to raise_error(BetterStructureSql::SchemaVersionError, /roll back the open transaction/)
+    end
+    expect(connection.select_values('SELECT title FROM bss_restore_posts')).to eq(['kept'])
   end
 
   describe 'into another database' do

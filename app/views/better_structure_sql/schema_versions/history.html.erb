@@ -19,7 +19,7 @@
   <p class="notice">
     Skipped <%= pluralize(number_with_delimiter(@too_large_count), 'version') %> larger than
     <%= number_to_human_size(BetterStructureSql::SchemaVersionsController::MAX_COMPARE_SIZE) %>.
-    What changed in them is listed under the next newer version.
+    What changed in them is listed under the next newer version, unless that one changed it back.
   </p>
 <% end %>
 

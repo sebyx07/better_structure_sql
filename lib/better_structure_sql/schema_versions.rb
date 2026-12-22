@@ -21,7 +21,8 @@ module BetterStructureSql
       #   dumped from. Only its server version is read: this does not choose where the version is stored.
       # @param config [Configuration] Configuration naming the schema output path and the retention limit
       # @return [StoreResult] Result indicating stored or skipped
-      # @raise [SchemaVersionError] If there is no schema to store, or no table to store it in
+      # @raise [SchemaVersionError] If there is no schema to store or no table to store it in, if a restore would
+      #   refuse the version, or if the caller's transaction cannot see what others stored since it began
       def store_current(connection = BetterStructureSql.connection, config: BetterStructureSql.configuration)
         Instrumentation.instrument(:store, output_path: config.output_path) do |event|
           store_if_changed(connection, config).tap do |result|
@@ -65,11 +66,12 @@ module BetterStructureSql
       # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database to replace
       # @return [void]
       # @raise [SchemaVersionError] If the content does not match its hash, or the ZIP archive does not hold
-      #   the files of the content; the database is unchanged
+      #   the files of the content, or if a transaction is open, which would be lost; the database is unchanged
       # @raise [SchemaLoader::LoadError] If a statement fails
       def restore(version, db_config: ActiveRecord::Base.connection_db_config)
         damage = damage_of(version)
-        raise SchemaVersionError, "Schema version #{version.id} is damaged: #{damage}. The database was not changed" if damage
+        raise SchemaVersionError, damaged_version_message(version, damage) if damage
+        raise SchemaVersionError, 'A restore reconnects, which would roll back the open transaction' if BetterStructureSql.connection.transaction_open?
 
         application_db_config = ActiveRecord::Base.connection_db_config
         Dir.mktmpdir('schema_restore') do |directory|
@@ -142,13 +144,7 @@ module BetterStructureSql
       # @param config [Configuration] Configuration naming the retention limit (0 keeps every version)
       # @return [Integer] Number of versions deleted
       def cleanup!(config: BetterStructureSql.configuration)
-        limit = config.schema_versions_limit
-        return 0 unless limit.positive? && table_exists?
-
-        # Ranked from the newest: whatever another process stores or deletes meanwhile, a version
-        # found beyond the limit stays beyond it. Two statements: MySQL has no LIMIT in a subquery.
-        excess_ids = SchemaVersion.latest_first.offset(limit).ids
-        SchemaVersion.where(id: excess_ids).delete_all
+        table_exists? ? delete_excess(SchemaVersion.all, config.schema_versions_limit) : 0
       end
 
       private
@@ -160,18 +156,32 @@ module BetterStructureSql
         content = files ? SchemaLoader.join(files) : (path.read if path.exist?)
         raise SchemaVersionError, missing_schema_message(config.output_path) if content.blank?
 
-        content_hash = calculate_hash(content)
-        pg_version = DatabaseVersion.detect(connection)
+        attributes = { content:, content_hash: calculate_hash(content), pg_version: DatabaseVersion.detect(connection), **format_of(path, files) }
         ensure_table_exists!
 
         one_at_a_time do |versions|
-          latest = versions.latest_first.select(:id, :content_hash, :created_at).first
-          next skip_result(latest) if latest&.hash_matches?(content_hash) && damage_of(versions.find(latest.id)).nil?
+          latest = versions.latest_first.select(:id, :content_hash, :format_type, :output_mode, :created_at).first
+          next skip_result(latest) if latest && same_schema?(latest, attributes) && damage_of(versions.find(latest.id)).nil?
 
-          version = store(content:, content_hash:, pg_version:, created_at: created_after(latest&.created_at), **format_of(path, files))
-          cleanup!(config:)
-          StoreResult.new(skipped: false, version:, total_count: count)
+          version = store(created_at: created_after(latest&.created_at), **attributes, **archive_of(files))
+          # Read back, before the cleanup deletes what could be restored: the database may have cut a value
+          damage = damage_of(versions.find(version.id))
+          raise SchemaVersionError, "The schema was not stored, because it could not be restored: #{damage}" if damage
+
+          delete_excess(versions, config.schema_versions_limit)
+          StoreResult.new(skipped: false, version:, total_count: versions.ids.size)
         end
+      end
+
+      # The text of a directory can equal that of a file, which has no archive
+      def same_schema?(version, attributes)
+        %i[content_hash format_type output_mode].all? { |name| version[name] == attributes[name] }
+      end
+
+      # Ranked from the newest: whatever another process stores or deletes meanwhile, a version
+      # found beyond the limit stays beyond it. Two statements: MySQL has no LIMIT in a subquery.
+      def delete_excess(versions, limit)
+        limit.positive? ? SchemaVersion.where(id: versions.latest_first.offset(limit).ids).delete_all : 0
       end
 
       # Runs a block while no other process stores a version: they wait until its transaction has ended, or the
@@ -179,6 +189,7 @@ module BetterStructureSql
       #
       # @yieldparam versions [ActiveRecord::Relation<SchemaVersion>] The versions stored so far
       def one_at_a_time
+        ensure_current_reads!
         # A job or a request may have cached what was stored before
         SchemaVersion.uncached do
           # Reads that lock see every committed version. Others see what was there when the transaction began, on
@@ -191,6 +202,18 @@ module BetterStructureSql
             yield versions
           end
         end
+      end
+
+      # MySQL has locking reads for it, SQLite refuses to write in such a transaction
+      def ensure_current_reads!
+        connection = BetterStructureSql.connection(SchemaVersion)
+        return unless connection.adapter_name.match?(/postg/i) && connection.transaction_open?
+
+        isolation = connection.select_value('SHOW transaction_isolation')
+        return if isolation.start_with?('read')
+
+        raise SchemaVersionError, "A #{isolation} transaction does not see the versions that others stored since it began. " \
+                                  'Store the schema outside of it'
       end
 
       def wait_for_other_processes(versions)
@@ -225,30 +248,27 @@ module BetterStructureSql
         # MySQL may have cut the content that was hashed
         return 'its content does not match its hash' unless version.hash_matches?(calculate_hash(version.content))
         return unless version.multi_file?
-
-        archive_damage = archive_damage_of(version)
-        "#{archive_damage}. #{text_advice(version)}" if archive_damage
-      end
-
-      def archive_damage_of(version)
         return 'it has no ZIP archive' unless version.zip_archive?
 
-        files = ZipGenerator.read(version.zip_archive)
-        'its ZIP archive holds other files than its text' unless texts_of(files).include?(version.content.b)
+        'its ZIP archive holds other files than its text' unless text_of?(ZipGenerator.read(version.zip_archive), version)
       rescue ZipGenerator::ZipError => e
         e.message
       end
 
-      # The text of a directory as it is stored, and as it was up to version 0.3.1: files joined as they are, and
-      # those of every directory with an underscore in its name
-      def texts_of(files)
-        names = files.keys.select { |name| File.fnmatch?('*_*/*.sql', name, File::FNM_PATHNAME) }.sort_by { |name| name.split('/') }
-        [SchemaLoader.join(files), files.values_at(*files.keys.grep('_header.sql'), *names).join("\n\n")]
+      # Whether a load of the files executes the text of a version
+      #
+      # Up to 0.3.1 the text was the files as they are, joined by an empty line.
+      def text_of?(files, version)
+        as_they_are = files.values_at(*SchemaLoader.in_load_order(files.keys)).join("\n\n")
+        [SchemaLoader.join(files), as_they_are].any? { |text| text.b == version.content.b }
       end
 
-      def text_advice(version)
-        'Its text is complete, but a file whose last statement has no ";" runs into the next one there. ' \
-          "Save it with File.write('structure.sql', BetterStructureSql::SchemaVersion.find(#{version.id}).content), " \
+      def damaged_version_message(version, damage)
+        message = "Schema version #{version.id} is damaged: #{damage}. The database was not changed"
+        return message unless version.multi_file?
+
+        "#{message}. In its text, a file whose last statement has no \";\" runs into the next one. To use it all the same, " \
+          "save it with File.write('structure.sql', BetterStructureSql::SchemaVersion.find(#{version.id}).content), " \
           'add what is missing, and load it into an empty database'
       end
 
@@ -290,21 +310,22 @@ module BetterStructureSql
       #
       # @return [String] Path of the file or directory
       def write_version(version, directory)
-        return version.extract_zip_to_directory(File.join(directory, 'schema')) if version.multi_file?
+        return File.join(directory, "schema.#{version.format_type}").tap { |path| File.binwrite(path, version.content) } unless version.multi_file?
 
-        File.join(directory, "schema.#{version.format_type}").tap { |path| File.binwrite(path, version.content) }
+        path = version.extract_zip_to_directory(File.join(directory, 'schema'))
+        return path if text_of?(read_files(Pathname(path)), version)
+
+        raise SchemaVersionError, "The files of schema version #{version.id} overwrite each other on this file system, " \
+                                  'which may not tell upper from lower case. The database was not changed'
       end
 
       # @param files [Hash, nil] Contents of the files, if the schema is a directory
       def format_of(path, files)
-        return { format_type: path.extname == '.rb' ? 'rb' : 'sql' } unless files
+        { format_type: !files && path.extname == '.rb' ? 'rb' : 'sql', output_mode: files ? 'multi_file' : 'single_file' }
+      end
 
-        {
-          format_type: 'sql',
-          output_mode: 'multi_file',
-          zip_archive: ZipGenerator.create_from_file_map(files),
-          file_count: SchemaLoader.in_load_order(files.keys).size
-        }
+      def archive_of(files)
+        files ? { zip_archive: ZipGenerator.create_from_file_map(files), file_count: SchemaLoader.in_load_order(files.keys).size } : {}
       end
 
       def ensure_table_exists!

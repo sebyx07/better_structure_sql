@@ -216,6 +216,31 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       end
     end
 
+    it 'stores a version of its own when the schema moves from a file to a directory with the same text' do
+      config.output_path = output_path
+      File.write(output_path, "SET a.b = 1;\n\nCREATE TABLE users (id serial);")
+      single = BetterStructureSql::SchemaVersions.store_current(connection).version
+      config.output_path = multi_file_path
+
+      multi = BetterStructureSql::SchemaVersions.store_current(connection)
+
+      expect(multi).to have_attributes(stored?: true, hash: single.content_hash)
+      expect(multi.version).to be_multi_file
+    end
+
+    # With a limit of 1 the cleanup would delete the only version a restore accepts
+    it 'stores nothing a restore would refuse, and keeps the version before' do
+      config.schema_versions_limit = 1
+      before = BetterStructureSql::SchemaVersions.store_current(connection).version
+      File.write(multi_file_path.join('notes.txt'), 'x' * 2_000)
+      stub_const('BetterStructureSql::ZipGenerator::MAX_UNCOMPRESSED_SIZE', 1_000)
+      File.write(multi_file_path.join('_header.sql'), 'SET a.b = 2;')
+
+      expect { BetterStructureSql::SchemaVersions.store_current(connection) }
+        .to raise_error(BetterStructureSql::SchemaVersionError, /not stored.*could not be restored: ZIP content too large/)
+      expect(BetterStructureSql::SchemaVersion.ids).to eq([before.id])
+    end
+
     it 'takes text and archive from one read of the files, also when a dump rewrites them meanwhile' do
       table_file = multi_file_path.join('01_tables', '000001.sql')
       allow(BetterStructureSql::SchemaLoader).to receive(:join).and_wrap_original do |original, files|
@@ -511,6 +536,23 @@ RSpec.describe 'Schema version deduplication', type: :integration do
         expect(BetterStructureSql::SchemaVersions.store_current(connection)).to have_attributes(skipped?: true, version_id: stored.version_id)
       end
     end
+
+    it 'deletes what others stored meanwhile as well, in such a transaction' do
+      skip 'MariaDB refuses it: "Record has changed since last read"' if version_connection.try(:mariadb?)
+      config.schema_versions_limit = 1
+      BetterStructureSql::SchemaVersions.store_current(connection)
+      File.write(output_path, '-- Schema content v2')
+
+      BetterStructureSql::SchemaVersion.transaction do
+        expect(BetterStructureSql::SchemaVersion.count).to eq(1)
+        store_in_another_process
+        @other_process.join
+        File.write(output_path, '-- Schema content v3')
+
+        expect(BetterStructureSql::SchemaVersions.store_current(connection)).to have_attributes(stored?: true, total_count: 1)
+      end
+      expect(BetterStructureSql::SchemaVersion.pluck(:content)).to eq(['-- Schema content v3'])
+    end
   end
 
   # Threads would not show it: they share the one connection of an in-memory database
@@ -540,6 +582,14 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     end
 
     it_behaves_like 'one version for all processes'
+
+    it 'refuses to store in a transaction that cannot see what others stored since it began' do
+      BetterStructureSql::SchemaVersion.transaction(isolation: :repeatable_read) do
+        expect { BetterStructureSql::SchemaVersions.store_current(connection) }
+          .to raise_error(BetterStructureSql::SchemaVersionError, /repeatable read transaction does not see.*outside of it/)
+      end
+      expect(BetterStructureSql::SchemaVersion.count).to eq(0)
+    end
   end
 
   # BSS_MYSQL_URL=mysql2://root:root@127.0.0.1:3306, with DB_ADAPTER=mysql2 and BUNDLE_GEMFILE=gemfiles/matrix.gemfile
@@ -593,7 +643,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     end
 
     it 'stores nothing when the cleanup fails, also in a transaction of the caller' do
-      allow(BetterStructureSql::SchemaVersions).to receive(:cleanup!).and_raise(ActiveRecord::StatementInvalid, 'lost connection')
+      allow(BetterStructureSql::SchemaVersions).to receive(:delete_excess).and_raise(ActiveRecord::StatementInvalid, 'lost connection')
 
       # Counted before the caller's transaction ends: it goes on after rescuing the error, and commits
       BetterStructureSql::SchemaVersion.transaction do
