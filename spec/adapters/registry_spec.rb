@@ -5,15 +5,6 @@ require 'spec_helper'
 RSpec.describe BetterStructureSql::Adapters::Registry do
   let(:connection) { instance_double(ActiveRecord::ConnectionAdapters::AbstractAdapter) }
 
-  before do
-    described_class.clear_cache!
-    BetterStructureSql.reset_configuration
-  end
-
-  after do
-    described_class.clear_cache!
-  end
-
   describe '.adapter_for' do
     context 'with auto detection' do
       it 'detects PostgreSQL adapter' do
@@ -48,7 +39,7 @@ RSpec.describe BetterStructureSql::Adapters::Registry do
         allow(described_class).to receive(:require).with('mysql2').and_raise(LoadError, 'cannot load such file -- mysql2')
         expect do
           described_class.adapter_for(connection, adapter_override: :auto)
-        end.to raise_error(BetterStructureSql::Error, /requires the mysql2 gem.*gem "mysql2"/)
+        end.to raise_error(BetterStructureSql::AdapterError, /requires the mysql2 gem.*gem "mysql2"/)
       end
 
       it 'detects SQLite adapter' do
@@ -62,7 +53,7 @@ RSpec.describe BetterStructureSql::Adapters::Registry do
         allow(connection).to receive(:adapter_name).and_return('Oracle')
         expect do
           described_class.adapter_for(connection, adapter_override: :auto)
-        end.to raise_error(BetterStructureSql::Error, /Unsupported database adapter/)
+        end.to raise_error(BetterStructureSql::AdapterError, /Unsupported database adapter: Oracle/)
       end
     end
 
@@ -75,34 +66,17 @@ RSpec.describe BetterStructureSql::Adapters::Registry do
       it 'raises error for invalid adapter override' do
         expect do
           described_class.adapter_for(connection, adapter_override: :invalid)
-        end.to raise_error(BetterStructureSql::Error, /Invalid adapter override/)
+        end.to raise_error(BetterStructureSql::ConfigurationError, /Invalid adapter: :invalid\. Valid options: :auto, :postgresql, :mysql, :sqlite/)
       end
     end
 
-    context 'caching' do
-      it 'returns same adapter instance for same connection' do
-        allow(connection).to receive(:adapter_name).and_return('PostgreSQL')
-        adapter1 = described_class.adapter_for(connection, adapter_override: :auto)
-        adapter2 = described_class.adapter_for(connection, adapter_override: :auto)
-        expect(adapter1.object_id).to eq(adapter2.object_id)
-      end
-
-      it 'returns different adapter for different override' do
-        allow(connection).to receive(:adapter_name).and_return('PostgreSQL')
-        adapter1 = described_class.adapter_for(connection, adapter_override: :postgresql)
-        adapter2 = described_class.adapter_for(connection, adapter_override: :auto)
-        expect(adapter1.object_id).not_to eq(adapter2.object_id)
-      end
-    end
-  end
-
-  describe '.clear_cache!' do
-    it 'clears the adapter cache' do
+    it 'builds a new adapter every time, so what one dump read never reaches the next' do
       allow(connection).to receive(:adapter_name).and_return('PostgreSQL')
-      adapter1 = described_class.adapter_for(connection, adapter_override: :auto)
-      described_class.clear_cache!
-      adapter2 = described_class.adapter_for(connection, adapter_override: :auto)
-      expect(adapter1.object_id).not_to eq(adapter2.object_id)
+      allow(connection).to receive(:select_value).with('SELECT version()').and_return('PostgreSQL 16.4', 'PostgreSQL 17.2')
+
+      versions = Array.new(2) { described_class.adapter_for(connection).database_version }
+
+      expect(versions).to eq(%w[16.4 17.2])
     end
   end
 end

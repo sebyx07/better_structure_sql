@@ -30,7 +30,6 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
     BetterStructureSql.configuration = original_config
     ActiveRecord::Base.establish_connection(original_db_config)
     connection.drop_database(restore_db_config.database)
-    BetterStructureSql::Adapters::Registry.clear_cache!
     FileUtils.rm_rf(temp_dir)
   end
 
@@ -122,7 +121,7 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
       content: 'THIS IS NOT SQL;', content_hash: Digest::MD5.hexdigest('THIS IS NOT SQL;'), format_type: 'sql', pg_version: '17.0'
     )
 
-    expect { Rake::Task['db:schema:restore'].invoke(version.id) }.to raise_error(ActiveRecord::StatementInvalid)
+    expect { Rake::Task['db:schema:restore'].invoke(version.id) }.to raise_error(SystemExit)
     expect(connection.tables).to be_empty
   end
 end

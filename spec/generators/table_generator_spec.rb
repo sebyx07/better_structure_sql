@@ -1,207 +1,205 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'better_structure_sql/adapters/postgresql_adapter'
-require 'better_structure_sql/adapters/mysql_adapter'
-require 'better_structure_sql/adapters/sqlite_adapter'
+require_relative '../support/generator_context'
 
 RSpec.describe BetterStructureSql::Generators::TableGenerator do
-  subject(:generator) { described_class.new(config) }
-
-  let(:config) { BetterStructureSql::Configuration.new }
-
-  describe '#generate' do
-    context 'with simple table' do
-      it 'generates CREATE TABLE statement' do
-        table = {
-          name: 'users',
-          schema: 'public',
-          columns: [
-            { name: 'id', type: 'bigint', nullable: false, default: "nextval('users_id_seq'::regclass)" },
-            { name: 'email', type: 'varchar', nullable: false, default: nil }
-          ],
-          primary_key: ['id'],
-          constraints: []
-        }
-
-        result = generator.generate(table)
-
-        expect(result).to include('CREATE TABLE IF NOT EXISTS "users" (')
-        expect(result).to include('"id" bigint NOT NULL DEFAULT nextval(\'users_id_seq\'::regclass)')
-        expect(result).to include('"email" varchar NOT NULL')
-        expect(result).to include('PRIMARY KEY ("id")')
-      end
-    end
-
-    context 'with nullable columns' do
-      it 'omits NOT NULL constraint' do
-        table = {
-          name: 'posts',
-          schema: 'public',
-          columns: [
-            { name: 'id', type: 'bigint', nullable: false, default: nil },
-            { name: 'title', type: 'varchar', nullable: true, default: nil }
-          ],
-          primary_key: ['id'],
-          constraints: []
-        }
-
-        result = generator.generate(table)
-
-        expect(result).to include('"id" bigint NOT NULL')
-        expect(result).to include('"title" varchar')
-        expect(result).not_to include('"title" varchar NOT NULL')
-      end
-    end
-
-    context 'with composite primary key' do
-      it 'includes all columns in PRIMARY KEY' do
-        table = {
-          name: 'user_roles',
-          schema: 'public',
-          columns: [
-            { name: 'user_id', type: 'bigint', nullable: false, default: nil },
-            { name: 'role_id', type: 'bigint', nullable: false, default: nil }
-          ],
-          primary_key: %w[user_id role_id],
-          constraints: []
-        }
-
-        result = generator.generate(table)
-
-        expect(result).to include('PRIMARY KEY ("user_id", "role_id")')
-      end
-    end
-
-    context 'with check constraint' do
-      it 'includes constraint definition' do
-        table = {
-          name: 'products',
-          schema: 'public',
-          columns: [
-            { name: 'id', type: 'bigint', nullable: false, default: nil },
-            { name: 'price', type: 'numeric', nullable: false, default: nil }
-          ],
-          primary_key: ['id'],
-          constraints: [
-            { name: 'positive_price', type: :check, definition: 'CHECK ((price > 0))' }
-          ]
-        }
-
-        result = generator.generate(table)
-
-        expect(result).to include('CONSTRAINT "positive_price" CHECK ((price > 0))')
-      end
-    end
-
-    context 'with unique constraint' do
-      it 'includes constraint definition' do
-        table = {
-          name: 'users',
-          schema: 'public',
-          columns: [
-            { name: 'id', type: 'bigint', nullable: false, default: nil },
-            { name: 'email', type: 'varchar', nullable: false, default: nil }
-          ],
-          primary_key: ['id'],
-          constraints: [
-            { name: 'unique_email', type: :unique, definition: 'UNIQUE (email)' }
-          ]
-        }
-
-        result = generator.generate(table)
-
-        expect(result).to include('CONSTRAINT "unique_email" UNIQUE (email)')
-      end
-    end
-
-    context 'with various default values' do
-      it 'formats defaults correctly' do
-        table = {
-          name: 'test_table',
-          schema: 'public',
-          columns: [
-            { name: 'id', type: 'bigint', nullable: false, default: nil },
-            { name: 'created_at', type: 'timestamp', nullable: false, default: 'CURRENT_TIMESTAMP' },
-            { name: 'is_active', type: 'boolean', nullable: false, default: 'true' },
-            { name: 'count', type: 'integer', nullable: false, default: '0' },
-            { name: 'status', type: 'varchar', nullable: true, default: "'pending'" }
-          ],
-          primary_key: ['id'],
-          constraints: []
-        }
-
-        result = generator.generate(table)
-
-        expect(result).to include('"created_at" timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP')
-        expect(result).to include('"is_active" boolean NOT NULL DEFAULT true')
-        expect(result).to include('"count" integer NOT NULL DEFAULT 0')
-        expect(result).to include('"status" varchar DEFAULT \'pending\'')
-      end
-    end
-  end
+  include_context 'with a generator'
 
   describe '#generate for PostgreSQL' do
-    subject(:generator) { described_class.new(config, BetterStructureSql::Adapters::PostgresqlAdapter.new(nil)) }
-
     let(:base_table) do
       { name: 'users', schema: 'public', columns: [], primary_key: [], constraints: [] }
+    end
+
+    it 'renders columns with their types, NOT NULL and defaults, which are SQL already' do
+      table = base_table.merge(primary_key: ['id'], columns: [
+        { name: 'id', type: 'bigint', nullable: false, default: "nextval('users_id_seq'::regclass)" },
+        { name: 'email', type: 'varchar', nullable: false, default: nil },
+        { name: 'title', type: 'varchar(20)', nullable: true, default: "'Dr'::character varying" },
+        { name: 'at', type: 'timestamp', nullable: false, default: 'LOCALTIMESTAMP' },
+        { name: 'active', type: 'boolean', nullable: false, default: 'true' },
+        { name: 'count', type: 'integer', nullable: true, default: '0' },
+        { name: 'note', type: 'text', nullable: true, default: 'NULL::text' }
+      ])
+
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" bigint NOT NULL DEFAULT nextval('users_id_seq'::regclass),
+          "email" varchar NOT NULL,
+          "title" varchar(20) DEFAULT 'Dr'::character varying,
+          "at" timestamp NOT NULL DEFAULT LOCALTIMESTAMP,
+          "active" boolean NOT NULL DEFAULT true,
+          "count" integer DEFAULT 0,
+          "note" text DEFAULT NULL::text,
+          PRIMARY KEY ("id")
+        );
+      SQL
+    end
+
+    it 'renders a composite primary key and the constraints after the columns' do
+      table = base_table.merge(
+        columns: [{ name: 'user_id', type: 'bigint', nullable: false }, { name: 'role_id', type: 'bigint', nullable: false }],
+        primary_key: %w[user_id role_id],
+        constraints: [
+          { name: 'positive_role', type: :check, definition: 'CHECK ((role_id > 0))' },
+          { name: 'one_role', type: :unique, definition: 'UNIQUE (user_id)' }
+        ]
+      )
+
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "user_id" bigint NOT NULL,
+          "role_id" bigint NOT NULL,
+          PRIMARY KEY ("user_id", "role_id"),
+          CONSTRAINT "positive_role" CHECK ((role_id > 0)),
+          CONSTRAINT "one_role" UNIQUE (user_id)
+        );
+      SQL
     end
 
     it 'renders identity columns with their sequence options' do
       identity = { generation: 'ALWAYS', start_value: 100, increment: 10, min_value: 1, max_value: 9_223_372_036_854_775_807, cache_size: 1, cycle: false }
       table = base_table.merge(columns: [{ name: 'id', type: 'bigint', nullable: false, identity: }])
 
-      expect(generator.generate(table)).to include(
-        '"id" bigint NOT NULL GENERATED ALWAYS AS IDENTITY (START WITH 100 INCREMENT BY 10 MINVALUE 1 MAXVALUE 9223372036854775807)'
-      )
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" bigint NOT NULL GENERATED ALWAYS AS IDENTITY (START WITH 100 INCREMENT BY 10 MINVALUE 1 MAXVALUE 9223372036854775807)
+        );
+      SQL
     end
 
-    it 'renders generated columns without a DEFAULT' do
+    it 'alters an identity sequence whose limits the type of the column does not allow' do
+      sequence = { name: 'Numbers', data_type: 'bigint', start_value: -1, increment: -1, min_value: -9_000_000_000, max_value: -1, cache_size: 5, cycle: true }
+      own = { name: 'id', type: 'integer', nullable: false, identity: { generation: 'ALWAYS', sequence_name: 'Numbers', altered_sequence: sequence } }
+      inherited = { column: 'n', identity: { generation: 'BY DEFAULT', altered_sequence: { name: 'users_n_seq', data_type: 'integer', start_value: 1 } } }
+
+      expect(generator.generate(base_table.merge(columns: [own], column_settings: [inherited]))).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" integer NOT NULL GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME "Numbers")
+        );
+
+        ALTER TABLE ONLY "users" ALTER COLUMN "n" ADD GENERATED BY DEFAULT AS IDENTITY;
+
+        ALTER SEQUENCE "Numbers" AS bigint START WITH -1 INCREMENT BY -1 MINVALUE -9000000000 MAXVALUE -1 CACHE 5 CYCLE RESTART;
+
+        ALTER SEQUENCE "users_n_seq" AS integer START WITH 1 RESTART;
+      SQL
+    end
+
+    it 'renders generated columns without a DEFAULT, and column collations' do
       generated = { expression: "first_name || ' ' || last_name", kind: 'STORED' }
-      table = base_table.merge(columns: [{ name: 'full_name', type: 'text', nullable: true, generated: }])
-
-      expect(generator.generate(table)).to include(%("full_name" text GENERATED ALWAYS AS (first_name || ' ' || last_name) STORED\n))
-    end
-
-    it 'renders column collations' do
-      table = base_table.merge(columns: [{ name: 'nickname', type: 'text', nullable: true, collation: '"C"' }])
-
-      expect(generator.generate(table)).to include('"nickname" text COLLATE "C"')
-    end
-
-    it 'keeps PostgreSQL default expressions verbatim' do
       table = base_table.merge(columns: [
-        { name: 'at', type: 'timestamp', nullable: true, default: 'LOCALTIMESTAMP' },
-        { name: 'note', type: 'text', nullable: true, default: 'NULL::text' }
+        { name: 'full_name', type: 'text', nullable: true, generated: },
+        { name: 'nickname', type: 'text', nullable: true, collation: '"C"' }
       ])
-      result = generator.generate(table)
 
-      expect(result).to include('"at" timestamp DEFAULT LOCALTIMESTAMP')
-      expect(result).to include('"note" text DEFAULT NULL::text')
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "full_name" text GENERATED ALWAYS AS (first_name || ' ' || last_name) STORED,
+          "nickname" text COLLATE "C"
+        );
+      SQL
+    end
+
+    it 'keeps line breaks inside literals as they are' do
+      generated = { expression: "(note || '\n!'::text)", kind: 'STORED' }
+      check = { name: 'c', type: :check, definition: "CHECK ((note <> '\n x'::text))" }
+      partition = { name: 'users_1', columns: [], constraints: [check], partition_of: 'users', partition_bound: 'DEFAULT', partitions: [] }
+      table = base_table.merge(
+        columns: [{ name: 'note', type: 'text', nullable: true, default: "'a\n\nb\n'::text" }, { name: 'loud', type: 'text', nullable: true, generated: }],
+        constraints: [check], partitions: [partition]
+      )
+
+      expect(generator.generate(table)).to eq([
+        %{CREATE TABLE IF NOT EXISTS "users" (\n  "note" text DEFAULT 'a\n\nb\n'::text,},
+        %{\n  "loud" text GENERATED ALWAYS AS ((note || '\n!'::text)) STORED,\n  CONSTRAINT "c" CHECK ((note <> '\n x'::text))\n);\n\n},
+        %{CREATE TABLE IF NOT EXISTS "users_1" PARTITION OF "users" (\n  CONSTRAINT "c" CHECK ((note <> '\n x'::text))\n) DEFAULT;}
+      ].join)
     end
 
     it 'names the primary key only when it is not the default name' do
       table = base_table.merge(columns: [{ name: 'id', type: 'bigint', nullable: false }], primary_key: ['id'])
 
-      expect(generator.generate(table.merge(primary_key_name: 'users_pkey'))).to include("  PRIMARY KEY (\"id\")\n")
-      expect(generator.generate(table.merge(primary_key_name: 'users_primary'))).to include('CONSTRAINT "users_primary" PRIMARY KEY ("id")')
+      expect(generator.generate(table.merge(primary_key_name: 'users_pkey'))).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" bigint NOT NULL,
+          PRIMARY KEY ("id")
+        );
+      SQL
+      expect(generator.generate(table.merge(primary_key_name: 'users_primary'))).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" bigint NOT NULL,
+          CONSTRAINT "users_primary" PRIMARY KEY ("id")
+        );
+      SQL
+    end
+
+    it 'adds a second key over the same columns after the table, since CREATE TABLE would make one constraint of both' do
+      unique = ->(name, columns, added = nil) { { name:, type: :unique, definition: "UNIQUE (#{columns})", added: } }
+      partition = { name: 'users_1', columns: [], constraints: [], partition_of: 'users', partition_bound: 'DEFAULT', partitions: [] }
+      table = base_table.merge(columns: [{ name: 'id', type: 'integer', nullable: false }, { name: 'n', type: 'integer', nullable: true }], primary_key: ['id'],
+                               constraints: [unique['by_id', 'id', :after_table], unique['by_n', 'n'], unique['by_n_too', 'n', :after_table]],
+                               partition_key: 'RANGE (id)', partitions: [partition])
+
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" integer NOT NULL,
+          "n" integer,
+          PRIMARY KEY ("id"),
+          CONSTRAINT "by_n" UNIQUE (n)
+        ) PARTITION BY RANGE (id);
+
+        ALTER TABLE "users" ADD CONSTRAINT "by_id" UNIQUE (id);
+
+        ALTER TABLE "users" ADD CONSTRAINT "by_n_too" UNIQUE (n);
+
+        CREATE TABLE IF NOT EXISTS "users_1" PARTITION OF "users" DEFAULT;
+      SQL
+    end
+
+    it 'adds a key of a partition after ATTACH, which would take it for the one the parent needs' do
+      partition = { name: 'users_1', columns: [{ name: 'id', type: 'integer', nullable: false }],
+                    primary_key: ['id'], primary_key_name: 'users_1_pkey', primary_key_added: :after_attach,
+                    constraints: [{ name: 'own', type: :unique, definition: 'UNIQUE (id)', added: :after_attach }], partition_of: 'users',
+                    partition_bound: 'DEFAULT', attached: true, partitions: [] }
+
+      expect(generator.generate(partition)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users_1" (
+          "id" integer NOT NULL
+        );
+
+        ALTER TABLE ONLY "users" ATTACH PARTITION "users_1" DEFAULT;
+
+        ALTER TABLE "users_1" ADD CONSTRAINT "users_1_pkey" PRIMARY KEY ("id");
+
+        ALTER TABLE "users_1" ADD CONSTRAINT "own" UNIQUE (id);
+      SQL
     end
 
     it 'adds NOT VALID constraints after the table, since CREATE TABLE would validate them' do
       constraint = { name: 'positive', type: :check, definition: 'CHECK ((n > 0)) NOT VALID', validated: false }
       table = base_table.merge(columns: [{ name: 'n', type: 'integer', nullable: true }], constraints: [constraint])
-      result = generator.generate(table)
 
-      expect(result).to end_with(%(\n\nALTER TABLE "users" ADD CONSTRAINT "positive" CHECK ((n > 0)) NOT VALID;))
-      expect(result).not_to include('  CONSTRAINT "positive"')
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "n" integer
+        );
+
+        ALTER TABLE "users" ADD CONSTRAINT "positive" CHECK ((n > 0)) NOT VALID;
+      SQL
     end
 
     it 'restores serial sequence ownership' do
       table = base_table.merge(columns: [{ name: 'id', type: 'integer', nullable: false }],
                                owned_sequences: [{ sequence: 'users_id_seq', column: 'id' }])
 
-      expect(generator.generate(table)).to end_with('ALTER SEQUENCE "users_id_seq" OWNED BY "users"."id";')
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" integer NOT NULL
+        );
+
+        ALTER SEQUENCE "users_id_seq" OWNED BY "users"."id";
+      SQL
     end
 
     it 'renders partitioned tables followed by their partitions' do
@@ -234,15 +232,170 @@ RSpec.describe BetterStructureSql::Generators::TableGenerator do
       )
     end
 
-    it 'renders UNLOGGED, INHERITS and storage parameters' do
+    it 'renders UNLOGGED, INHERITS, access method and storage parameters' do
+      parents = [{ schema: 'public', name: 'cars' }, { schema: 'Other', name: 'Vehicles' }]
       table = base_table.merge(name: 'sports_cars', columns: [{ name: 'top_speed', type: 'integer', nullable: true }],
-                               unlogged: true, inherits: %w[cars Vehicles], storage_parameters: 'fillfactor=70')
+                               unlogged: true, parents:, access_method: 'columnar', storage_parameters: 'fillfactor=70')
 
       expect(generator.generate(table)).to eq(<<~SQL.strip)
         CREATE UNLOGGED TABLE IF NOT EXISTS "sports_cars" (
           "top_speed" integer
-        ) INHERITS ("cars", "Vehicles") WITH (fillfactor=70);
+        ) INHERITS ("cars", "Other"."Vehicles") USING "columnar" WITH (fillfactor=70);
       SQL
+    end
+
+    it 'keeps the options of a primary key, with and without a name of its own' do
+      table = base_table.merge(columns: [{ name: 'id', type: 'bigint', nullable: false }], primary_key: ['id'],
+                               primary_key_definition: 'PRIMARY KEY (id) INCLUDE (note) DEFERRABLE')
+
+      expect(generator.generate(table.merge(primary_key_name: 'users_pkey'))).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" bigint NOT NULL,
+          PRIMARY KEY (id) INCLUDE (note) DEFERRABLE
+        );
+      SQL
+      expect(generator.generate(table.merge(primary_key_name: 'users_primary'))).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" bigint NOT NULL,
+          CONSTRAINT "users_primary" PRIMARY KEY (id) INCLUDE (note) DEFERRABLE
+        );
+      SQL
+    end
+
+    it 'renders names and NO INHERIT of not-null constraints, and leaves inherited ones to INHERITS' do
+      table = base_table.merge(columns: [
+        { name: 'a', type: 'integer', nullable: false, default: '1', not_null: { name: 'A needed' } },
+        { name: 'b', type: 'integer', nullable: false, not_null: { no_inherit: true } },
+        { name: 'c', type: 'integer', nullable: false, default: '2', not_null: { inherited: true } }
+      ])
+
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "a" integer CONSTRAINT "A needed" NOT NULL DEFAULT 1,
+          "b" integer NOT NULL NO INHERIT,
+          "c" integer DEFAULT 2
+        );
+      SQL
+    end
+
+    it 'renders the name of an identity sequence' do
+      identity = { generation: 'ALWAYS', sequence_name: 'Numbers', start_value: 1 }
+      table = base_table.merge(columns: [{ name: 'id', type: 'bigint', nullable: false, identity: }])
+
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" bigint NOT NULL GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME "Numbers" START WITH 1)
+        );
+      SQL
+    end
+
+    it 'renders column settings after the table and before its partitions could inherit them' do
+      partition = { name: 'users_1', columns: [], constraints: [], partition_of: 'users', partition_bound: 'DEFAULT', partitions: [] }
+      settings = [
+        { column: 'a', default: '2', nullable: false, storage: 'EXTERNAL', compression: 'pglz', statistics: 0, options: 'n_distinct=5' },
+        { column: 'B', default: nil, nullable: true, expression: '(a * 2)', identity: { generation: 'ALWAYS', start_value: 1 } }
+      ]
+      table = base_table.merge(partition_key: 'LIST (a)', column_settings: settings, partitions: [partition])
+
+      expect(generator.generate(table).split("\n\n").drop(2)).to eq([
+        'ALTER TABLE ONLY "users" ALTER COLUMN "a" SET DEFAULT 2;',
+        'ALTER TABLE ONLY "users" ALTER COLUMN "a" SET NOT NULL;',
+        'ALTER TABLE ONLY "users" ALTER COLUMN "a" SET STORAGE EXTERNAL;',
+        'ALTER TABLE ONLY "users" ALTER COLUMN "a" SET COMPRESSION pglz;',
+        'ALTER TABLE ONLY "users" ALTER COLUMN "a" SET STATISTICS 0;',
+        'ALTER TABLE ONLY "users" ALTER COLUMN "a" SET (n_distinct=5);',
+        'ALTER TABLE ONLY "users" ALTER COLUMN "B" DROP DEFAULT;',
+        'ALTER TABLE ONLY "users" ALTER COLUMN "B" DROP NOT NULL;',
+        'ALTER TABLE ONLY "users" ALTER COLUMN "B" SET EXPRESSION AS ((a * 2));',
+        'ALTER TABLE ONLY "users" ALTER COLUMN "B" ADD GENERATED ALWAYS AS IDENTITY (START WITH 1);',
+        'CREATE TABLE IF NOT EXISTS "users_1" PARTITION OF "users" DEFAULT;'
+      ])
+    end
+
+    it 'changes parents that disagree while the child is created, then gives them their settings back' do
+      parent = { schema: 'Other', name: 'cars', column: 'V' }
+      settings = [
+        { **parent, setting: :default, during: nil, after: '2' }, { **parent, setting: :expression, during: 'NULL', after: 'n * 2' },
+        { schema: 'public', name: 'boats', column: 'body', setting: :compression, during: 'default', after: 'lz4' }
+      ]
+      table = base_table.merge(parents: [{ schema: 'public', name: 'boats' }, parent], parent_settings: settings,
+                               column_settings: [{ column: 'V', default: '3' }])
+
+      expect(generator.generate(table).split("\n\n")).to eq([
+        'ALTER TABLE ONLY "Other"."cars" ALTER COLUMN "V" DROP DEFAULT;',
+        'ALTER TABLE ONLY "Other"."cars" ALTER COLUMN "V" SET EXPRESSION AS (NULL);',
+        'ALTER TABLE ONLY "boats" ALTER COLUMN "body" SET COMPRESSION default;',
+        'CREATE TABLE IF NOT EXISTS "users" (',
+        ') INHERITS ("boats", "Other"."cars");',
+        'ALTER TABLE ONLY "Other"."cars" ALTER COLUMN "V" SET DEFAULT 2;',
+        'ALTER TABLE ONLY "Other"."cars" ALTER COLUMN "V" SET EXPRESSION AS (n * 2);',
+        'ALTER TABLE ONLY "boats" ALTER COLUMN "body" SET COMPRESSION lz4;',
+        'ALTER TABLE ONLY "users" ALTER COLUMN "V" SET DEFAULT 3;'
+      ])
+    end
+
+    it 'fails on a column setting it does not know' do
+      table = base_table.merge(column_settings: [{ column: 'a', color: 'red' }])
+
+      expect { generator.generate(table) }.to raise_error(ArgumentError, 'Unknown column setting: color')
+    end
+
+    it 'creates a partition that differs from its parent on its own and attaches it' do
+      partition = { name: 'events_1', columns: [{ name: 'id', type: 'integer', nullable: false }], attached: true,
+                    primary_key: ['id'], primary_key_name: 'own_key', constraints: [], partition_of: 'events',
+                    partition_of_schema: 'Archive', partition_bound: 'FOR VALUES IN (1)', partitions: [] }
+
+      expect(generator.generate(partition)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "events_1" (
+          "id" integer NOT NULL,
+          CONSTRAINT "own_key" PRIMARY KEY ("id")
+        );
+
+        ALTER TABLE ONLY "Archive"."events" ATTACH PARTITION "events_1" FOR VALUES IN (1);
+      SQL
+    end
+
+    it 'keeps a primary key only the partition has' do
+      partition = { name: 'events_1', columns: [], primary_key: ['id'], primary_key_name: 'events_1_pkey', constraints: [],
+                    partition_of: 'events', partition_bound: 'DEFAULT', partitions: [] }
+
+      expect(generator.generate(partition))
+        .to eq(%(CREATE TABLE IF NOT EXISTS "events_1" PARTITION OF "events" (\n  PRIMARY KEY ("id")\n) DEFAULT;))
+    end
+
+    it 'adds NOT VALID constraints after the partitions, which would inherit them as valid' do
+      constraint = { name: 'positive', type: :check, definition: 'CHECK ((n > 0)) NOT VALID', validated: false }
+      partition = { name: 'users_1', columns: [], constraints: [], partition_of: 'users', partition_bound: 'DEFAULT', partitions: [] }
+      table = base_table.merge(columns: [{ name: 'n', type: 'integer', nullable: true }], partition_key: 'LIST (n)',
+                               constraints: [constraint], partitions: [partition])
+
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "n" integer
+        ) PARTITION BY LIST (n);
+
+        CREATE TABLE IF NOT EXISTS "users_1" PARTITION OF "users" DEFAULT;
+
+        ALTER TABLE "users" ADD CONSTRAINT "positive" CHECK ((n > 0)) NOT VALID;
+      SQL
+    end
+
+    it 'renders tables of a composite type with only the columns that have options' do
+      columns = [
+        { name: 'name', type: 'text', nullable: false }, { name: 'age', type: 'integer', nullable: true, default: '3' },
+        { name: 'note', type: 'text', nullable: true }
+      ]
+      table = base_table.merge(of_type: 'other."Person"', columns:, primary_key: ['name'], storage_parameters: 'fillfactor=80')
+
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" OF other."Person" (
+          "name" WITH OPTIONS NOT NULL,
+          "age" WITH OPTIONS DEFAULT 3,
+          PRIMARY KEY ("name")
+        ) WITH (fillfactor=80);
+      SQL
+      expect(generator.generate(base_table.merge(of_type: 'person', columns: columns.last(1))))
+        .to eq('CREATE TABLE IF NOT EXISTS "users" OF person;')
     end
 
     it 'renders storage parameters and persistence of partitions' do
@@ -256,13 +409,12 @@ RSpec.describe BetterStructureSql::Generators::TableGenerator do
     it 'quotes mixed-case and quote-containing identifiers' do
       table = base_table.merge(name: 'Odd"Name', columns: [{ name: 'Col', type: 'text', nullable: true }])
 
-      expect(generator.generate(table)).to start_with(%{CREATE TABLE IF NOT EXISTS "Odd""Name" (\n  "Col" text})
+      expect(generator.generate(table)).to eq(%{CREATE TABLE IF NOT EXISTS "Odd""Name" (\n  "Col" text\n);})
     end
   end
 
   describe '#generate for MySQL' do
-    subject(:generator) { described_class.new(config, BetterStructureSql::Adapters::MysqlAdapter.new(nil)) }
-
+    let(:adapter) { BetterStructureSql::Adapters::MysqlAdapter.new(nil) }
     let(:table) do
       {
         name: 'accounts', engine: 'InnoDB', collation: 'utf8mb4_unicode_ci', primary_key: ['id'], constraints: [],
@@ -289,10 +441,79 @@ RSpec.describe BetterStructureSql::Generators::TableGenerator do
         ) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci;
       SQL
     end
+
+    it 'keeps line breaks inside literals as they are' do
+      table = { name: 'notes', engine: 'InnoDB', collation: 'utf8mb4_bin', primary_key: [], constraints: [],
+                columns: [{ name: 'note', type: 'varchar(20)', nullable: true, default: "'a\n\nb\n'" }] }
+
+      expect(generator.generate(table)).to eq(
+        "CREATE TABLE IF NOT EXISTS `notes` (\n  `note` varchar(20) DEFAULT 'a\n\nb\n'\n) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_bin;"
+      )
+    end
+
+    context 'with clauses only MySQL has' do
+      let(:table) do
+        {
+          name: 'visits', engine: 'InnoDB', collation: 'utf8mb4_bin', primary_key: ['path'], settings: {},
+          primary_key_definition: "PRIMARY KEY (`path`(10), `id` DESC) COMMENT 'pk'",
+          columns: [
+            { name: 'path', type: 'varchar(300)', nullable: false, attributes: "INVISIBLE COMMENT 'it''s'" },
+            { name: 'id', type: 'int', nullable: false, auto_increment: true }
+          ],
+          constraints: [{ name: 'positive', definition: 'CHECK ((`id` > 0)) NOT ENFORCED' }],
+          other_items: ['UNIQUE KEY `by_id` (`id`)'],
+          options: "ROW_FORMAT=COMPRESSED COMMENT='visits'",
+          partitioning: "PARTITION BY RANGE (`id`)\n(PARTITION p0 VALUES LESS THAN MAXVALUE COMMENT = 'all' ENGINE = InnoDB)"
+        }
+      end
+
+      it 'renders attributes, key options, inline keys, table options and partitions' do
+        expect(generator.generate(table)).to eq(<<~SQL.chomp)
+          CREATE TABLE IF NOT EXISTS `visits` (
+            `path` varchar(300) NOT NULL INVISIBLE COMMENT 'it''s',
+            `id` int NOT NULL AUTO_INCREMENT,
+            PRIMARY KEY (`path`(10), `id` DESC) COMMENT 'pk',
+            CONSTRAINT `positive` CHECK ((`id` > 0)) NOT ENFORCED,
+            UNIQUE KEY `by_id` (`id`)
+          ) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_bin ROW_FORMAT=COMPRESSED COMMENT='visits'
+          PARTITION BY RANGE (`id`)
+          (PARTITION p0 VALUES LESS THAN MAXVALUE COMMENT = 'all' ENGINE = InnoDB);
+        SQL
+      end
+
+      it 'leaves every comment out when include_comments is off' do
+        config.include_comments = false
+
+        expect(generator.generate(table)).to eq(<<~SQL.chomp)
+          CREATE TABLE IF NOT EXISTS `visits` (
+            `path` varchar(300) NOT NULL INVISIBLE,
+            `id` int NOT NULL AUTO_INCREMENT,
+            PRIMARY KEY (`path`(10), `id` DESC),
+            CONSTRAINT `positive` CHECK ((`id` > 0)) NOT ENFORCED,
+            UNIQUE KEY `by_id` (`id`)
+          ) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_bin ROW_FORMAT=COMPRESSED
+          PARTITION BY RANGE (`id`)
+          (PARTITION p0 VALUES LESS THAN MAXVALUE ENGINE = InnoDB);
+        SQL
+      end
+
+      it 'runs the statement with the session settings it needs' do
+        table = { name: 't', engine: 'InnoDB', collation: 'utf8mb4_bin', settings: { sql_mode: '' },
+                  columns: [{ name: 'at', type: 'date', nullable: false, default: "'0000-00-00'" }] }
+
+        expect(generator.generate(table)).to eq(<<~SQL.chomp)
+          SET @saved_sql_mode = @@sql_mode, sql_mode = '';
+          CREATE TABLE IF NOT EXISTS `t` (
+            `at` date NOT NULL DEFAULT '0000-00-00'
+          ) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_bin;
+          SET sql_mode = @saved_sql_mode;
+        SQL
+      end
+    end
   end
 
   describe '#generate for SQLite' do
-    subject(:generator) { described_class.new(config, BetterStructureSql::Adapters::SqliteAdapter.new(nil)) }
+    let(:adapter) { BetterStructureSql::Adapters::SqliteAdapter.new(nil) }
 
     it 'replays the original CREATE TABLE statement from sqlite_master' do
       sql = 'CREATE TABLE "k v" (k TEXT PRIMARY KEY, n INTEGER CHECK (n > 0)) WITHOUT ROWID, STRICT'

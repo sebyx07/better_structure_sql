@@ -1,28 +1,28 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require_relative '../../lib/better_structure_sql/adapters/mysql_adapter'
-require_relative '../../lib/better_structure_sql/adapters/postgresql_adapter'
+require_relative '../support/generator_context'
 
 RSpec.describe BetterStructureSql::Generators::Base do
-  def quote(identifier, adapter = nil)
-    described_class.new(BetterStructureSql::Configuration.new, adapter).send(:quote_identifier, identifier)
-  end
+  include_context 'with a generator'
 
   describe 'identifier quoting' do
-    it 'uses backticks, doubling embedded ones, on MySQL' do
-      expect(quote('a`b"c', BetterStructureSql::Adapters::MysqlAdapter.new(nil))).to eq('`a``b"c`')
+    it 'uses double quotes, doubling embedded ones, on PostgreSQL' do
+      expect(generator.send(:quote_identifier, 'a"b`c')).to eq('"a""b`c"')
     end
 
-    it 'uses double quotes, doubling embedded ones, on PostgreSQL and without an adapter' do
-      expect(quote('a"b`c', BetterStructureSql::Adapters::PostgresqlAdapter.new(nil))).to eq('"a""b`c"')
-      expect(quote('a"b`c')).to eq('"a""b`c"')
-    end
+    context 'with MySQL' do
+      let(:adapter) { BetterStructureSql::Adapters::MysqlAdapter.new(nil) }
 
-    it 'follows the dumped database, not the primary connection of the application' do
-      allow(ActiveRecord::Base).to receive(:connection).and_raise('must not be used')
+      it 'uses backticks, doubling embedded ones' do
+        expect(generator.send(:quote_identifier, 'a`b"c')).to eq('`a``b"c`')
+      end
 
-      expect(quote('users', BetterStructureSql::Adapters::MysqlAdapter.new(nil))).to eq('`users`')
+      it 'follows the dumped database, not the primary connection of the application' do
+        allow(BetterStructureSql).to receive(:connection).and_raise('must not be used')
+
+        expect(generator.send(:quote_identifier, 'users')).to eq('`users`')
+      end
     end
   end
 end

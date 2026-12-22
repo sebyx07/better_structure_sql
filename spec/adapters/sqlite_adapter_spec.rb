@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'active_record/connection_adapters/sqlite3_adapter'
 require_relative '../../lib/better_structure_sql/adapters/sqlite_adapter'
+require_relative '../support/query_log'
 
 RSpec.describe BetterStructureSql::Adapters::SqliteAdapter do
   let(:connection) { double('ActiveRecord::Connection') }
@@ -25,6 +26,14 @@ RSpec.describe BetterStructureSql::Adapters::SqliteAdapter do
 
         expect(adapter.fetch_extensions(connection)).to eq(
           [{ name: 'user_version', value: 7, sql: 'PRAGMA user_version = 7;' }]
+        )
+      end
+
+      it 'applies auto_vacuum with a VACUUM, the only way once the file has its first page' do
+        create_schema('PRAGMA auto_vacuum = 1;')
+
+        expect(adapter.fetch_extensions(connection)).to eq(
+          [{ name: 'auto_vacuum', value: 1, sql: "PRAGMA auto_vacuum = 1;\nVACUUM;" }]
         )
       end
 
@@ -86,6 +95,93 @@ RSpec.describe BetterStructureSql::Adapters::SqliteAdapter do
           [{ name: 'chk_amount', definition: 'CHECK (amount > (0 - 100))', type: :check }]
         )
       end
+
+      it 'does not mistake comments, strings and quoted names for syntax' do
+        create_schema(<<~SQL)
+          CREATE TABLE [odd (name] ( -- the "id, (
+            id INTEGER PRIMARY KEY, /* it's, ) */
+            -- doubled
+            [a, b] INTEGER AS (id /* ) */ * 2),
+            note TEXT DEFAULT ', CONSTRAINT x CHECK (1)',
+            CONSTRAINT `chk ``1``` /* why */ CHECK -- (
+              (note <> ')')
+          );
+        SQL
+        table = tables.find { |candidate| candidate[:name] == 'odd (name' }
+
+        expect(table[:columns].to_h { |column| [column[:name], column[:generated]] })
+          .to eq('id' => nil, 'a, b' => { expression: 'id /* ) */ * 2', kind: 'VIRTUAL' }, 'note' => nil)
+        expect(table[:constraints]).to eq([{ name: 'chk `1`', definition: "CHECK (note <> ')')", type: :check }])
+      end
+
+      it "skips SQLite's own tables, not every table starting with sqlite" do
+        create_schema('CREATE TABLE sqliteXfoo (a INTEGER); CREATE TABLE counted (id INTEGER PRIMARY KEY AUTOINCREMENT); ANALYZE;')
+
+        expect(tables.pluck(:name)).to eq(['counted', 'ledger entries', 'regions', 'sqliteXfoo'])
+      end
+
+      it 'reads the main database when a temporary table has the same name' do
+        create_schema('CREATE TEMPORARY TABLE regions (id INTEGER PRIMARY KEY);')
+
+        expect(tables.find { |table| table[:name] == 'regions' }[:columns].pluck(:name)).to eq(%w[code country])
+      end
+    end
+
+    context 'with virtual tables' do
+      before do
+        create_schema(<<~SQL)
+          CREATE VIRTUAL TABLE posts_fts USING fts5(title, body UNINDEXED);
+          CREATE TABLE posts_fts_notes (id INTEGER PRIMARY KEY);
+          CREATE INDEX index_notes ON posts_fts_notes (id);
+          CREATE INDEX index_shadow ON posts_fts_content (c0);
+        SQL
+      end
+
+      it 'returns the virtual table without the shadow tables it creates' do
+        tables = adapter.fetch_tables(connection)
+
+        expect(tables.pluck(:name)).to eq(%w[posts_fts posts_fts_notes])
+        expect(tables.first).to eq(
+          name: 'posts_fts', schema: 'main', sql: 'CREATE VIRTUAL TABLE posts_fts USING fts5(title, body UNINDEXED)',
+          columns: %w[title body].map { |name| { name:, type: '', nullable: true, default: nil, primary_key: false, generated: nil } },
+          primary_key: [], constraints: []
+        )
+      end
+
+      it 'leaves out the indexes of shadow tables' do
+        expect(adapter.fetch_indexes(connection).pluck(:name)).to eq(['index_notes'])
+      end
+
+      it 'says what to do when SQLite is too old to tell shadow tables apart' do
+        allow(adapter).to receive(:database_version).and_return('3.36.0')
+
+        expect { adapter.fetch_tables(connection) }.to raise_error(BetterStructureSql::IntrospectionError, <<~MESSAGE.squish)
+          Dumping the virtual table posts_fts needs SQLite 3.37.0 or newer, this is 3.36.0.
+          Upgrade the sqlite3 gem or the SQLite library it uses.
+        MESSAGE
+      end
+    end
+
+    it 'runs the same number of queries for any number of objects' do
+      fetch_all = lambda do
+        QueryLog.record(connection) do
+          %i[fetch_extensions fetch_tables fetch_indexes fetch_foreign_keys fetch_views fetch_triggers].each { |name| adapter.public_send(name, connection) }
+        end.size
+      end
+      create = lambda do |number|
+        create_schema(<<~SQL)
+          CREATE TABLE t#{number} (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES t1 (id));
+          CREATE INDEX i#{number} ON t#{number} (parent_id);
+          CREATE VIEW v#{number} AS SELECT * FROM t#{number};
+          CREATE TRIGGER g#{number} AFTER INSERT ON t#{number} BEGIN SELECT 1; END;
+        SQL
+      end
+
+      create.call(1)
+      for_one = fetch_all.call
+      (2..20).each(&create)
+
+      expect(fetch_all.call).to eq(for_one)
     end
 
     describe '#fetch_indexes' do
@@ -136,6 +232,33 @@ RSpec.describe BetterStructureSql::Adapters::SqliteAdapter do
       end
     end
 
+    context 'when statements spell a table name in another case' do
+      before do
+        create_schema(<<~SQL)
+          CREATE TABLE "Posts" (id INTEGER PRIMARY KEY, title TEXT);
+          CREATE VIEW "Recent" AS SELECT * FROM POSTS;
+          CREATE TABLE replies (post_id INTEGER REFERENCES POSTS (id), gone_id INTEGER REFERENCES Missing (id));
+          CREATE INDEX by_title ON pOSTS (TITLE);
+          CREATE TRIGGER z AFTER INSERT ON posts BEGIN SELECT 1; END;
+          CREATE TRIGGER a AFTER INSERT ON POSTS BEGIN SELECT 1; END;
+          CREATE TRIGGER b INSTEAD OF INSERT ON RECENT BEGIN SELECT 1; END;
+        SQL
+      end
+
+      it 'names the table or view of a trigger as it was created' do
+        expect(adapter.fetch_triggers(connection).map { |trigger| trigger.values_at(:table_name, :name) })
+          .to eq([%w[Posts z], %w[Posts a], %w[Recent b]])
+      end
+
+      it 'names the table a foreign key refers to as it was created, a missing one as it is written' do
+        expect(adapter.fetch_foreign_keys(connection).pluck(:foreign_table)).to eq(%w[Posts Missing])
+      end
+
+      it 'names the table and columns of an index as they were created' do
+        expect(adapter.fetch_indexes(connection).map { |index| index.values_at(:table, :columns) }).to eq([['Posts', ['title']]])
+      end
+    end
+
     describe '#fetch_views' do
       it 'extracts the query from statements with quoted view names' do
         create_schema(<<~SQL)
@@ -149,6 +272,21 @@ RSpec.describe BetterStructureSql::Adapters::SqliteAdapter do
               sql: 'CREATE VIEW "active users" AS SELECT id FROM users WHERE id > 0', updatable: false }
           ]
         )
+      end
+
+      it 'extracts the query after a column list and comments' do
+        create_schema(<<~SQL)
+          CREATE VIEW totals (a, "b AS c") /* AS (x */ AS -- both
+            SELECT 1 AS one, 2;
+        SQL
+
+        expect(adapter.fetch_views(connection).pluck(:definition)).to eq(["-- both\n  SELECT 1 AS one, 2"])
+      end
+
+      it 'puts the ";" of the dump on a new line after a line comment' do
+        connection.raw_connection.execute('CREATE VIEW one AS SELECT 1 -- just one')
+
+        expect(adapter.fetch_views(connection).pluck(:sql)).to eq(["CREATE VIEW one AS SELECT 1 -- just one\n"])
       end
     end
 
@@ -165,6 +303,31 @@ RSpec.describe BetterStructureSql::Adapters::SqliteAdapter do
               definition: 'CREATE TRIGGER users_before_delete BEFORE DELETE ON users BEGIN SELECT 1; END' }
           ]
         )
+      end
+
+      it 'reads timing and event from the syntax, not from names, comments or the body' do
+        create_schema(<<~SQL)
+          CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT);
+          CREATE VIEW people AS SELECT * FROM users;
+          CREATE TRIGGER "a after delete" /* AFTER INSERT */ UPDATE OF email ON users BEGIN DELETE FROM users WHERE id = 0; END;
+          CREATE TRIGGER b instead  of insert ON people BEGIN SELECT 'AFTER DELETE'; END;
+        SQL
+
+        expect(adapter.fetch_triggers(connection).map { |trigger| trigger.values_at(:name, :timing, :event) })
+          .to eq([['b', 'INSTEAD OF', 'INSERT'], ['a after delete', 'BEFORE', 'UPDATE']])
+      end
+
+      it 'sorts by table and name, but keeps the creation order of triggers that fire together' do
+        create_schema(<<~SQL)
+          CREATE TABLE users (id INTEGER PRIMARY KEY);
+          CREATE TABLE posts (id INTEGER PRIMARY KEY);
+          CREATE TRIGGER d AFTER INSERT ON users BEGIN SELECT 1; END;
+          CREATE TRIGGER c AFTER DELETE ON users BEGIN SELECT 1; END;
+          CREATE TRIGGER b AFTER INSERT ON users BEGIN SELECT 1; END;
+          CREATE TRIGGER a AFTER DELETE ON posts BEGIN SELECT 1; END;
+        SQL
+
+        expect(adapter.fetch_triggers(connection).pluck(:name)).to eq(%w[a d c b])
       end
     end
   end

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'rails_helper'
+require_relative '../support/postgresql_catalog'
 
 # Ground truth for the PostgreSQL dump: build a rich schema, dump it, load the
 # dump into an empty database and dump again. The load must succeed, both dumps
@@ -10,68 +11,6 @@ class RoundTripSourceRecord < ActiveRecord::Base
 end
 
 RSpec.describe 'PostgreSQL dump round-trip' do
-  # Catalog facts the dump must preserve, one sorted text line per object
-  let(:catalog_fingerprint_sql) do
-    <<~SQL
-      SELECT 'column ' || c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
-             || ' notnull=' || a.attnotnull || ' identity=' || a.attidentity::text || ' generated=' || a.attgenerated::text
-             || ' collation=' || a.attcollation::regcollation::text
-             || ' default=' || coalesce(pg_get_expr(ad.adbin, ad.adrelid), '')
-      FROM pg_attribute a
-      JOIN pg_class c ON c.oid = a.attrelid
-      JOIN pg_namespace n ON n.oid = c.relnamespace
-      LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
-      WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'c') AND a.attnum > 0 AND NOT a.attisdropped
-      UNION ALL
-      SELECT 'index ' || indexdef FROM pg_indexes WHERE schemaname = 'public'
-      UNION ALL
-      SELECT 'partition ' || c.relname || ' ' || coalesce(pg_get_expr(c.relpartbound, c.oid), '')
-             || ' key=' || coalesce(pg_get_partkeydef(c.oid), '')
-      FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
-      UNION ALL
-      SELECT 'relation ' || c.relname || ' persistence=' || c.relpersistence::text
-             || ' options=' || coalesce(array_to_string(c.reloptions, ','), '')
-             || ' inherits=' || coalesce((SELECT string_agg(i.inhparent::regclass::text, ',' ORDER BY i.inhseqno)
-                                          FROM pg_inherits i WHERE i.inhrelid = c.oid), '')
-             || ' local_columns=' || coalesce((SELECT string_agg(a.attname || ':' || a.attislocal || ':' || a.attinhcount, ','
-                                                                 ORDER BY a.attnum)
-                                               FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0), '')
-      FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
-      UNION ALL
-      SELECT 'sequence ' || sequencename || ' ' || data_type::text || ' ' || start_value || ' ' || increment_by || ' '
-             || min_value || ' ' || max_value || ' ' || cache_size || ' ' || cycle
-             || ' owned_by=' || coalesce((SELECT refobjid::regclass::text || '.' || refobjsubid || ':' || deptype::text
-                                          FROM pg_depend WHERE objid = (schemaname || '.' || quote_ident(sequencename))::regclass
-                                            AND refclassid = 'pg_class'::regclass AND deptype <> 'n'), '')
-      FROM pg_sequences WHERE schemaname = 'public'
-      UNION ALL
-      SELECT 'trigger ' || pg_get_triggerdef(oid) || ' enabled=' || tgenabled::text FROM pg_trigger WHERE NOT tgisinternal
-      UNION ALL
-      SELECT 'routine ' || pg_get_functiondef(p.oid) FROM pg_proc p
-      WHERE p.pronamespace = 'public'::regnamespace AND p.prokind IN ('f', 'p')
-      UNION ALL
-      SELECT 'view ' || c.relname || ' ' || pg_get_viewdef(c.oid) FROM pg_class c
-      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('v', 'm')
-      UNION ALL
-      SELECT 'enum ' || enumtypid::regtype::text || ' ' || string_agg(enumlabel, ',' ORDER BY enumsortorder)
-      FROM pg_enum GROUP BY enumtypid
-      UNION ALL
-      SELECT 'range ' || rngtypid::regtype::text || ' ' || rngsubtype::regtype::text FROM pg_range
-      UNION ALL
-      SELECT 'domain ' || t.typname || ' ' || format_type(t.typbasetype, t.typtypmod) || ' notnull=' || t.typnotnull
-             || ' default=' || coalesce(t.typdefault, '')
-      FROM pg_type t WHERE t.typnamespace = 'public'::regnamespace AND t.typtype = 'd'
-      UNION ALL
-      SELECT 'comment ' || pg_describe_object(classoid, objoid, objsubid) || ' ' || description FROM pg_description d
-      WHERE d.classoid IN ('pg_class'::regclass, 'pg_proc'::regclass)
-        AND (d.classoid <> 'pg_class'::regclass OR d.objoid IN (SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace))
-        AND (d.classoid <> 'pg_proc'::regclass OR d.objoid IN (SELECT oid FROM pg_proc WHERE pronamespace = 'public'::regnamespace))
-      UNION ALL
-      SELECT 'extension ' || extname FROM pg_extension
-      ORDER BY 1
-    SQL
-  end
-
   let(:temp_dir) { Dir.mktmpdir }
   let(:config) do
     BetterStructureSql::Configuration.new.tap do |c|
@@ -86,10 +25,8 @@ RSpec.describe 'PostgreSQL dump round-trip' do
     }
     checks['format_type_unenforced_check'] = ['format_type', ["'other'", "'else'"], ' NOT ENFORCED'] if @supports_not_enforced
     checks.to_h do |name, (column, literals, suffix)|
-      varchar = literals.map { |literal| "#{literal}::character varying" }
-      first = "CHECK (((#{column})::text = ANY ((ARRAY[#{varchar.join(', ')}])::text[])))#{suffix}"
-      stable = "CHECK (((#{column})::text = ANY (ARRAY[#{varchar.map { |element| "(#{element})::text" }.join(', ')}])))#{suffix}"
-      [name, [first, stable]]
+      elements = literals.map { |literal| "(#{literal}::character varying)::text" }
+      [name, "CHECK (((#{column})::text = ANY (ARRAY[#{elements.join(', ')}])))#{suffix}"]
     end
   end
 
@@ -98,14 +35,12 @@ RSpec.describe 'PostgreSQL dump round-trip' do
 
     base_config = ActiveRecord::Base.connection_db_config.configuration_hash
     @database_names = %w[source target].map { |role| "#{base_config[:database]}_round_trip_#{role}" }
-    @database_names.each do |database|
-      ActiveRecord::Base.connection.drop_database(database)
-      ActiveRecord::Base.connection.create_database(database)
-    end
+    PostgresqlCatalog.create_fixture_database(base_config, @database_names.first)
+    ActiveRecord::Base.connection.drop_database(@database_names.last)
+    ActiveRecord::Base.connection.create_database(@database_names.last)
     RoundTripSourceRecord.establish_connection(base_config.merge(database: @database_names.first))
     with_target { ActiveRecord::Base.establish_connection(base_config.merge(database: @database_names.last)) }
     source = RoundTripSourceRecord.connection
-    source.execute(File.read(File.expand_path('../fixtures/postgresql_round_trip.sql', __dir__)))
     @supports_not_enforced = source.select_value('SHOW server_version_num').to_i >= 180_000
     if @supports_not_enforced
       source.execute(<<~SQL)
@@ -143,31 +78,12 @@ RSpec.describe 'PostgreSQL dump round-trip' do
     end.index_with { |relative| File.binread(File.join(path, relative)) }
   end
 
-  def constraint_fingerprint(connection)
-    connection.select_all(<<~SQL).map do |row|
-      SELECT conrelid::regclass::text AS relation_name, contypid::regtype::text AS domain_name,
-             conname, contype, convalidated, connoinherit, conislocal, coninhcount,
-             CASE WHEN conrelid = 'array_cast_checks'::regclass THEN conkey::text END AS check_columns,
-             pg_get_constraintdef(oid) AS definition
-      FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype <> 'n'
-      ORDER BY relation_name, domain_name, conname
-    SQL
-      first, stable = array_cast_definitions[row['conname']]
-      # Accept only the known alternate spellings for these fixture constraints.
-      if row['relation_name'] == 'array_cast_checks' && row['contype'] == 'c' && row['definition'] == first
-        row.merge('definition' => stable)
-      else
-        row
-      end
-    end
-  end
-
   def expect_emitted_array_checks(sql)
     names = array_cast_definitions.keys.join('|')
     actual = sql.lines.grep(/\A(?:  |ALTER TABLE "array_cast_checks" ADD )CONSTRAINT "(?:#{names})" /)
                 .map { |line| line.strip.delete_suffix(',') }
-    expected = array_cast_definitions.map do |name, (_, stable)|
-      clause = %(CONSTRAINT "#{name}" #{stable})
+    expected = array_cast_definitions.map do |name, definition|
+      clause = %(CONSTRAINT "#{name}" #{definition})
       name == 'format_type_unenforced_check' ? %(ALTER TABLE "array_cast_checks" ADD #{clause};) : clause
     end
     expect(actual).to eq(expected)
@@ -206,8 +122,10 @@ RSpec.describe 'PostgreSQL dump round-trip' do
   end
 
   def expect_matching_catalogs(source, target)
-    expect(target.select_values(catalog_fingerprint_sql)).to eq(source.select_values(catalog_fingerprint_sql))
-    expect(constraint_fingerprint(target)).to eq(constraint_fingerprint(source))
+    expect(PostgresqlCatalog.fingerprint(target)).to eq(PostgresqlCatalog.fingerprint(source))
+    # The loader leaves a view empty when its query fails: on empty tables as in these two, but also in a wrong order
+    empty = target.select_values("SELECT relname FROM pg_class WHERE relkind = 'm' AND NOT relispopulated ORDER BY relname")
+    expect(empty).to eq(%w[views_success_rate views_success_report])
     expect_array_cast_checks(source)
     expect_array_cast_checks(target)
     expect_unenforced_check(target) if @supports_not_enforced
@@ -258,7 +176,7 @@ RSpec.describe 'PostgreSQL dump round-trip' do
       adapter = BetterStructureSql::Adapters::Registry.adapter_for(source)
       trigger = adapter.fetch_triggers(source).find { |entry| entry[:name] == 'users_touch' }
       source.execute('DROP TRIGGER users_touch ON public."Users"')
-      source.execute(BetterStructureSql::Generators::TriggerGenerator.new(config).generate(trigger))
+      source.execute(BetterStructureSql::Generators::TriggerGenerator.new(config, adapter).generate(trigger))
 
       mode = source.select_value(<<~SQL)
         SELECT tgenabled FROM pg_trigger

@@ -61,10 +61,12 @@ RSpec.describe BetterStructureSql::Adapters::BaseAdapter do
 
   describe 'introspection of objects only some databases have' do
     it 'finds nothing unless the adapter overrides it' do
-      %i[fetch_extensions fetch_custom_types fetch_materialized_views fetch_functions fetch_sequences].each do |method|
+      %i[
+        fetch_extensions fetch_collations fetch_custom_types fetch_text_search_objects fetch_functions fetch_sequences
+        fetch_statistics fetch_table_settings fetch_materialized_views fetch_rules fetch_comments fetch_policies fetch_events
+      ].each do |method|
         expect(adapter.public_send(method, connection)).to eq([]), method.to_s
       end
-      expect(adapter.fetch_comments(connection)).to eq(tables: {}, columns: {}, indexes: {}, views: {}, functions: {}, procedures: {})
       expect(adapter.fetch_dependencies(connection)).to eq({})
     end
   end
@@ -134,26 +136,6 @@ RSpec.describe BetterStructureSql::Adapters::BaseAdapter do
   end
 
   describe 'version utility methods' do
-    describe '#major_version' do
-      it 'extracts major version from version string' do
-        expect(adapter.major_version('14.5')).to eq(14)
-        expect(adapter.major_version('13.0')).to eq(13)
-        expect(adapter.major_version('15.2.1')).to eq(15)
-      end
-    end
-
-    describe '#minor_version' do
-      it 'extracts minor version from version string' do
-        expect(adapter.minor_version('14.5')).to eq(5)
-        expect(adapter.minor_version('13.0')).to eq(0)
-        expect(adapter.minor_version('15.2.1')).to eq(2)
-      end
-
-      it 'returns 0 if no minor version' do
-        expect(adapter.minor_version('14')).to eq(0)
-      end
-    end
-
     describe '#compare_versions' do
       it 'returns 0 for equal versions' do
         expect(adapter.compare_versions('14.5', '14.5')).to eq(0)

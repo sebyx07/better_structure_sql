@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../support/generator_context'
 
 RSpec.describe BetterStructureSql::Generators::DomainGenerator do
-  subject(:generator) { described_class.new }
+  include_context 'with a generator'
 
   describe '#generate' do
     context 'when domain has no constraint' do
@@ -32,8 +33,10 @@ RSpec.describe BetterStructureSql::Generators::DomainGenerator do
         }
         result = generator.generate(domain)
 
-        expect(result).to include('CREATE DOMAIN "email" AS character varying(255) CONSTRAINT "email_check" CHECK')
-        expect(result).to end_with(';')
+        expect(result).to eq(
+          'CREATE DOMAIN "email" AS character varying(255) CONSTRAINT "email_check" ' \
+          "CHECK ((VALUE ~ '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Z|a-z]{2,}$'::text));"
+        )
       end
     end
 
@@ -47,7 +50,9 @@ RSpec.describe BetterStructureSql::Generators::DomainGenerator do
         }
         result = generator.generate(domain)
 
-        expect(result).to start_with('CREATE DOMAIN "custom"."positive_number"')
+        expect(result).to eq(
+          'CREATE DOMAIN "custom"."positive_number" AS numeric CONSTRAINT "positive_number_check" CHECK ((VALUE > (0)::numeric));'
+        )
       end
     end
 
@@ -71,6 +76,44 @@ RSpec.describe BetterStructureSql::Generators::DomainGenerator do
           "CONSTRAINT \"email_has_at\" CHECK ((VALUE ~ '@'::text)) " \
           "CONSTRAINT \"email_not_blank\" CHECK ((VALUE <> ''::text));"
         )
+      end
+    end
+
+    context 'when domain has a collation and a named NOT NULL constraint' do
+      it 'writes the collation before the default and names the constraint' do
+        domain = { name: 'email', schema: 'public', base_type: 'text', collation: '"C"', default: "''::text",
+                   not_null: true, not_null_constraint: 'Email given', constraints: [] }
+
+        expect(generator.generate(domain)).to eq(
+          %(CREATE DOMAIN "email" AS text COLLATE "C" DEFAULT ''::text CONSTRAINT "Email given" NOT NULL;)
+        )
+      end
+    end
+
+    context 'when a constraint is not validated' do
+      it 'adds it with ALTER DOMAIN, since CREATE DOMAIN rejects NOT VALID' do
+        domain = {
+          name: 'Code', schema: 'app', base_type: 'integer',
+          constraints: [
+            { name: 'big', definition: 'CHECK ((VALUE > 9)) NOT VALID', validated: false },
+            { name: 'positive', definition: 'CHECK ((VALUE > 0))', validated: true }
+          ]
+        }
+
+        expect(generator.generate(domain)).to eq(<<~SQL.chomp)
+          CREATE DOMAIN "app"."Code" AS integer CONSTRAINT "positive" CHECK ((VALUE > 0));
+          ALTER DOMAIN "app"."Code" ADD CONSTRAINT "big" CHECK ((VALUE > 9)) NOT VALID;
+        SQL
+      end
+
+      it 'qualifies the domain, which could be named like a built-in type' do
+        domain = { name: 'date', schema: 'public', base_type: 'integer',
+                   constraints: [{ name: 'positive', definition: 'CHECK ((VALUE > 0)) NOT VALID', validated: false }] }
+
+        expect(generator.generate(domain)).to eq(<<~SQL.chomp)
+          CREATE DOMAIN "date" AS integer;
+          ALTER DOMAIN "public"."date" ADD CONSTRAINT "positive" CHECK ((VALUE > 0)) NOT VALID;
+        SQL
       end
     end
   end

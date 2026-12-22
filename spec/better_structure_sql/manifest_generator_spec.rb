@@ -71,6 +71,40 @@ RSpec.describe BetterStructureSql::ManifestGenerator do
     end
   end
 
+  describe '#generate for the chunked layout' do
+    it 'keeps the format existing readers know and ends with a newline' do
+      expect(generator.generate({ '05_tables/000001.sql' => "CREATE TABLE a (\n);" })).to eq(<<~JSON)
+        {
+          "version": "1.0",
+          "total_files": 1,
+          "total_lines": 2,
+          "max_lines_per_file": 500,
+          "directories": {
+            "05_tables": {
+              "files": 1,
+              "lines": 2
+            }
+          }
+        }
+      JSON
+    end
+  end
+
+  describe '#generate for one file per object' do
+    it 'holds nothing that changes with the schema, so merges never conflict in it' do
+      config.file_layout = :per_object
+      expected = <<~JSON
+        {
+          "version": "1.0",
+          "file_layout": "per_object"
+        }
+      JSON
+
+      expect(generator.generate({ '05_tables/a.sql' => 'CREATE TABLE a ();' })).to eq(expected)
+      expect(generator.generate({})).to eq(expected)
+    end
+  end
+
   describe '#parse' do
     let(:manifest_json) do
       {

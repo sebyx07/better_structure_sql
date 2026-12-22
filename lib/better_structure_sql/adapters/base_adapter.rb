@@ -38,8 +38,18 @@ module BetterStructureSql
       # @param name [String, Symbol] Table, column, index, ... name
       # @return [String] Quoted identifier
       def quote_identifier(name)
-        "#{identifier_quote}#{name.to_s.gsub(identifier_quote, identifier_quote * 2)}#{identifier_quote}"
+        name = name.to_s
+        name = name.gsub(identifier_quote, identifier_quote * 2) if name.include?(identifier_quote)
+        "#{identifier_quote}#{name}#{identifier_quote}"
       end
+
+      # Runs the introspection of one dump in a session whose settings cannot change its output
+      #
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @param _search_path [String] Search path the dump is loaded with
+      # @yield Introspection
+      # @return [Object] Result of the block
+      def with_dump_session(_connection, _search_path) = yield
 
       # Statements that open a dump
       #
@@ -132,13 +142,51 @@ module BetterStructureSql
       # @return [Array<Hash>] Array of sequence hashes with :name, :schema, :start_value, :increment
       def fetch_sequences(_connection) = []
 
-      # Fetch comments on database objects
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Collations of the dumped schema, for CollationGenerator
+      def fetch_collations(_connection) = []
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Text search dictionaries and configurations in creation order, for TextSearchGenerator
+      def fetch_text_search_objects(_connection) = []
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Extended statistics with :table, for StatisticsGenerator
+      def fetch_statistics(_connection) = []
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Table settings that need indexes to exist, with :table, for TableSettingGenerator
+      def fetch_table_settings(_connection) = []
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Rewrite rules with :table, for RuleGenerator
+      def fetch_rules(_connection) = []
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Row level security per table with :table, for PolicyGenerator
+      def fetch_policies(_connection) = []
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Scheduled events with :name, for EventGenerator
+      def fetch_events(_connection) = []
+
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Array<Hash>] Comments in dump order with :object_type, :object_name, :signature, :parent,
+      #   :parent_type and :comment, for CommentGenerator
+      def fetch_comments(_connection) = []
+
+      # Objects that exist and are not in the dump, for {Doctor}
       #
       # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-      # @return [Hash{Symbol => Hash}] Object type (:tables, :columns, :indexes, :views, :functions, :procedures)
-      #   => comment text by object name; :columns is keyed by [table_name, column_name], so names
-      #   containing dots stay unambiguous
-      def fetch_comments(_connection) = { tables: {}, columns: {}, indexes: {}, views: {}, functions: {}, procedures: {} }
+      # @return [Array<Hash>] Hashes with :type, :name, :reason, optionally :error (why the dump does not
+      #   work because of the object) and :fix (what to do, when that is not to create the object elsewhere)
+      def fetch_undumped_objects(_connection) = []
+
+      # Kinds of objects the server hides from the account of the connection, for {Doctor}
+      #
+      # @param _connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+      # @return [Hash<String, String>] Kind of object => privilege that shows it
+      def fetch_hidden_kinds(_connection) = {}
 
       # Dependencies between relations, routines and custom types, for {CreationOrder}
       #
@@ -172,6 +220,15 @@ module BetterStructureSql
       # @return [Boolean]
       def supports_comments? = false
 
+      # @return [Boolean] Whether tables can have row level security policies
+      def supports_policies? = false
+
+      # @return [Boolean]
+      def supports_rules? = false
+
+      # @return [Boolean] Whether the server runs scheduled events
+      def supports_events? = false
+
       # Version detection
 
       # Detect the database version
@@ -192,23 +249,6 @@ module BetterStructureSql
       end
 
       # Utility methods for version comparison
-
-      # Extract major version number
-      #
-      # @param version_string [String] Version string (e.g., "14.5")
-      # @return [Integer] Major version (e.g., 14)
-      def major_version(version_string)
-        version_string.split('.').first.to_i
-      end
-
-      # Extract minor version number
-      #
-      # @param version_string [String] Version string (e.g., "14.5")
-      # @return [Integer] Minor version (e.g., 5), or 0 if not present
-      def minor_version(version_string)
-        parts = version_string.split('.')
-        parts.length > 1 ? parts[1].to_i : 0
-      end
 
       # Compare two version strings
       #
@@ -237,20 +277,6 @@ module BetterStructureSql
       # @return [Boolean] True if current version is greater than or equal to required version
       def version_at_least?(current_version, required_version)
         compare_versions(current_version, required_version) >= 0
-      end
-
-      private
-
-      # Order relations so each comes after the relations it depends on
-      #
-      # @param relations [Array<Hash>] Relations sorted by name
-      # @param dependencies [Hash<String, Array<String>>] Relation name => names it depends on
-      # @return [Array<Hash>] Relations in creation order
-      def order_by_dependencies(relations, dependencies)
-        resolver = DependencyResolver.new
-        relations.each { |rel| resolver.add_object(rel[:name], :view, depends_on: dependencies[rel[:name]]) }
-        by_name = relations.index_by { |rel| rel[:name] }
-        resolver.resolve.map { |name| by_name.fetch(name) }
       end
     end
   end

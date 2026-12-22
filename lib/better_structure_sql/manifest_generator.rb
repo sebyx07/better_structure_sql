@@ -3,8 +3,11 @@
 require 'json'
 
 module BetterStructureSql
-  # Generates manifest JSON files for multi-file schema dumps
-  # Provides statistics and metadata about the schema files
+  # Generates the manifest of a multi-file schema dump
+  #
+  # The chunked layout lists file and line counts. Every schema change changes them, so two
+  # branches conflict in them or merge into a wrong count. The per_object layout is there to
+  # avoid that: its manifest names only the layout.
   class ManifestGenerator
     attr_reader :config
 
@@ -16,15 +19,9 @@ module BetterStructureSql
     # @param file_map [Hash] Map of relative_path => content
     # @return [String] JSON manifest string
     def generate(file_map)
-      manifest = {
-        version: '1.0',
-        total_files: file_map.size,
-        total_lines: calculate_total_lines(file_map),
-        max_lines_per_file: config.max_lines_per_file,
-        directories: calculate_directory_stats(file_map)
-      }
+      details = config.file_layout == :chunked ? statistics(file_map) : { file_layout: config.file_layout }
 
-      JSON.pretty_generate(manifest)
+      "#{JSON.pretty_generate({ version: '1.0', **details })}\n"
     end
 
     # Parse manifest JSON string
@@ -35,6 +32,15 @@ module BetterStructureSql
     end
 
     private
+
+    def statistics(file_map)
+      {
+        total_files: file_map.size,
+        total_lines: calculate_total_lines(file_map),
+        max_lines_per_file: config.max_lines_per_file,
+        directories: calculate_directory_stats(file_map)
+      }
+    end
 
     # Calculate total lines across all files
     # @param file_map [Hash] Map of relative_path => content

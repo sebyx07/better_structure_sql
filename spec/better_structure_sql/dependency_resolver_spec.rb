@@ -3,86 +3,146 @@
 require 'spec_helper'
 
 RSpec.describe BetterStructureSql::DependencyResolver do
-  subject(:resolver) { described_class.new }
+  def resolver_for(graph)
+    described_class.new.tap do |resolver|
+      graph.each { |name, depends_on| resolver.add_object(name, depends_on:) }
+    end
+  end
+
+  # Dependencies that come after the object that needs them
+  def violations(order, graph)
+    position = order.each_with_index.to_h
+    graph.flat_map do |name, needs|
+      needs.select { |need| position.key?(need) && position[need] > position[name] }.map { |need| [name, need] }
+    end
+  end
+
+  # Names in random order, so that name order says nothing about dependencies.
+  # Without cycles an object only needs earlier ones, which are then shuffled.
+  def random_graph(random, cycles: false)
+    names = Array.new(random.rand(1..25)) { |index| "o#{index}" }.shuffle(random:)
+    pairs = names.each_with_index.map do |name, index|
+      candidates = cycles ? names - [name] : names.first(index)
+      [name, [*candidates.sample(random.rand(0..(cycles ? 2 : 4)), random:), *('unknown' if random.rand < 0.5)]]
+    end
+    pairs.shuffle(random:).to_h
+  end
+
+  def reachable(graph, from)
+    queue = [from]
+    queue.each { |name| queue.concat(graph.fetch(name, []) - queue) }
+    queue
+  end
 
   describe '#resolve' do
-    it 'returns objects in dependency order' do
-      resolver.add_object('users', :table)
-      resolver.add_object('posts', :table, depends_on: ['users'])
-      resolver.add_object('comments', :table, depends_on: ['posts'])
+    it 'puts dependencies first and otherwise keeps the order objects were added' do
+      graph = { 'a_view' => %w[m_view z_table], 'b_view' => [], 'm_view' => ['z_table'], 'z_table' => [] }
 
-      result = resolver.resolve
-
-      expect(result.index('users')).to be < result.index('posts')
-      expect(result.index('posts')).to be < result.index('comments')
+      expect(resolver_for(graph).resolve).to eq(%w[z_table m_view a_view b_view])
     end
 
-    it 'handles objects with no dependencies' do
-      resolver.add_object('users', :table)
-      resolver.add_object('roles', :table)
+    it 'keeps an order that already works, whatever else would work too' do
+      graph = { 'z' => [], 'm' => ['z'], 'b' => [], 'a' => %w[z b] }
 
-      result = resolver.resolve
-
-      expect(result).to include('users', 'roles')
+      expect(resolver_for(graph).resolve).to eq(%w[z m b a])
     end
 
-    it 'handles multiple dependencies' do
-      resolver.add_object('users', :table)
-      resolver.add_object('roles', :table)
-      resolver.add_object('user_roles', :table, depends_on: %w[users roles])
-
-      result = resolver.resolve
-
-      user_roles_idx = result.index('user_roles')
-      expect(result.index('users')).to be < user_roles_idx
-      expect(result.index('roles')).to be < user_roles_idx
+    it 'ignores dependencies on names that were never added, and an object that needs itself' do
+      expect(resolver_for('a' => %w[missing a b], 'b' => []).resolve).to eq(%w[b a])
     end
 
-    it 'handles circular dependencies gracefully' do
-      resolver.add_object('a', :table, depends_on: ['b'])
-      resolver.add_object('b', :table, depends_on: ['a'])
+    it 'keeps every object of a cycle and still puts what the cycle needs first' do
+      graph = { 'user' => ['a'], 'a' => %w[b base], 'b' => ['a'], 'base' => [] }
 
-      result = resolver.resolve
+      expect(resolver_for(graph).resolve).to eq(%w[b base a user])
+    end
+  end
 
-      # Should not raise error and return both objects
-      expect(result).to include('a', 'b')
+  describe '#resolve_by_waiting' do
+    it 'moves an object right after the last of its dependencies, followed by what waits for it' do
+      graph = { 'a' => %w[y z], 'b' => ['y'], 'c' => ['b'], 'm' => [], 'y' => [], 'z' => [] }
+
+      expect(resolver_for(graph).resolve_by_waiting).to eq(%w[m y b c z a])
     end
 
-    it 'handles complex dependency chains' do
-      resolver.add_object('base', :table)
-      resolver.add_object('derived1', :view, depends_on: ['base'])
-      resolver.add_object('derived2', :view, depends_on: ['derived1'])
-      resolver.add_object('function', :function, depends_on: ['base'])
+    it 'puts the members of a cycle last, in the order they were added' do
+      expect(resolver_for('b' => ['a'], 'a' => ['b'], 'c' => []).resolve_by_waiting).to eq(%w[c b a])
+    end
+  end
 
-      result = resolver.resolve
+  describe '#levels' do
+    it 'is the length of the longest dependency path' do
+      graph = { 'top' => %w[base middle], 'middle' => ['base'], 'base' => [], 'alone' => [] }
 
-      expect(result.index('base')).to be < result.index('derived1')
-      expect(result.index('derived1')).to be < result.index('derived2')
-      expect(result.index('base')).to be < result.index('function')
+      expect(resolver_for(graph).levels).to eq('base' => 0, 'middle' => 1, 'top' => 2, 'alone' => 0)
     end
 
-    it 'ignores dependencies on non-existent objects' do
-      resolver.add_object('users', :table)
-      resolver.add_object('posts', :table, depends_on: %w[users nonexistent])
+    it 'changes only for dependents when an object is added' do
+      graph = { 'a' => ['b'], 'b' => [], 'c' => ['b'], 'd' => ['a'] }
+      before = resolver_for(graph).levels
+      after = resolver_for('0_new' => ['b'], **graph, 'a' => %w[b 0_new]).levels
 
-      result = resolver.resolve
+      expect(before).to eq('b' => 0, 'a' => 1, 'c' => 1, 'd' => 2)
+      expect(after).to eq('b' => 0, '0_new' => 1, 'a' => 2, 'c' => 1, 'd' => 3)
+    end
+  end
 
-      expect(result.index('users')).to be < result.index('posts')
+  describe '#cycles' do
+    it 'names the objects that need each other, not those that only need a cycle' do
+      graph = { 'user' => ['b'], 'b' => ['a'], 'a' => %w[b base], 'base' => [], 'z' => ['y'], 'y' => ['x'], 'x' => ['z'] }
+
+      expect(resolver_for(graph).cycles).to eq([%w[a b], %w[x y z]])
     end
 
-    it 'resolves 20,000 objects with many edges in well under a second' do
-      count = 20_000
-      count.times do |i|
-        resolver.add_object("object_#{i}", :view, depends_on: [i - 1, i / 2, i / 3].uniq.reject(&:zero?).map { |j| "object_#{j}" })
+    it 'is empty without one' do
+      expect(resolver_for('a' => %w[b c], 'b' => ['c'], 'c' => []).cycles).to eq([])
+    end
+  end
+
+  describe 'on random graphs' do
+    it 'returns valid orders, by dependency and by level then name' do
+      200.times do |seed|
+        graph = random_graph(Random.new(seed))
+        resolver = resolver_for(graph)
+        levels = resolver.levels
+        by_level = graph.keys.sort_by { |name| [levels.fetch(name), name] }
+
+        [resolver.resolve, resolver.resolve_by_waiting, by_level].each do |order|
+          expect(order).to match_array(graph.keys), "seed #{seed}"
+          expect(violations(order, graph)).to be_empty, "seed #{seed}"
+        end
+        expect(resolver.cycles).to be_empty, "seed #{seed}"
       end
-
-      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result = resolver.resolve
-      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
-
-      expect(result.size).to eq(count)
-      expect(result.index('object_1')).to be < result.index('object_2')
-      expect(elapsed).to be < 1
     end
+
+    it 'finds exactly the cycles and breaks nothing but dependencies inside one' do
+      200.times do |seed|
+        graph = random_graph(Random.new(seed), cycles: true)
+        resolver = resolver_for(graph)
+        levels = resolver.levels
+        mutual = graph.keys.map { |name| graph.keys.select { |other| reachable(graph, name).include?(other) && reachable(graph, other).include?(name) }.sort }
+        cycles = mutual.uniq.select(&:many?).sort
+
+        expect(resolver.cycles).to eq(cycles), "seed #{seed}"
+        [resolver.resolve, graph.keys.sort_by { |name| [levels.fetch(name), name] }].each do |order|
+          expect(order).to match_array(graph.keys), "seed #{seed}"
+          expect(violations(order, graph)).to all(satisfy { |pair| cycles.any? { |cycle| (pair - cycle).empty? } }), "seed #{seed}"
+        end
+      end
+    end
+  end
+
+  # One view on another, 20,000 deep, added in the worst order: recursion overflows
+  # the stack at about 3,300 and anything quadratic takes minutes.
+  it 'handles a chain of 20,000 objects' do
+    count = 20_000
+    resolver = resolver_for((1..count).to_h { |index| ["v#{index}", ["v#{index + 1}"]] })
+
+    started = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
+    expect(resolver.resolve.values_at(0, -1)).to eq(%W[v#{count} v1])
+    expect(resolver.resolve_by_waiting.values_at(0, -1)).to eq(%W[v#{count} v1])
+    expect(resolver.levels['v1']).to eq(count - 1)
+    expect(resolver.cycles).to eq([])
+    expect(Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - started).to be < 10
   end
 end

@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require_relative '../support/generator_context'
 
 RSpec.describe BetterStructureSql::Generators::TriggerGenerator do
-  subject(:generator) { described_class.new }
+  include_context 'with a generator'
 
   describe '#generate' do
     it 'generates trigger definition from pg_get_triggerdef' do
@@ -60,29 +61,19 @@ RSpec.describe BetterStructureSql::Generators::TriggerGenerator do
       expect(generator.generate(trigger)).to eq('ALTER TABLE ONLY "public"."events_2024" ENABLE REPLICA TRIGGER "audit";')
     end
 
-    it 'adds semicolon if missing' do
-      trigger = {
-        name: 'simple_trigger',
-        schema: 'public',
-        table_name: 'posts',
-        definition: 'CREATE TRIGGER simple_trigger AFTER INSERT ON posts FOR EACH ROW EXECUTE FUNCTION log_insert()'
-      }
-      result = generator.generate(trigger)
+    it 'leaves a complete MySQL definition alone, a body ending in a comment included' do
+      definition = 'CREATE TRIGGER `note` BEFORE INSERT ON `docs` FOR EACH ROW ' \
+                   "SET NEW.hint = 'CREATE DEFINER=`root`@`%` TRIGGER' -- sample\n;"
+      trigger = { name: 'note', table_name: 'docs', event: 'INSERT', timing: 'BEFORE', definition: }
 
-      expect(result).to end_with(';')
+      expect(generator.generate(trigger)).to eq(definition)
     end
 
-    it 'does not add duplicate semicolon' do
-      trigger = {
-        name: 'simple_trigger',
-        schema: 'public',
-        table_name: 'posts',
-        definition: 'CREATE TRIGGER simple_trigger AFTER INSERT ON posts FOR EACH ROW EXECUTE FUNCTION log_insert();'
-      }
-      result = generator.generate(trigger)
+    it 'terminates a SQLite definition from sqlite_master after its END' do
+      definition = "CREATE TRIGGER note AFTER INSERT ON docs\nBEGIN\n  UPDATE docs SET hint = 1;\nEND"
+      trigger = { schema: 'main', name: 'note', table_name: 'docs', timing: 'AFTER', event: 'INSERT', definition: }
 
-      expect(result).to end_with(';')
-      expect(result).not_to end_with(';;')
+      expect(generator.generate(trigger)).to eq("#{definition};")
     end
   end
 end

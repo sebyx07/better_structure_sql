@@ -38,8 +38,8 @@ RSpec.describe BetterStructureSql::Configuration do
       expect(config.include_materialized_views).to be true
     end
 
-    it 'disables include_rules by default' do
-      expect(config.include_rules).to be false
+    it 'includes rules, policies and events by default' do
+      expect([config.include_rules, config.include_policies, config.include_events]).to all(be true)
     end
 
     it 'enables include_comments by default' do
@@ -85,125 +85,98 @@ RSpec.describe BetterStructureSql::Configuration do
     it 'enables manifest generation by default' do
       expect(config.generate_manifest).to be true
     end
+
+    it 'chunks files and detects the adapter by default' do
+      expect([config.file_layout, config.adapter]).to eq(%i[chunked auto])
+    end
+  end
+
+  describe 'option writers' do
+    it 'accepts a Pathname as output_path' do
+      config.output_path = Pathname.new('/app/db/schema')
+
+      expect(config.output_path).to eq('/app/db/schema')
+    end
+
+    it 'accepts strings for adapter and file_layout, as environment variables give them' do
+      config.adapter = 'mysql'
+      config.file_layout = 'per_object'
+
+      expect([config.adapter, config.file_layout]).to eq(%i[mysql per_object])
+      expect { config.validate! }.not_to raise_error
+    end
   end
 
   describe '#validate!' do
-    context 'with blank search_path' do
-      it 'raises an error instead of generating an invalid SET search_path' do
-        config.search_path = ' '
+    it 'accepts the defaults' do
+      expect { config.validate! }.not_to raise_error
+    end
 
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /search_path cannot be blank/)
-      end
+    {
+      output_path: ['', ' ', nil],
+      search_path: [' ', nil, ['public']],
+      schemas: [[], nil, ['audit'], %w[public audit]],
+      adapter: [:oracle, 'mysql2', nil],
+      file_layout: [:one_file, nil],
+      indent_size: [0, -2, '2', nil],
+      max_lines_per_file: [0, -100, '500', 1.5],
+      overflow_threshold: [0.9, '1.1', nil, Float::INFINITY, Float::NAN, Complex(2, 1)],
+      schema_versions_limit: [-1, '10', nil],
+      include_views: ['true', '0', 1, nil]
+    }.each do |option, values|
+      values.each do |value|
+        it "rejects #{option} = #{value.inspect}" do
+          config.public_send(:"#{option}=", value)
 
-      it 'raises an error for nil' do
-        config.search_path = nil
-
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /search_path cannot be blank/)
+          expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /\Aconfig\.#{option} /)
+        end
       end
     end
 
-    context 'when output_path is blank' do
-      it 'raises an error' do
-        config.output_path = ''
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /output_path cannot be blank/)
+    {
+      search_path: ['public', '"$user", public'],
+      schemas: [['public'], [:public], 'public'],
+      adapter: %i[auto postgresql mysql sqlite],
+      file_layout: %i[chunked per_object],
+      overflow_threshold: [1, 1.0, 1.5r],
+      schema_versions_limit: [0, 100]
+    }.each do |option, values|
+      values.each do |value|
+        it "accepts #{option} = #{value.inspect}" do
+          config.public_send(:"#{option}=", value)
+
+          expect { config.validate! }.not_to raise_error
+        end
       end
     end
 
-    context 'when output_path is nil' do
-      it 'raises an error' do
-        config.output_path = nil
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /output_path cannot be blank/)
+    # 'false' is truthy: the option would do the opposite of what it says
+    described_class::TOGGLES.each do |toggle|
+      it "rejects the string 'false' for #{toggle}" do
+        config.public_send(:"#{toggle}=", 'false')
+
+        expect { config.validate! }.to raise_error(
+          BetterStructureSql::ConfigurationError, %(config.#{toggle} must be true or false, got "false")
+        )
       end
     end
 
-    context 'when schema_versions_limit is negative' do
-      it 'raises an error' do
-        config.schema_versions_limit = -1
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /must be a non-negative integer/)
-      end
+    it 'names the option, the valid values and the value it got' do
+      config.adapter = 'postgres'
+
+      expect { config.validate! }.to raise_error(
+        BetterStructureSql::ConfigurationError,
+        'config.adapter must be one of :auto, :postgresql, :mysql, :sqlite, got :postgres'
+      )
     end
 
-    context 'when schema_versions_limit is not an integer' do
-      it 'raises an error' do
-        config.schema_versions_limit = '10'
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /must be a non-negative integer/)
-      end
-    end
+    it 'says that other schemas are not dumped' do
+      config.schemas = %w[public audit]
 
-    context 'when indent_size is zero' do
-      it 'raises an error' do
-        config.indent_size = 0
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /must be a positive integer/)
-      end
-    end
-
-    context 'when indent_size is negative' do
-      it 'raises an error' do
-        config.indent_size = -2
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /must be a positive integer/)
-      end
-    end
-
-    context 'when schemas is empty array' do
-      it 'raises an error' do
-        config.schemas = []
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /schemas must be a non-empty array/)
-      end
-    end
-
-    context 'when schemas is not an array' do
-      it 'raises an error' do
-        config.schemas = 'public'
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /schemas must be a non-empty array/)
-      end
-    end
-
-    context 'when max_lines_per_file is zero' do
-      it 'raises an error' do
-        config.max_lines_per_file = 0
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /must be a positive integer/)
-      end
-    end
-
-    context 'when max_lines_per_file is negative' do
-      it 'raises an error' do
-        config.max_lines_per_file = -100
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /must be a positive integer/)
-      end
-    end
-
-    context 'when max_lines_per_file is not an integer' do
-      it 'raises an error' do
-        config.max_lines_per_file = '500'
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /must be a positive integer/)
-      end
-    end
-
-    context 'when overflow_threshold is less than 1.0' do
-      it 'raises an error' do
-        config.overflow_threshold = 0.9
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /must be >= 1.0/)
-      end
-    end
-
-    context 'when overflow_threshold is not numeric' do
-      it 'raises an error' do
-        config.overflow_threshold = '1.1'
-        expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /must be >= 1.0/)
-      end
-    end
-
-    context 'when overflow_threshold is exactly 1.0' do
-      it 'does not raise an error' do
-        config.overflow_threshold = 1.0
-        expect { config.validate! }.not_to raise_error
-      end
-    end
-
-    context 'when all settings are valid' do
-      it 'does not raise an error' do
-        expect { config.validate! }.not_to raise_error
-      end
+      expect { config.validate! }.to raise_error(
+        BetterStructureSql::ConfigurationError,
+        'config.schemas must be ["public"], the only PostgreSQL schema a dump contains, got ["public", "audit"]'
+      )
     end
   end
 end

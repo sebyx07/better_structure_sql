@@ -6,10 +6,12 @@ module BetterStructureSql
     class SequenceGenerator < Base
       # Generates CREATE SEQUENCE statement
       #
-      # @param sequence [Hash] Sequence metadata
+      # @param sequence [Hash] Sequence metadata, or :sql (original CREATE SEQUENCE statement)
       # @return [String] SQL statement
       def generate(sequence)
-        parts = ["CREATE SEQUENCE IF NOT EXISTS #{quote_identifier(sequence[:name])}"]
+        return "#{sequence[:sql]};" if sequence[:sql]
+
+        parts = ["CREATE #{'UNLOGGED ' if sequence[:unlogged]}SEQUENCE IF NOT EXISTS #{quote_identifier(sequence[:name])}"]
         parts << "AS #{sequence[:data_type]}" if sequence[:data_type] && sequence[:data_type] != 'bigint'
         parts.concat(options(sequence))
 

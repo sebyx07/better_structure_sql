@@ -6,18 +6,27 @@ module BetterStructureSql
     #
     # Handles column definitions (identity, generated, collation), primary keys,
     # constraints and PostgreSQL partitioning; SQLite tables are replayed verbatim.
-    # Statements that need the table to exist (NOT VALID constraints, sequence
-    # ownership, partitions) follow the CREATE TABLE statement.
+    # Statements that need the table to exist (column settings, NOT VALID constraints,
+    # sequence ownership, partitions) follow the CREATE TABLE statement.
     class TableGenerator < Base
       # Generates CREATE TABLE statement
       #
       # @param table [Hash] Table metadata with columns and constraints
       # @return [String] SQL statement(s)
       def generate(table)
-        statements = [create_table_statement(table)]
-        statements.concat(not_valid_constraint_statements(table))
-        statements.concat(owned_sequence_statements(table))
-        statements.concat(Array(table[:partitions]).map { |partition| generate(partition) })
+        return "#{table.fetch(:sql)};" if dialect == :sqlite
+
+        partitions = Array(table[:partitions]).map { |partition| generate(partition) }
+        not_valid = not_valid_constraint_statements(table)
+        statements = [
+          *parent_setting_statements(table, :during), create_table_statement(table), *parent_setting_statements(table, :after),
+          *late_key_statements(table, :after_table), *column_setting_statements(table),
+          *attach_partition_statement(table), *late_key_statements(table, :after_attach)
+        ]
+        # A partition created after a NOT VALID constraint would inherit it as valid
+        statements.concat(not_valid) if partitions.empty?
+        statements.concat(identity_sequence_statements(table), owned_sequence_statements(table), partitions)
+        statements.concat(not_valid) if partitions.any?
         statements.join("\n\n")
       end
 
@@ -33,13 +42,22 @@ module BetterStructureSql
       # @param table [Hash] Table metadata
       # @return [String] CREATE TABLE statement
       def create_table_statement(table)
-        return create_partition_statement(table) if table[:partition_of]
-        return "#{table.fetch(:sql)};" if dialect == :sqlite
+        return create_partition_statement(table) if table[:partition_of] && !table[:attached]
+        return create_typed_table_statement(table) if table[:of_type]
 
         lines = ["#{create_table_prefix(table)} ("]
         lines << build_table_contents(table)
-        lines << ")#{inherits_clause(table)}#{partition_by_clause(table)}#{storage_parameters_clause(table)}#{table_options(table)};"
-        lines.join("\n")
+        lines << ")#{inherits_clause(table)}#{partition_by_clause(table)}#{storage_clauses(table)}#{table_options(table)};"
+        statement = lines.join("\n")
+        dialect == :mysql ? mysql_statement(statement, table) : statement
+      end
+
+      # @param statement [String] CREATE TABLE statement with its COMMENT clauses
+      # @param table [Hash] Table metadata with :settings (session variables the statement needs)
+      # @return [String] Statement as configured
+      def mysql_statement(statement, table)
+        statement = adapter.without_comments(statement) unless config.include_comments
+        adapter.in_session(statement, table.fetch(:settings, {}))
       end
 
       # @param table [Hash] Table metadata with optional :unlogged
@@ -50,47 +68,82 @@ module BetterStructureSql
 
       # Build INHERITS clause for a PostgreSQL inheritance child
       #
-      # @param table [Hash] Table metadata with optional :inherits (parent names)
+      # @param table [Hash] Table metadata with optional :parents (:schema and :name of each)
       # @return [String] INHERITS clause or empty string
       def inherits_clause(table)
-        parents = Array(table[:inherits])
-        parents.any? ? " INHERITS (#{parents.map { |parent| quote_identifier(parent) }.join(', ')})" : ''
+        parents = Array(table[:parents]).map { |parent| qualified_identifier(parent[:schema], parent[:name]) }
+        parents.any? ? " INHERITS (#{parents.join(', ')})" : ''
       end
 
-      # Build WITH (...) clause for PostgreSQL storage parameters
+      # Build USING and WITH (...) clauses for the PostgreSQL access method and storage parameters
       #
-      # @param table [Hash] Table metadata with optional :storage_parameters (e.g. "fillfactor=70")
-      # @return [String] WITH clause or empty string
-      def storage_parameters_clause(table)
-        table[:storage_parameters] ? " WITH (#{table[:storage_parameters]})" : ''
+      # @param table [Hash] Table metadata with optional :access_method and :storage_parameters (e.g. "fillfactor=70")
+      # @return [String] Clauses or empty string
+      def storage_clauses(table)
+        using = " USING #{quote_identifier(table[:access_method])}" if table[:access_method]
+        with = " WITH (#{table[:storage_parameters]})" if table[:storage_parameters]
+        "#{using}#{with}"
       end
 
-      # Build MySQL table options (storage engine and default collation)
+      # Build MySQL table options (storage engine, default collation, ...) and partitioning
       #
       # Without them the loaded table takes the server/database defaults, which
       # changes every column whose collation was the table default.
       #
-      # @param table [Hash] Table metadata with optional :engine and :collation
+      # @param table [Hash] Table metadata with optional :engine, :collation, :options and :partitioning
       # @return [String] Table options or empty string
       def table_options(table)
         return '' unless table[:engine]
 
-        " ENGINE=#{table[:engine]} DEFAULT COLLATE=#{table[:collation]}"
+        options = ["ENGINE=#{table[:engine]}", "DEFAULT COLLATE=#{table[:collation]}", table[:options]].compact.join(' ')
+        [" #{options}", table[:partitioning]].compact.join("\n")
       end
 
       # Build CREATE TABLE ... PARTITION OF for a partition
       #
-      # Columns come from the parent; only the partition's own constraints are listed.
+      # Columns come from the parent; only the partition's own keys and constraints are listed.
       #
       # @param table [Hash] Partition metadata
       # @return [String] CREATE TABLE statement
       def create_partition_statement(table)
-        constraints = build_constraints_clauses(table)
-        constraints_list = constraints.any? ? " (\n#{constraints.map { |line| indent(line) }.join(",\n")}\n)" : ''
+        "#{create_table_prefix(table)} PARTITION OF #{parent_identifier(table)}#{optional_list(build_key_clauses(table))} " \
+          "#{table[:partition_bound]}#{partition_by_clause(table)}#{storage_clauses(table)};"
+      end
 
-        "#{create_table_prefix(table)} " \
-          "PARTITION OF #{quote_identifier(table[:partition_of])}#{constraints_list} " \
-          "#{table[:partition_bound]}#{partition_by_clause(table)}#{storage_parameters_clause(table)};"
+      # Build ALTER TABLE ... ATTACH PARTITION for a partition PARTITION OF cannot recreate
+      #
+      # @param table [Hash] Table metadata
+      # @return [String, nil] ALTER TABLE statement
+      def attach_partition_statement(table)
+        return unless table[:attached]
+
+        "ALTER TABLE ONLY #{parent_identifier(table)} ATTACH PARTITION #{quote_identifier(table[:name])} #{table[:partition_bound]};"
+      end
+
+      def parent_identifier(table)
+        qualified_identifier(table[:partition_of_schema], table[:partition_of])
+      end
+
+      # Build CREATE TABLE ... OF for a table of a composite type
+      #
+      # Column names and types come from the type; only the columns with options are listed.
+      #
+      # @param table [Hash] Table metadata with :of_type
+      # @return [String] CREATE TABLE statement
+      def create_typed_table_statement(table)
+        columns = table[:columns].filter_map do |column|
+          options = column_options(column)
+          "#{quote_identifier(column[:name])} WITH OPTIONS #{options.join(' ')}" if options.any?
+        end
+
+        "#{create_table_prefix(table)} OF #{table[:of_type]}#{optional_list(columns + build_key_clauses(table))}" \
+          "#{partition_by_clause(table)}#{storage_clauses(table)};"
+      end
+
+      # @param clauses [Array<String>] Column or constraint clauses
+      # @return [String] Parenthesized list, empty without clauses
+      def optional_list(clauses)
+        clauses.any? ? " (\n#{clauses.map { |clause| indent(clause) }.join(",\n")}\n)" : ''
       end
 
       # Build PARTITION BY clause for partitioned tables
@@ -106,11 +159,18 @@ module BetterStructureSql
       # @param table [Hash] Table metadata
       # @return [String] Formatted table contents
       def build_table_contents(table)
-        column_defs = build_column_definitions(table)
-        column_defs << build_primary_key_clause(table) if table[:primary_key]&.any?
-        column_defs.concat(build_constraints_clauses(table))
+        column_defs = build_column_definitions(table) + build_key_clauses(table)
+        column_defs.concat(Array(table[:other_items]))
 
         column_defs.map { |def_line| indent(def_line) }.join(",\n")
+      end
+
+      # Build the primary key and constraint clauses
+      #
+      # @param table [Hash] Table metadata
+      # @return [Array<String>] Clauses
+      def build_key_clauses(table)
+        [*(build_primary_key_clause(table) if table[:primary_key]&.any? && !table[:primary_key_added]), *build_constraints_clauses(table)]
       end
 
       # Build column definitions
@@ -129,20 +189,24 @@ module BetterStructureSql
       # @param table [Hash] Table metadata
       # @return [String] PRIMARY KEY clause
       def build_primary_key_clause(table)
-        pk_cols = table[:primary_key].map { |col| quote_identifier(col) }.join(', ')
-        clause = "PRIMARY KEY (#{pk_cols})"
+        clause = primary_key_definition(table)
         name = table[:primary_key_name]
         return clause if name.nil? || name == "#{table[:name]}_pkey"
 
         "CONSTRAINT #{quote_identifier(name)} #{clause}"
       end
 
-      # Build constraints clauses (NOT VALID constraints are added after the table)
+      # :primary_key_definition has what the column names do not say (index options, prefix lengths, ...)
+      def primary_key_definition(table)
+        table[:primary_key_definition] || "PRIMARY KEY (#{quote_identifier_list(table[:primary_key])})"
+      end
+
+      # Build constraints clauses (NOT VALID constraints and late keys are added after the table)
       #
       # @param table [Hash] Table metadata
       # @return [Array<String>] Array of constraint definition strings
       def build_constraints_clauses(table)
-        Array(table[:constraints]).reject { |constraint| not_valid?(constraint) }
+        Array(table[:constraints]).reject { |constraint| not_valid?(constraint) || constraint[:added] }
                                   .map { |constraint| constraint_definition(constraint) }
       end
 
@@ -153,8 +217,35 @@ module BetterStructureSql
       # @param table [Hash] Table metadata
       # @return [Array<String>] ALTER TABLE statements
       def not_valid_constraint_statements(table)
-        Array(table[:constraints]).select { |constraint| not_valid?(constraint) }.map do |constraint|
-          "ALTER TABLE #{quote_identifier(table[:name])} ADD #{constraint_definition(constraint)};"
+        Array(table[:constraints]).select { |constraint| not_valid?(constraint) }.map { |constraint| add_constraint(table, constraint) }
+      end
+
+      # Build ALTER TABLE statements for the keys that CREATE TABLE cannot hold
+      #
+      # @param table [Hash] Table metadata
+      # @param position [Symbol] :after_table or :after_attach
+      # @return [Array<String>] ALTER TABLE statements
+      def late_key_statements(table, position)
+        keys = Array(table[:constraints]).select { |constraint| constraint[:added] == position }.map { |constraint| add_constraint(table, constraint) }
+        return keys unless table[:primary_key_added] == position
+
+        [add_constraint(table, name: table[:primary_key_name], definition: primary_key_definition(table)), *keys]
+      end
+
+      def add_constraint(table, constraint)
+        "ALTER TABLE #{quote_identifier(table[:name])} ADD #{constraint_definition(constraint)};"
+      end
+
+      # Build ALTER SEQUENCE statements for identity sequences with a wider type than their column
+      #
+      # An identity clause cannot name the type. RESTART moves the new sequence to its new start.
+      #
+      # @param table [Hash] Table metadata
+      # @return [Array<String>] ALTER SEQUENCE statements
+      def identity_sequence_statements(table)
+        [*table[:columns], *table[:column_settings]].filter_map { |column| column.dig(:identity, :altered_sequence) }.map do |sequence|
+          options = SequenceGenerator.new(config, adapter).options(sequence).join(' ')
+          "ALTER SEQUENCE #{quote_identifier(sequence[:name])} AS #{sequence[:data_type]} #{options} RESTART;"
         end
       end
 
@@ -185,18 +276,68 @@ module BetterStructureSql
 
         parts << "COLLATE #{column[:collation]}" if column[:collation] && column[:collation] != table[:collation]
         parts << generated_clause(column[:generated]) if column[:generated]
-        parts << 'NOT NULL' unless column[:nullable]
-
-        if column[:default]
-          default_value = format_default(column[:default])
-          parts << "DEFAULT #{default_value}"
-        end
-
+        parts.concat(column_options(column))
         parts << 'AUTO_INCREMENT' if column[:auto_increment]
         parts << "ON UPDATE #{column[:on_update]}" if column[:on_update]
         parts << identity_clause(column[:identity]) if column[:identity]
+        # MySQL: remaining clauses as the server prints them
+        parts << column[:attributes] if column[:attributes]
 
         parts.join(' ')
+      end
+
+      # @param column [Hash] Column metadata; its :default is SQL, never a raw value. NOT NULL is left out
+      #   when :not_null says it is :inherited
+      # @return [Array<String>] NOT NULL and DEFAULT clauses
+      def column_options(column)
+        [(not_null_clause(column) unless column[:nullable] || column.dig(:not_null, :inherited)), ("DEFAULT #{column[:default]}" if column[:default])].compact
+      end
+
+      # @param column [Hash] Column metadata with optional :not_null (:name, :no_inherit, PostgreSQL 18+)
+      # @return [String] NOT NULL clause
+      def not_null_clause(column)
+        name, no_inherit = column[:not_null]&.values_at(:name, :no_inherit)
+        "#{"CONSTRAINT #{quote_identifier(name)} " if name}NOT NULL#{' NO INHERIT' if no_inherit}"
+      end
+
+      # Build ALTER TABLE statements for the column settings CREATE TABLE does not carry
+      #
+      # @param table [Hash] Table metadata with optional :column_settings
+      # @return [Array<String>] ALTER TABLE statements
+      def column_setting_statements(table)
+        Array(table[:column_settings]).flat_map do |settings|
+          settings.except(:column).map { |setting, value| alter_column(quote_identifier(table[:name]), settings[:column], setting, value) }
+        end
+      end
+
+      # Build ALTER TABLE statements for the parents of an inheritance child that disagree about a column
+      #
+      # @param table [Hash] Table metadata with optional :parent_settings
+      # @param moment [Symbol] :during or :after the creation of the child
+      # @return [Array<String>] ALTER TABLE statements
+      def parent_setting_statements(table, moment)
+        Array(table[:parent_settings]).map do |parent|
+          alter_column(qualified_identifier(parent[:schema], parent[:name]), parent[:column], parent[:setting], parent[moment])
+        end
+      end
+
+      # ONLY: the partitions and children that exist already keep what they have
+      def alter_column(table, column, setting, value)
+        "ALTER TABLE ONLY #{table} ALTER COLUMN #{quote_identifier(column)} #{column_setting_action(setting, value)};"
+      end
+
+      def column_setting_action(setting, value)
+        case setting
+        when :default then value ? "SET DEFAULT #{value}" : 'DROP DEFAULT'
+        when :expression then "SET EXPRESSION AS (#{value})"
+        when :nullable then value ? 'DROP NOT NULL' : 'SET NOT NULL'
+        when :identity then "ADD #{identity_clause(value)}"
+        when :storage then "SET STORAGE #{value}"
+        when :compression then "SET COMPRESSION #{value}"
+        when :statistics then "SET STATISTICS #{value}"
+        when :options then "SET (#{value})"
+        else raise ArgumentError, "Unknown column setting: #{setting}"
+        end
       end
 
       # Build GENERATED ALWAYS AS (...) clause for generated columns
@@ -213,36 +354,12 @@ module BetterStructureSql
       # @return [String] Identity clause
       def identity_clause(identity)
         options = SequenceGenerator.new(config, adapter).options(identity)
-        "GENERATED #{identity[:generation]} AS IDENTITY (#{options.join(' ')})"
+        options.unshift("SEQUENCE NAME #{quote_identifier(identity[:sequence_name])}") if identity[:sequence_name]
+        "GENERATED #{identity[:generation]} AS IDENTITY#{" (#{options.join(' ')})" if options.any?}"
       end
 
       def constraint_definition(constraint)
         "CONSTRAINT #{quote_identifier(constraint[:name])} #{constraint[:definition]}"
-      end
-
-      def format_default(default_value)
-        return default_value if default_value.nil?
-
-        # PostgreSQL (pg_get_expr) and MySQL adapters report defaults as SQL, never as raw values
-        return default_value if %i[postgresql mysql].include?(dialect)
-
-        # Handle nextval for sequences
-        return default_value if default_value.start_with?('nextval(')
-
-        # Handle NULL
-        return 'NULL' if default_value.upcase == 'NULL'
-
-        # Handle boolean values
-        return default_value if %w[true false].include?(default_value.downcase)
-
-        # Handle numeric values
-        return default_value if default_value.match?(/\A-?\d+(\.\d+)?\z/)
-
-        # Handle functions and expressions
-        return default_value if default_value.include?('(') || default_value.upcase.start_with?('CURRENT_')
-
-        # Otherwise, assume it's a string and quote it if not already quoted
-        default_value.start_with?("'") ? default_value : "'#{default_value}'"
       end
     end
   end

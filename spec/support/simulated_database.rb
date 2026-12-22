@@ -1,0 +1,72 @@
+# frozen_string_literal: true
+
+# Creates the objects of a dump, as far as their order matters: raises when something is missing and
+# hands defaults and checks down to partitions and inheritance children the way PostgreSQL does.
+#
+# Objects are hashes with :key and :needs (dependency keys). Tables look like those of the adapter,
+# with one column "v"; a default or check definition that starts with "function:" is the key of a function.
+class SimulatedDatabase
+  # Something an object needs does not exist yet, or a check exists already
+  class Error < StandardError; end
+
+  attr_reader :keys, :defaults, :checks
+
+  def initialize
+    @keys = Set.new
+    @defaults = {}
+    @checks = {}
+    @children = Hash.new { |hash, name| hash[name] = [] }
+  end
+
+  def execute(object)
+    return alter(object) if object.key?(:owner)
+
+    exist!(object[:key], *object[:needs])
+    @keys << object[:key]
+    create_table(object, object[:inherits]) if object[:kind] == :table
+  end
+
+  private
+
+  def create_table(table, parents)
+    name = table[:name]
+    parents.each { |parent| @children[parent] << name }
+    column = table[:columns].find { |candidate| candidate[:name] == 'v' }
+    listed = column[:default] if column
+    inherited = parents.filter_map { |parent| @defaults.fetch(parent) }.first
+    override = table[:column_settings].find { |setting| setting.key?(:default) }
+    exist!(name, listed, override&.fetch(:default), *table[:constraints].pluck(:definition))
+
+    @defaults[name] = table[:attached] ? listed : (listed || inherited)
+    @defaults[name] = override[:default] if override
+    attach_checks(table, parents)
+    table[:partitions].each { |partition| create_table(partition, [name]) }
+  end
+
+  def attach_checks(table, parents)
+    own = table[:constraints].pluck(:name)
+    inherited = parents.flat_map { |parent| @checks.fetch(parent) }
+    raise Error, "#{table[:name]} lacks a check of its parent" if table[:attached] && (inherited - own).any?
+
+    @checks[table[:name]] = own | inherited
+  end
+
+  # ALTER TABLE reaches everything below the table
+  def alter(part)
+    exist!(part[:key], part[:default], part[:definition])
+    raise Error, "#{part[:table]} does not exist" unless @defaults.key?(part[:table])
+    raise Error, "#{part[:table]} has #{part[:constraint]} already" if @checks[part[:table]].include?(part[:constraint])
+
+    family = [part[:table]]
+    # Grows while it is iterated
+    family.each do |name|
+      family.concat(@children[name])
+      part[:constraint] ? @checks[name] |= [part[:constraint]] : @defaults[name] = part[:default]
+    end
+  end
+
+  def exist!(object, *needs)
+    missing = needs.compact.select { |need| need.include?(':') } - @keys.to_a
+    raise Error, "#{object} needs #{missing.join(', ')}" if missing.any?
+  end
+end
