@@ -404,9 +404,9 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       let(:policy)    { %(CREATE POLICY "a" ON "public"."users"\n  USING ((SELECT public.gate()));) }
       let(:functions) { { 'one' => 'true', 'two' => 'true', 'gate' => 'public.one() AND public.two()' } }
 
-      def schema(policies: [policy], **changed)
+      def schema(policies: [policy], views: [], **changed)
         bodies = functions.merge(changed.transform_keys(&:to_s)).sort
-        dump(functions: bodies.map { |name, body| function(name, '', body).sub('integer', 'boolean') }, tables: users,
+        dump(functions: bodies.map { |name, body| function(name, '', body).sub('integer', 'boolean') }, tables: users, views:,
              policies: ['ALTER TABLE "public"."users" ENABLE ROW LEVEL SECURITY;', *policies])
       end
 
@@ -419,6 +419,14 @@ RSpec.describe BetterStructureSql::SchemaMerge do
         functions['gate'] = 'public.inner_gate()'
         functions['inner_gate'] = 'public.one() AND public.two()'
         expect_conflict(schema, schema(one: 'false'), schema(two: 'false'), 'function one()', 'function two()')
+      end
+
+      it 'is a conflict when one side changed a view the policy reads, and the other one another policy' do
+        reading = %(CREATE POLICY "b" ON "public"."users"\n  USING ((tenant IN ( SELECT mine.id FROM mine)));)
+        one, two = %w[1 2].map { |id| [view('mine', "#{id} AS id")] }
+
+        expect_conflict(schema(policies: [policy, reading], views: one), schema(policies: [policy, reading], views: two), schema(policies: [reading], views: one),
+                        'view mine', 'policy a on users')
       end
     end
 
@@ -503,6 +511,16 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       one, other = %w[a b].map { |name| "#{table(name, '"id" int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME "shared")')}\n" }
 
       expect_conflict("\n", one, other, 'table a', 'table b')
+    end
+
+    it 'is a conflict for two columns of one table whose sequences have one name' do
+      columns = %w[a b].map { |name| %("#{name}" int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME "shared")) }
+
+      expect_conflict(*[[], *columns.zip].map { |added| "#{table('t', '"id" int', *added)}\n" }, 'table t')
+    end
+
+    it 'is none for a function whose name has no letters' do
+      expect(merge("\n", "#{function('"!"')}\n", "#{table('t', '"id" int')}\n").conflicts).to eq([])
     end
 
     it 'is a conflict in MySQL also when it has other capitals' do
@@ -728,6 +746,13 @@ RSpec.describe BetterStructureSql::SchemaMerge do
   describe 'SQLite' do
     def dump(*tables) = "PRAGMA foreign_keys = ON;\n\n#{super(tables:)}"
 
+    it 'is a conflict when each side dropped one of two indexes with the same columns, in any order' do
+      with_index = ->(*indexes) { [dump(table('t', '"a" integer', '"b" integer')).chomp, *('-- Indexes' if indexes.any?), *indexes].join("\n\n").concat("\n") }
+      one, other = ['a, b', 'b, a'].map { |columns| "CREATE UNIQUE INDEX \"by_#{columns[0]}\" ON \"t\" (#{columns});" }
+
+      expect_conflict(with_index[one, other], with_index[one], with_index[other], 'index by_a on t', 'index by_b on t')
+    end
+
     it 'is a conflict when each side makes another column the primary key' do
       expect_conflict(dump(table('t', '"a" integer', '"b" integer')), dump(table('t', '"a" integer PRIMARY KEY', '"b" integer')),
                       dump(table('t', '"a" integer', '"b" integer PRIMARY KEY')), 'table t')
@@ -774,6 +799,15 @@ RSpec.describe BetterStructureSql::SchemaMerge do
         .to eq(dump(preamble:, tables:, indexes: [index('i', 't', 'id')]))
     end
 
+    it 'is in conflict as a whole when only one side has the line breaks of Windows: a string may hold one' do
+      base = dump(tables: [table('t', '"id" int')])
+      ours = dump(tables: [table('s', '"id" int'), table('t', '"id" int')]).gsub("\n", "\r\n")
+      theirs = dump(tables: [table('t', '"id" int', %("x" text DEFAULT 'a\nb'))])
+
+      expect([merge(base, ours, theirs), merge(base, theirs, ours)].map(&:conflicts)).to all(eq(['only one side has the line breaks of Windows']))
+      expect(merge(base, base.gsub("\n", "\r\n"), base).conflicts).to eq([])
+    end
+
     it 'has no blank lines before the titles when the dumps have none' do
       sections = { tables: [table('t', '"id" int')], indexes: [index('i', 't', 'id')], views: [view('v', 1)] }
       dumps = [sections.slice(:tables), sections.slice(:tables, :indexes), sections.slice(:tables, :views)].map { |part| dump(spacing: false, **part) }
@@ -788,7 +822,6 @@ RSpec.describe BetterStructureSql::SchemaMerge do
 
       expect(merged).to include("1,\r\n2").and include("\n);\n")
       expect(merge(*versions.map { |sql| sql.gsub(/\r?\n/, "\r\n") }).to_s).to eq(merged.gsub(/\r?\n/, "\r\n"))
-      expect(merge("\n", "#{table('t', '"id" int')}\n".gsub("\n", "\r\n"), base).to_s).to include("1,\r\n2")
     end
   end
 

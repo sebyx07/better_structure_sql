@@ -93,6 +93,9 @@ module BetterStructureSql
         @entries = @problem ? [] : read
       end
 
+      # @return [Boolean] Whether every line ends as on Windows, those of strings and functions too
+      def windows? = @windows
+
       # @param entries [Array<Entry>] Merged entries
       # @param other [Dump] The other side, which may be the one with the comment at the top of a file
       # @return [String]
@@ -107,8 +110,7 @@ module BetterStructureSql
       # @param text [String]
       # @return [String] The text with the line breaks of this file
       def with_line_breaks(text)
-        # The other side may have a string with a line break of Windows in it
-        @windows ? text.gsub(/(?<!\r)\n/, "\r\n") : text
+        windows? ? text.gsub("\n", "\r\n") : text
       end
 
       # @return [String, nil]

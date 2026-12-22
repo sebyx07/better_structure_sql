@@ -24,6 +24,8 @@ module BetterStructureSql
       # Types that matter to the other tables of an inheritance tree
       INHERITED = %w[table partition constraint index].freeze
       INDEX_ORDER = / (?:ASC|DESC|NULLS (?:FIRST|LAST))\b/
+      # Types that a policy can use, and that show other rows with another text
+      QUERIES = [*Names::ROUTINES, 'view', 'materialized view'].freeze
       # Types that decide together who sees which rows of a table
       ROW_SECURITY = ['policy', 'row level security', 'forced row level security'].freeze
       INHERITANCE = /\b(?:PARTITION OF|INHERITS \()\s*(#{SchemaDiff::ObjectKey::NAME}(?:, #{SchemaDiff::ObjectKey::NAME})*)/
@@ -213,7 +215,7 @@ module BetterStructureSql
 
       def related_names(entry)
         case entry.object.object_type
-        when 'table' then [entry.object.name, *entry.text.scan(INHERITANCE).flatten.flat_map { |names| names.split(', ') }]
+        when 'table' then [entry.object.name, *entry.text.scan(INHERITANCE).flatten.flat_map { |names| names.scan(/#{SchemaDiff::ObjectKey::NAME}/o) }]
         when 'partition' then entry.object.name.split(' on ')
         else []
         end
@@ -254,43 +256,44 @@ module BetterStructureSql
         end
       end
 
-      # The tables whose rows a statement can show or hide: a policy also does what the functions in it do, and those they call
+      # The tables whose rows a statement can show or hide: a policy also does what the functions and views
+      # in it do, and those they use
       def secured_tables(entry)
         case entry.object.object_type
         when *ROW_SECURITY then [table_of(entry)]
-        when *Names::ROUTINES
+        when *QUERIES
           name = Names.words_of(entry.object)
-          name.map { |word| policies.fetch(word, []) }.min_by(&:size).select { |_table, words| name <= words }.map(&:first).uniq
+          name.map { |word| policies.fetch(word, []) }.min_by(&:size).to_a.select { |_table, words| name <= words }.map(&:first).uniq
         else []
         end
       end
 
-      # @return [Hash<String, Array<Array(Set, Set)>>] Word => table and words of the policies that hold it, or call a function that does
+      # @return [Hash<String, Array<Array(Set, Set)>>] Word => table and words of the policies that hold it, or use a function or view that does
       def policies
         @policies ||= [@lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, policies|
           next unless entry.object.object_type == 'policy'
 
-          policy = [table_of(entry), with_called(Names.words(entry.text))]
+          policy = [table_of(entry), with_used(Names.words(entry.text))]
           policy.last.each { |word| (policies[word] ||= []) << policy }
         end
       end
 
-      # The words of a statement and of all functions it calls
-      def with_called(words)
+      # The words of a statement and of all functions and views it uses
+      def with_used(words)
         queue = words.to_a
         queue.each do |word|
-          routines.fetch(word, []).each { |name, inner| inner.each { |other| queue << other if words.add?(other) } if name <= words }
+          queries.fetch(word, []).each { |name, inner| inner.each { |other| queue << other if words.add?(other) } if name <= words }
         end
         words
       end
 
-      # @return [Hash<String, Array<Array(Set, Set)>>] Word => name and words of the routines with that word in their name
-      def routines
-        @routines ||= [@lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, routines|
-          next unless Names::ROUTINES.include?(entry.object.object_type)
+      # @return [Hash<String, Array<Array(Set, Set)>>] Word => name and words of the functions and views with that word in their name
+      def queries
+        @queries ||= [@lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, queries|
+          next unless QUERIES.include?(entry.object.object_type)
 
-          routine = [Names.words_of(entry.object), Names.words(entry.text)]
-          routine.first.each { |word| (routines[word] ||= []) << routine }
+          query = [Names.words_of(entry.object), Names.words(entry.text)]
+          query.first.each { |word| (queries[word] ||= []) << query }
         end
       end
 
@@ -299,9 +302,9 @@ module BetterStructureSql
       # 7. Each side dropped another one of two indexes on the same columns, and may count on the one it kept, as a
       # foreign key does. MySQL only needs one that starts with its columns
       def equal_indexes
-        columns = @dialect == :mysql ? /\([^,)]*/ : /\(.*/m
+        columns = @dialect == :mysql ? /\([^,)]*/ : /\(.*/m # those of a foreign key may stand in another order
         ours, theirs = @own.map do |side|
-          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [table_of(entry), entry.text[columns].to_s.gsub(INDEX_ORDER, '')] }
+          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [table_of(entry), Names.words(entry.text[columns].to_s.gsub(INDEX_ORDER, ''))] }
         end
         (ours.keys & theirs.keys).each do |index|
           [*ours[index], *theirs[index]].each { |entry| dispute(entry, 'the other side dropped an equal one') }

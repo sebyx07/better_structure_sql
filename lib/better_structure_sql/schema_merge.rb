@@ -57,7 +57,7 @@ module BetterStructureSql
     private
 
     def merge
-      problem = @dumps.filter_map(&:problem).first
+      problem = @dumps.filter_map(&:problem).first || different_line_breaks
       return whole_file(problem) if problem
 
       lists = ThreeWay.new(*@dumps.map(&:entries))
@@ -67,6 +67,12 @@ module BetterStructureSql
       tables = merge_tables(order.reject { |key| disputes.key?(key) }.map { |key| lists.versions(key) })
       entries = order.filter_map { |key| merge_entry(*lists.versions(key), disputes[key], tables[key]) }
       @dumps[1].render(entries, other: @dumps[2])
+    end
+
+    # Those in a string or a function are a part of the schema, and nobody can tell which ones are meant
+    def different_line_breaks
+      _base, ours, theirs = @dumps
+      'only one side has the line breaks of Windows' if ours.windows? != theirs.windows? && ours.sql != theirs.sql
     end
 
     # In a real database all tables have the columns of one side before those of the other

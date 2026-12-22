@@ -325,8 +325,8 @@ RSpec.describe BetterStructureSql::SchemaMerge do
   end
 
   def loads?(sql)
-    views = sql.scan(/VIEW \W(\w+)\W AS\nSELECT .*? AS x(?: FROM (.*))?;/).map { |name, reads| [name, reads.to_s.scan(/view_\w+/)] }
-    views.each_with_index.all? { |(_, reads), index| (reads - views.first(index).map(&:first)).empty? }
+    created = sql.scan(/^CREATE (?:TABLE IF NOT EXISTS|OR REPLACE VIEW) \W(\w+)\W(?: AS\nSELECT .*? AS x(?: FROM (.*))?;)?/)
+    created.each_with_index.all? { |(_, reads), index| (reads.to_s.scan(/(?:view|table)_\w+/) - created.first(index).map(&:first)).empty? }
   end
 
   %i[postgresql mysql sqlite].each do |dialect|
