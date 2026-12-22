@@ -76,6 +76,7 @@ RSpec.describe 'better_structure_sql rake tasks' do
     it 'defines its tasks also when the application has added something to one of them before' do
       Rake.application = Rake::Application.new
       Rake::Task.define_task('db:schema:dump_better') { nil }
+      Rake::Task.define_task(:report, &:itself) # has no source location
       load rake_file
 
       expect(Rake::Task.tasks.map { |task| [task.name, task.actions.size] }).to include(['db:schema:dump_better', 2], ['db:schema:load_better', 1])

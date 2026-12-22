@@ -84,7 +84,8 @@ module BetterStructureSql
                   "this is #{database_version}. Upgrade the sqlite3 gem or the SQLite library it uses."
           end
 
-          connection.select_values(SHADOW_TABLES_SQL) - content_tables(virtual_tables.map(&:last))
+          content_tables = content_tables(virtual_tables.map(&:last))
+          connection.select_values(SHADOW_TABLES_SQL).reject { |name| content_tables.any? { |content| content.casecmp?(name) } }
         end
 
         # The tables full text search indexes from outside: fts5(title, content='docs_content'). SQLite tells shadow

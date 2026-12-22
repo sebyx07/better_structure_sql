@@ -139,7 +139,7 @@ ALTER TABLE tables_late_child ALTER id SET DEFAULT tables_late_child_highest();
 
 -- What a child keeps although its parent lost it with the column. PostgreSQL still marks it as inherited
 CREATE TABLE tables_dropped_parent (a integer, b integer NOT NULL CONSTRAINT tables_dropped_positive CHECK (b > 0));
-CREATE TABLE tables_dropped_other (b integer);
+CREATE TABLE tables_dropped_other (b integer CONSTRAINT tables_dropped_positive CHECK (b > 0) NO INHERIT);
 CREATE TABLE tables_dropped_child (b integer DEFAULT 1) INHERITS (tables_dropped_parent);
 CREATE TABLE tables_dropped_grandchild () INHERITS (tables_dropped_child);
 CREATE TABLE tables_dropped_two () INHERITS (tables_dropped_parent, tables_dropped_other);

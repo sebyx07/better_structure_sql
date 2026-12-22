@@ -81,7 +81,7 @@ module BetterStructureSql
           identity = ->(constraint) { constraint.values_at(:type, constraint[:type] == :not_null ? :columns : :name) }
 
           parents.each do |oid, list|
-            given = list.flat_map { |parent| constraints.fetch(parent[:oid], []) }.to_set(&identity)
+            given = list.flat_map { |parent| constraints.fetch(parent[:oid], []) }.reject { |constraint| constraint[:no_inherit] }.to_set(&identity)
             constraints.fetch(oid, []).each do |constraint|
               constraint.merge!(inherited: false, local: true) if constraint[:inherited] && given.exclude?(identity[constraint])
             end
