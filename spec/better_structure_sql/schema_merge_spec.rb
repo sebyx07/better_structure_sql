@@ -404,7 +404,14 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       policy = %(CREATE POLICY "a" ON "public"."users"\n  USING (f());)
 
       expect_conflict(dump(functions: [function('f')], tables: users), dump(functions: [function('f', '', '2')], tables: users),
-                      dump(functions: [function('f')], tables: users, policies: [policy]), 'policy a on users')
+                      dump(functions: [function('f')], tables: users, policies: [policy]), 'policy a on users', 'function f()')
+    end
+
+    it 'is a conflict when each side changed another function of one policy' do
+      functions = ->(a, b) { [function('a', '', a), function('b', '', b)] }
+      policies = [%(CREATE POLICY "a" ON "public"."users"\n  USING ((a() AND b()));)]
+
+      expect_conflict(*[%w[1 1], %w[2 1], %w[1 2]].map { |bodies| dump(functions: functions[*bodies], tables: users, policies:) }, 'function a()', 'function b()')
     end
 
     it 'is not one when both changed it alike, or for different tables' do
@@ -482,6 +489,12 @@ RSpec.describe BetterStructureSql::SchemaMerge do
                       'table t', 'index u on t')
       expect_conflict("#{table('t', '"a" int')}\n", "#{table('t', '"a" int', 'CONSTRAINT "c" CHECK (a > 0)')}\n", "#{table('t', '"a" int')}\n\n#{foreign_key('c', 't', 'a', 'u(id)')}\n",
                       'table t', 'foreign key c on t')
+    end
+
+    it 'is a conflict for the named sequences of two identity columns' do
+      one, other = %w[a b].map { |name| "#{table(name, '"id" int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME "shared")')}\n" }
+
+      expect_conflict("\n", one, other, 'table a', 'table b')
     end
 
     it 'is a conflict in MySQL also when it has other capitals' do
@@ -672,6 +685,16 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       expect(merge(base, tables[%w[id a x b], %w[id a b]], tables[%w[id b], %w[id a b]]).to_s).to eq(tables[%w[id x b], %w[id a b]])
     end
 
+    it 'is a conflict when each side renamed another column to the same name, and moved it' do
+      expect_conflict(*[%w[id a b c], %w[id b c x], %w[id a c x]].map { |names| "#{table('t', *names.map { |name| "`#{name}` int" }).tr('"', '`')}\n" }, 'table t')
+    end
+
+    it 'is a conflict when each side dropped one of two indexes that a foreign key can use' do
+      indexes = %w[a b].map { |name| index(name, 't', "id, #{name}") }
+
+      expect_conflict(dump('t', indexes:), dump('t', indexes: indexes.first(1)), dump('t', indexes: indexes.last(1)), 'index a on t', 'index b on t')
+    end
+
     it 'keeps a routine together with the settings it was created under' do
       routine = lambda do |name, mode = 'ANSI_QUOTES'|
         "SET @saved_sql_mode = @@sql_mode, sql_mode = '#{mode}';\nCREATE PROCEDURE `#{name}`()\nBEGIN\n  SELECT 1;\nEND;\nSET sql_mode = @saved_sql_mode;"
@@ -755,6 +778,7 @@ RSpec.describe BetterStructureSql::SchemaMerge do
 
       expect(merged).to include("1,\r\n2").and include("\n);\n")
       expect(merge(*versions.map { |sql| sql.gsub(/\r?\n/, "\r\n") }).to_s).to eq(merged.gsub(/\r?\n/, "\r\n"))
+      expect(merge("\n", "#{table('t', '"id" int')}\n".gsub("\n", "\r\n"), base).to_s).to include("1,\r\n2")
     end
   end
 

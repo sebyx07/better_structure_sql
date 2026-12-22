@@ -131,7 +131,7 @@ module BetterStructureSql
       end
 
       def new_names(side, entry)
-        return constraint_names(side, entry) + own_name(side, entry) if entry.object.object_type == 'table'
+        return constraint_names(side, entry) + sequence_names(side, entry) + own_name(side, entry) if entry.object.object_type == 'table'
 
         own_name(side, entry)
       end
@@ -161,6 +161,14 @@ module BetterStructureSql
         side.new_elements(entry).reject(&:column?).flat_map do |element|
           namespaces = [Names.words(entry.object.name), *([NAMESPACES.fetch(@dialect)[namespace]] if element.text.match?(pattern))]
           namespaces.map { |names| [names, (element.name || "#{Names.bare(entry.object)}_pkey").downcase] }
+        end
+      end
+
+      # PostgreSQL: the sequence of an identity column, when it was given a name
+      def sequence_names(side, entry)
+        side.new_elements(entry).filter_map do |element|
+          name = element.text[/\bSEQUENCE NAME (#{SchemaDiff::ObjectKey::NAME})/o, 1] if @dialect == :postgresql && element.column?
+          [NAMESPACES.fetch(@dialect).first, SchemaDiff::ObjectKey.unquoted(name).downcase] if name
         end
       end
 
@@ -236,19 +244,44 @@ module BetterStructureSql
       # equal policies that each side dropped, for example: together they would leave none
       def same_row_security
         ours, theirs = @own.map do |side|
-          entries = [*side.removed, *side.added, *side.changed.map(&:last)].select { |entry| ROW_SECURITY.include?(entry.object.object_type) }
-          entries.group_by { |entry| Names.words(entry.object.name.split(' on ').last) }
+          [*side.removed, *side.added, *side.changed.map(&:last)].each_with_object({}) do |entry, tables|
+            secured_tables(entry).each { |table| (tables[table] ||= []) << entry }
+          end
         end
         (ours.keys & theirs.keys).each do |table|
-          [*ours[table], *theirs[table]].each { |entry| dispute(entry, 'both sides changed the row level security of its table') }
+          [*ours[table], *theirs[table]].each { |entry| dispute(entry, 'both sides changed who sees which rows of one table') }
         end
       end
 
+      # The tables whose rows a statement can show or hide: a policy also does what the functions in it do
+      def secured_tables(entry)
+        case entry.object.object_type
+        when *ROW_SECURITY then [table_of(entry)]
+        when *Names::ROUTINES
+          name = Names.words_of(entry.object)
+          name.map { |word| policies.fetch(word, []) }.min_by(&:size).select { |_table, words| name <= words }.map(&:first).uniq
+        else []
+        end
+      end
+
+      # @return [Hash<String, Array<Array(Set, Set)>>] Word => table and words of the policies that hold it
+      def policies
+        @policies ||= [@lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, policies|
+          next unless entry.object.object_type == 'policy'
+
+          policy = [table_of(entry), Names.words(entry.text)]
+          policy.last.each { |word| (policies[word] ||= []) << policy }
+        end
+      end
+
+      def table_of(entry) = Names.words(entry.object.name.split(' on ').last)
+
       # 7. Each side dropped another one of two indexes on the same columns, and may count on the one it kept, as a
-      # foreign key does
+      # foreign key does. MySQL only needs one that starts with its columns
       def equal_indexes
+        columns = @dialect == :mysql ? /\([^,)]*/ : /\(.*/m
         ours, theirs = @own.map do |side|
-          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [entry.object.name.split(' on ').last, entry.text[/\(.*/m]] }
+          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [table_of(entry), entry.text[columns]] }
         end
         (ours.keys & theirs.keys).each do |index|
           [*ours[index], *theirs[index]].each { |entry| dispute(entry, 'the other side dropped an equal one') }

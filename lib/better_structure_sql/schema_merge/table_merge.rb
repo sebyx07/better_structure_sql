@@ -53,7 +53,7 @@ module BetterStructureSql
 
       def merge_elements
         order = @lists.order
-        return if order.nil? || unclear_place? || sides.any? { |side, other| new_name_for_old?(side, other) || moved_and_added?(side, other) }
+        return if order.nil? || unclear_place? || two_renamed_to_one? || sides.any? { |side, other| new_name_for_old?(side, other) || moved_and_added?(side, other) }
 
         elements = order.filter_map { |key| merge_element(*@lists.versions(key)) }
         return if elements.include?(:conflict) || !columns.map(&:key).intersect?(elements.map(&:key))
@@ -107,6 +107,12 @@ module BetterStructureSql
       def unclear_place?
         places = sides.first.map { |side| @lists.news(side).select { |_place, elements| elements.first.column? }.keys }
         places.reduce(:&).any? { |place| place != columns.last.key && (place.nil? || @lists.base.key?(place)) }
+      end
+
+      # A new column of both sides may be another old one on each
+      def two_renamed_to_one?
+        gone = sides.first.map { |side| columns.map(&:key) - side.keys }
+        gone.permutation(2).all? { |one, other| (one - other).any? } && sides.first.map(&:keys).reduce(:&).any? { |key| key.first == :column && !@lists.base.key?(key) }
       end
 
       # A new column where an old one was may be the old one under another name, and so may any new constraint, or one

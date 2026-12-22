@@ -107,7 +107,8 @@ module BetterStructureSql
       # @param text [String]
       # @return [String] The text with the line breaks of this file
       def with_line_breaks(text)
-        @windows ? text.gsub("\n", "\r\n") : text
+        # The other side may have a string with a line break of Windows in it
+        @windows ? text.gsub(/(?<!\r)\n/, "\r\n") : text
       end
 
       # @return [String, nil]

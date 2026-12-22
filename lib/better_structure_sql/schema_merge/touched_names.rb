@@ -57,8 +57,7 @@ module BetterStructureSql
         when 'index' then [named(old), *indexed_columns(old).map { |touched| @dialect == :mysql ? touched.with(only: [*touched.only, 'table']) : touched }]
         when 'table' then new && !@changes.taken_over?(old) ? taken_elements(old, new) : [named(old)]
         when 'type' then new && labels(old).any? && labels(old) == labels(new) & labels(old) ? [] : [named(old)]
-        # Who sees which rows depends on what a function does, everything else only on its signature
-        when *Names::ROUTINES then [new && old.text[SIGNATURE] && old.text[SIGNATURE] == new.text[SIGNATURE] ? named(old).with(only: ['policy']) : named(old)]
+        when *Names::ROUTINES then new && old.text[SIGNATURE] && old.text[SIGNATURE] == new.text[SIGNATURE] ? [] : [named(old)]
         when *NAMED then [named(old)]
         else []
         end

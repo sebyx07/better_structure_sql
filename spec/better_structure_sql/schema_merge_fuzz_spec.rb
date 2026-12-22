@@ -285,7 +285,8 @@ RSpec.describe BetterStructureSql::SchemaMerge do
   # drops it and adds the same under the new name. The dumps are equal there, and no database runs both. What
   # one of them did to such objects is enough then.
   def without_same_by_other_means(base, ours, theirs)
-    after = [ours, theirs].map { |changes| base.after(*changes).objects }
+    # Two hashes are equal whatever the order of their keys is, two tables are not
+    after = [ours, theirs].map { |changes| base.after(*changes).objects.transform_values { |object| [object, object[:columns].to_a] } }
     both = [ours, theirs].map { |changes| changes.flat_map { |change| subjects(*change) } }.reduce(:&)
     alike, rest = [ours, theirs].map { |changes| changes.partition { |change| subjects(*change).intersect?(both) } }.transpose
     # A table one of them renamed and the other one dropped is gone on both sides, but the new one is not
