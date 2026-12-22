@@ -400,18 +400,26 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       end
     end
 
-    it 'depends on what the functions of a policy do' do
-      policy = %(CREATE POLICY "a" ON "public"."users"\n  USING (f());)
+    describe 'with functions in a policy' do
+      let(:policy)    { %(CREATE POLICY "a" ON "public"."users"\n  USING ((SELECT public.gate()));) }
+      let(:functions) { { 'one' => 'true', 'two' => 'true', 'gate' => 'public.one() AND public.two()' } }
 
-      expect_conflict(dump(functions: [function('f')], tables: users), dump(functions: [function('f', '', '2')], tables: users),
-                      dump(functions: [function('f')], tables: users, policies: [policy]), 'policy a on users', 'function f()')
-    end
+      def schema(policies: [policy], **changed)
+        bodies = functions.merge(changed.transform_keys(&:to_s)).sort
+        dump(functions: bodies.map { |name, body| function(name, '', body).sub('integer', 'boolean') }, tables: users,
+             policies: ['ALTER TABLE "public"."users" ENABLE ROW LEVEL SECURITY;', *policies])
+      end
 
-    it 'is a conflict when each side changed another function of one policy' do
-      functions = ->(a, b) { [function('a', '', a), function('b', '', b)] }
-      policies = [%(CREATE POLICY "a" ON "public"."users"\n  USING ((a() AND b()));)]
+      it 'is a conflict when one side adds the policy and the other one changes what it calls' do
+        expect_conflict(schema(policies: []), schema(policies: [], gate: 'true'), schema, 'policy a on users', 'function gate()')
+      end
 
-      expect_conflict(*[%w[1 1], %w[2 1], %w[1 2]].map { |bodies| dump(functions: functions[*bodies], tables: users, policies:) }, 'function a()', 'function b()')
+      it 'is a conflict when each side changed another check, also behind a function between them' do
+        expect_conflict(schema, schema(one: 'false'), schema(two: 'false'), 'function one()', 'function two()')
+        functions['gate'] = 'public.inner_gate()'
+        functions['inner_gate'] = 'public.one() AND public.two()'
+        expect_conflict(schema, schema(one: 'false'), schema(two: 'false'), 'function one()', 'function two()')
+      end
     end
 
     it 'is not one when both changed it alike, or for different tables' do
@@ -690,9 +698,11 @@ RSpec.describe BetterStructureSql::SchemaMerge do
     end
 
     it 'is a conflict when each side dropped one of two indexes that a foreign key can use' do
-      indexes = %w[a b].map { |name| index(name, 't', "id, #{name}") }
+      indexes = ['account_id', 'account_id, id'].each_with_index.map { |columns, number| index("i#{number}", 'users', columns) }
+      foreign_keys = [foreign_key('fk', 'users', '`account_id`', '`accounts` (`id`)')]
+      versions = [indexes, indexes.first(1), indexes.last(1)].map { |list| dump('accounts', 'users', indexes: list, foreign_keys:) }
 
-      expect_conflict(dump('t', indexes:), dump('t', indexes: indexes.first(1)), dump('t', indexes: indexes.last(1)), 'index a on t', 'index b on t')
+      expect_conflict(*versions, 'index i0 on users', 'index i1 on users')
     end
 
     it 'keeps a routine together with the settings it was created under' do

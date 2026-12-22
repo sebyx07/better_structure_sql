@@ -23,6 +23,7 @@ module BetterStructureSql
 
       # Types that matter to the other tables of an inheritance tree
       INHERITED = %w[table partition constraint index].freeze
+      INDEX_ORDER = / (?:ASC|DESC|NULLS (?:FIRST|LAST))\b/
       # Types that decide together who sees which rows of a table
       ROW_SECURITY = ['policy', 'row level security', 'forced row level security'].freeze
       INHERITANCE = /\b(?:PARTITION OF|INHERITS \()\s*(#{SchemaDiff::ObjectKey::NAME}(?:, #{SchemaDiff::ObjectKey::NAME})*)/
@@ -253,7 +254,7 @@ module BetterStructureSql
         end
       end
 
-      # The tables whose rows a statement can show or hide: a policy also does what the functions in it do
+      # The tables whose rows a statement can show or hide: a policy also does what the functions in it do, and those they call
       def secured_tables(entry)
         case entry.object.object_type
         when *ROW_SECURITY then [table_of(entry)]
@@ -264,13 +265,32 @@ module BetterStructureSql
         end
       end
 
-      # @return [Hash<String, Array<Array(Set, Set)>>] Word => table and words of the policies that hold it
+      # @return [Hash<String, Array<Array(Set, Set)>>] Word => table and words of the policies that hold it, or call a function that does
       def policies
         @policies ||= [@lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, policies|
           next unless entry.object.object_type == 'policy'
 
-          policy = [table_of(entry), Names.words(entry.text)]
+          policy = [table_of(entry), with_called(Names.words(entry.text))]
           policy.last.each { |word| (policies[word] ||= []) << policy }
+        end
+      end
+
+      # The words of a statement and of all functions it calls
+      def with_called(words)
+        queue = words.to_a
+        queue.each do |word|
+          routines.fetch(word, []).each { |name, inner| inner.each { |other| queue << other if words.add?(other) } if name <= words }
+        end
+        words
+      end
+
+      # @return [Hash<String, Array<Array(Set, Set)>>] Word => name and words of the routines with that word in their name
+      def routines
+        @routines ||= [@lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, routines|
+          next unless Names::ROUTINES.include?(entry.object.object_type)
+
+          routine = [Names.words_of(entry.object), Names.words(entry.text)]
+          routine.first.each { |word| (routines[word] ||= []) << routine }
         end
       end
 
@@ -281,7 +301,7 @@ module BetterStructureSql
       def equal_indexes
         columns = @dialect == :mysql ? /\([^,)]*/ : /\(.*/m
         ours, theirs = @own.map do |side|
-          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [table_of(entry), entry.text[columns]] }
+          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [table_of(entry), entry.text[columns].to_s.gsub(INDEX_ORDER, '')] }
         end
         (ours.keys & theirs.keys).each do |index|
           [*ours[index], *theirs[index]].each { |entry| dispute(entry, 'the other side dropped an equal one') }
