@@ -28,6 +28,17 @@ RSpec.describe BetterStructureSql::ZipGenerator do
     body + directory + "PK\x05\x06".b + [0, 0, entries.size, entries.size, directory.bytesize, body.bytesize, 0].pack('v4V2v')
   end
 
+  def undeflatable_zip
+    zip = raw_zip(name: 'a.sql', data: 'CREATE TABLE a ();')
+    zip.tap { zip.setbyte(zip.index('a.sql') + 'a.sql'.bytesize, 0xff) } # An invalid deflate block type
+  end
+
+  def altered_zip
+    zip = raw_zip(name: 'a.sql', data: 'CREATE TABLE a ();')
+    checksum = [Zlib.crc32('CREATE TABLE a ();')].pack('V')
+    zip.gsub(checksum, [Zlib.crc32('CREATE TABLE b ();')].pack('V'))
+  end
+
   def files_in(directory)
     Dir.glob('**/*', File::FNM_DOTMATCH, base: directory)
        .select { |name| File.file?(File.join(directory, name)) }
@@ -137,12 +148,11 @@ RSpec.describe BetterStructureSql::ZipGenerator do
       expect(File.size(File.join(target_dir, 'a.sql'))).to be <= 1_000
     end
 
-    it 'reports an entry that does not inflate' do
-      zip = raw_zip(name: 'a.sql', data: 'CREATE TABLE a ();')
-      zip.setbyte(zip.index('a.sql') + 'a.sql'.bytesize, 0xff) # An invalid deflate block type
-
-      expect { described_class.extract_to_directory(zip, target_dir) }
-        .to raise_error(described_class::ZipError, /Invalid ZIP archive: a\.sql is damaged/)
+    it 'reports an entry that does not inflate, and one with other bytes than were stored' do
+      [undeflatable_zip, altered_zip].each do |zip|
+        expect { described_class.extract_to_directory(zip, target_dir) }
+          .to raise_error(described_class::ZipError, /Invalid ZIP archive: a\.sql is damaged/)
+      end
     end
   end
 
@@ -157,6 +167,19 @@ RSpec.describe BetterStructureSql::ZipGenerator do
 
     it 'accepts bytes that Ruby takes for UTF-8, as File.read returns them' do
       expect { described_class.validate_zip!(zip.force_encoding(Encoding::UTF_8)) }.not_to raise_error
+    end
+
+    it 'refuses a damaged file, which only shows when it is read' do
+      [undeflatable_zip, altered_zip].each do |zip|
+        expect { described_class.validate_zip!(zip) }.to raise_error(described_class::ZipError, /a\.sql is damaged/)
+      end
+    end
+
+    it 'stops reading at the uncompressed size limit' do
+      stub_const("#{described_class}::MAX_UNCOMPRESSED_SIZE", 1_000)
+
+      expect { described_class.validate_zip!(raw_zip(name: 'a.sql', data: 'x' * 5_000, declared_size: 1)) }
+        .to raise_error(described_class::ZipError, /too large|damaged/)
     end
 
     it 'refuses an unsafe entry, so that it is never offered for download' do

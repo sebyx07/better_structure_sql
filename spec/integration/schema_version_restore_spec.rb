@@ -136,11 +136,34 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
     expect(connection.views).to include('bss_restore_one', 'bss_restore_two')
   end
 
-  it 'restores a multi-file version whose archive is damaged' do
+  # Up to 0.3.1 the text was the files as they are, joined by an empty line: here two views that make one invalid statement
+  it 'restores a version of an earlier release whose files do not end their last statement' do
+    FileUtils.mkdir_p(temp_dir.join('db/schema/30_custom'))
+    temp_dir.join('db/schema/30_custom/a.sql').write('CREATE VIEW bss_restore_one AS SELECT 1 AS n')
+    temp_dir.join('db/schema/30_custom/b.sql').write('CREATE VIEW bss_restore_two AS SELECT 2 AS n')
     version = dump_and_store('db/schema')
-    version.update_columns(zip_archive: version.zip_archive[0, 200])
-    drift_from_stored_schema
+    content = BetterStructureSql::SchemaLoader.sql_files(temp_dir.join('db/schema')).map { |file| temp_dir.join('db/schema', file).read }.join("\n\n")
+    version.update!(content:, content_hash: Digest::MD5.hexdigest(content))
 
+    BetterStructureSql::SchemaVersions.restore(version)
+
+    expect(connection.views).to include('bss_restore_one', 'bss_restore_two')
+  end
+
+  it 'refuses a multi-file version with an unusable archive before the purge, and says how to restore its text' do
+    version = dump_and_store('db/schema')
+    drift_from_stored_schema
+    without_sql = BetterStructureSql::ZipGenerator.create_from_file_map('structure.txt' => 'notes')
+
+    [version.zip_archive[0, 200], without_sql].each do |zip_archive|
+      version.update!(zip_archive:)
+
+      expect { BetterStructureSql::SchemaVersions.restore(version) }
+        .to raise_error(BetterStructureSql::SchemaVersionError, /archive of schema version #{version.id} is damaged.*The database was not changed.*update!\(zip_archive: nil\)/)
+      expect(connection.select_values('SELECT title FROM bss_restore_posts')).to eq(['lost'])
+    end
+
+    version.update!(zip_archive: nil)
     restore(version)
 
     expect(connection.tables).to include('bss_restore_posts')

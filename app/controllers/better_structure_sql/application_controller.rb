@@ -113,8 +113,10 @@ module BetterStructureSql
     # pages, and API-only applications, which lack the middleware, send it too
     def send_own_security_policy
       # The views ask the request for the nonce. The application's generator may be
-      # missing, or built on the session id, which is empty before the first login
+      # missing, or built on the session id, which is empty before the first login.
+      # A middleware may have called it already, and the request keeps the result
       request.content_security_policy_nonce_generator = ->(_request) { SecureRandom.base64(16) }
+      request.delete_header(ActionDispatch::ContentSecurityPolicy::Request::NONCE)
       nonce = request.content_security_policy_nonce
 
       response.headers['Content-Security-Policy'] =

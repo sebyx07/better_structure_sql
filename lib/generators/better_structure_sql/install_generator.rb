@@ -26,6 +26,8 @@ module BetterStructureSql
       #
       # @return [void]
       def create_initializer
+        return say_status(:keep, "#{INITIALIZER} (edited)", :yellow) if behavior == :revoke && edited_initializer?
+
         copy_file 'better_structure_sql.rb', INITIALIZER, skip: true
       end
 
@@ -44,12 +46,21 @@ module BetterStructureSql
         say "\nNext:"
         say '  bin/rails db:migrate       # migrates, then writes the schema dump'
         say '  bin/rails db:test:prepare  # loads that dump into the test database'
-        return unless File.exist?(File.join(destination_root, 'db/schema.rb'))
+        # An edited initializer may leave the schema to Rails, or name db/schema.rb itself
+        return if edited_initializer? || !File.exist?(File.join(destination_root, 'db/schema.rb'))
 
         say "\nWith replace_default_dump on, Rails no longer reads db/schema.rb: delete it once both commands pass."
       end
 
       private
+
+      # @return [Boolean] Whether the initializer is another one than this generator writes, with or without --schema-versions
+      def edited_initializer?
+        initializer = File.join(destination_root, INITIALIZER)
+        template = File.read(File.join(self.class.source_root, 'better_structure_sql.rb'))
+        written = [template, template.sub("# #{ENABLE_SCHEMA_VERSIONS}", ENABLE_SCHEMA_VERSIONS)]
+        File.exist?(initializer) && written.exclude?(File.read(initializer))
+      end
 
       # An initializer that was kept may be written in any way: change only the line of the template
       def enable_schema_versions

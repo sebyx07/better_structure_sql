@@ -58,15 +58,20 @@ module BetterStructureSql
         remaining_bytes = MAX_UNCOMPRESSED_SIZE
 
         entries.each do |entry|
-          remaining_bytes -= extract_entry(entry, File.join(target_dir, entry.name), remaining_bytes)
+          path = File.join(target_dir, entry.name)
+          FileUtils.mkdir_p(File.dirname(path))
+          File.open(path, 'wb') do |file|
+            remaining_bytes -= inflate(entry, remaining_bytes) { |chunk| file.write(chunk) }
+          end
         end
       end
 
-      # Validate ZIP safety (prevent ZIP bombs and entries that extract outside the target)
+      # Validate that an archive can be extracted: safe names, within the limits, every file undamaged
       # @param zip_binary [String] ZIP file binary data
       # @raise [ZipError] if the ZIP is unreadable, exceeds the safety limits or contains an unsafe entry
       def validate_zip!(zip_binary)
-        safe_entries(zip_binary)
+        remaining_bytes = MAX_UNCOMPRESSED_SIZE
+        safe_entries(zip_binary).each { |entry| remaining_bytes -= inflate(entry, remaining_bytes) }
         nil
       end
 
@@ -127,25 +132,26 @@ module BetterStructureSql
         entries.find { |entry| directories.include?(entry.name.b) }
       end
 
-      # Write one entry, trusting the bytes actually decompressed rather than the declared size
-      # @return [Integer] Bytes written
+      # Read one entry, trusting the bytes actually decompressed rather than the declared size
+      # @yieldparam chunk [String] The next bytes of the file
+      # @return [Integer] Size of the file
       # @raise [ZipError] if the entry is damaged or inflates past the remaining byte budget
-      def extract_entry(entry, path, remaining_bytes)
-        FileUtils.mkdir_p(File.dirname(path))
-        written = 0
+      def inflate(entry, remaining_bytes)
+        size = checksum = 0
 
-        File.open(path, 'wb') do |file|
-          entry.get_input_stream do |stream|
-            while (chunk = stream.read(EXTRACT_CHUNK_SIZE))
-              written += chunk.bytesize
-              raise_too_large if written > remaining_bytes
+        entry.get_input_stream do |stream|
+          while (chunk = stream.read(EXTRACT_CHUNK_SIZE))
+            size += chunk.bytesize
+            raise_too_large if size > remaining_bytes
 
-              file.write(chunk)
-            end
+            checksum = Zlib.crc32(chunk, checksum)
+            yield chunk if block_given?
           end
         end
+        # rubyzip does not compare it
+        raise ZipError, "Invalid ZIP archive: #{entry.name} is damaged (wrong checksum)" if checksum != entry.crc
 
-        written
+        size
       rescue Zip::Error, Zlib::Error => e
         raise ZipError, "Invalid ZIP archive: #{entry.name} is damaged (#{e.message})"
       end

@@ -20,7 +20,7 @@
     </ol>
   </div>
 <% else %>
-  <%= form_with url: compare_schema_versions_path, method: :get do %>
+  <%= form_with url: compare_schema_versions_path, method: :get, local: true do %>
     <div class="toolbar">
       <h1>Schema versions</h1>
       <span class="muted">Total: <%= number_with_delimiter(@total_count) %></span>

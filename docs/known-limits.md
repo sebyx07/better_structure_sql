@@ -90,6 +90,7 @@ Use the same major version in development, CI and production, and none of this s
 - SQLite stores Rails' query log tags (`config.active_record.query_log_tags_enabled`) inside the text of indexes and views, so they show up in the dump: `/*application='Blog'*/`.
 - PostgreSQL: a default of type `money` is printed in the server's own currency format (`lc_monetary`), so it differs between servers with another locale.
 - A schema with more than 65,534 objects cannot be stored as a schema version in the one-file-per-object layout.
+- The web UI and `db:schema:history` read stored versions in the dialect of the database that stores them. Versions of a MySQL schema stored in PostgreSQL are compared as PostgreSQL, which misses changes such as the order of triggers.
 - With `config.active_record.table_name_prefix` or `_suffix` set, schema versions cannot be stored: the generated migration creates the table with the prefix, and the gem looks for it without.
 - Two dumps into one directory at the same time wait for each other, except on Windows: there they can remove each other's files. The next dump repairs that.
 - A `COMMIT` in a hand-written PostgreSQL file is obeyed: what comes before it stays when the load fails later.

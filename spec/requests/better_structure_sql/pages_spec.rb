@@ -94,6 +94,16 @@ RSpec.describe 'BetterStructureSql pages', type: :request do
       expect(form.css('input').pluck('aria-label')).to all(be_present)
     end
 
+    it 'compares without a script, also in a host whose forms Rails UJS sends' do
+      default = ActionView::Helpers::FormHelper.form_with_generates_remote_forms
+      ActionView::Helpers::FormHelper.form_with_generates_remote_forms = true
+      2.times { create(:schema_version) }
+      visit('')
+      expect(page.at_css('form').key?('data-remote')).to be(false)
+    ensure
+      ActionView::Helpers::FormHelper.form_with_generates_remote_forms = default
+    end
+
     it 'has nothing to compare a single version with' do
       create(:schema_version)
       visit('')

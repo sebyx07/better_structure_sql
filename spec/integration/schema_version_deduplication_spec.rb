@@ -58,6 +58,18 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       expect(BetterStructureSql::SchemaVersion.count).to eq(1) # Still only one version
     end
 
+    # MySQL without strict mode cut a schema larger than its column, and kept the hash of the whole
+    it 'stores the schema again when the content of the latest version was cut off' do
+      damaged = BetterStructureSql::SchemaVersions.store_current(connection).version
+      damaged.update_columns(content: '-- Schema')
+
+      result = BetterStructureSql::SchemaVersions.store_current(connection)
+
+      expect(result.stored?).to be true
+      expect(result.version.reload.content).to eq('-- Schema content v1')
+      expect(BetterStructureSql::SchemaVersions.store_current(connection)).to have_attributes(skipped?: true, version_id: result.version_id)
+    end
+
     it 'stores new version when hash differs' do
       # Store initial version
       initial_result = BetterStructureSql::SchemaVersions.store_current(connection)
@@ -188,7 +200,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       expect(BetterStructureSql::SchemaVersions.store_current(connection).stored?).to be true
     end
 
-    it 'builds no ZIP archive and reads no stored content to find out that nothing changed' do
+    it 'neither builds nor reads a ZIP archive to find out that nothing changed' do
       BetterStructureSql::SchemaVersions.store_current(connection)
       allow(BetterStructureSql::ZipGenerator).to receive(:create_from_directory)
       statements = []
@@ -196,7 +208,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
       expect(BetterStructureSql::SchemaVersions.store_current(connection).skipped?).to be true
       expect(BetterStructureSql::ZipGenerator).not_to have_received(:create_from_directory)
-      expect(statements.grep(/schema_versions/).join("\n")).not_to match(/schema_versions"?\.\*|"content"|zip_archive/)
+      expect(statements.grep(/schema_versions/).join("\n")).not_to match(/schema_versions"?\.\*|zip_archive/)
     ensure
       ActiveSupport::Notifications.unsubscribe(subscriber)
     end
@@ -394,33 +406,54 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     end
   end
 
-  describe 'several processes storing at once' do
-    # Each process needs a connection of its own, and sees only what the others committed
-    before do
-      skip 'requires a PostgreSQL DATABASE_URL: in-memory SQLite has one connection' unless connection.adapter_name.match?(/postg/i)
-      DatabaseCleaner.clean
-    end
-
+  # Each process has a connection of its own, and sees only what the others committed
+  shared_examples 'one version for all processes' do
     # Joined first: a thread still waiting could commit a version after the table is emptied
     after do
       @other_process&.join
+    ensure
       BetterStructureSql::SchemaVersion.delete_all
     end
 
+    # With the query cache on, as in a job
     def store_in_another_process
       @other_process = Thread.new do
-        ActiveRecord::Base.connection_pool.with_connection do |own_connection|
-          BetterStructureSql::SchemaVersions.store_current(own_connection)
-        end
+        BetterStructureSql::SchemaVersion.cache { BetterStructureSql::SchemaVersions.store_current }
+      ensure
+        [ActiveRecord::Base, BetterStructureSql::SchemaVersion].each { |model| model.connection_pool.release_connection }
       end
     end
 
-    # Not pg_stat_activity: a transaction sees one snapshot of it
+    # Holds the other process once it has read which version is the latest
+    #
+    # @return [Queue] Lets it go on when something is pushed
+    def store_in_another_process_and_pause
+      this_process = Thread.current
+      paused = Queue.new
+      resume = Queue.new
+      subscriber = ActiveSupport::Notifications.subscribe('sql.active_record') do |event|
+        next if Thread.current == this_process || !event.payload[:sql].match?(/\ASELECT.*content_hash/)
+
+        ActiveSupport::Notifications.unsubscribe(subscriber)
+        paused << true
+        resume.pop
+      end
+      store_in_another_process
+      Timeout.timeout(20) { paused.pop }
+      resume
+    end
+
+    # Not more often: MySQL answers from a cache until nobody has asked for 0.1 seconds
     def wait_until_blocking_another_connection
-      Timeout.timeout(20) do
-        sleep 0.05 until connection.select_value(<<~SQL.squish).positive?
-          SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))
-        SQL
+      Timeout.timeout(20) { sleep 0.2 until version_connection.select_value(waiting_connections).to_i.positive? }
+    end
+
+    def store_current_while_another_process_waits
+      BetterStructureSql::SchemaVersion.transaction do
+        BetterStructureSql::SchemaVersions.store_current(connection).tap do
+          yield
+          wait_until_blocking_another_connection
+        end
       end
     end
 
@@ -428,17 +461,69 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       BetterStructureSql::SchemaVersions.store_current(connection)
       File.write(output_path, '-- Schema content v2')
 
-      stored = BetterStructureSql::SchemaVersion.transaction do
-        BetterStructureSql::SchemaVersions.store_current(connection).tap do
-          store_in_another_process
-          wait_until_blocking_another_connection
-        end
-      end
+      stored = store_current_while_another_process_waits { store_in_another_process }
 
       expect(stored.stored?).to be true
       expect(@other_process.value).to have_attributes(skipped?: true, version_id: stored.version_id, total_count: 2)
       expect(BetterStructureSql::SchemaVersion.count).to eq(2)
     end
+
+    it 'does so for a process that read the latest version before the one that is the latest now' do
+      BetterStructureSql::SchemaVersions.store_current(connection)
+      File.write(output_path, '-- Schema content v3')
+      resume = store_in_another_process_and_pause
+      content = '-- Schema content v2'
+      BetterStructureSql::SchemaVersions.store(content:, content_hash: Digest::MD5.hexdigest(content), format_type: 'sql', pg_version: '1')
+
+      stored = store_current_while_another_process_waits { resume << true }
+
+      expect(stored.stored?).to be true
+      expect(@other_process.value).to have_attributes(skipped?: true, version_id: stored.version_id, total_count: 3)
+    end
+  end
+
+  describe 'several processes storing at once on PostgreSQL' do
+    let(:version_connection) { connection }
+    # Not pg_stat_activity: a transaction sees one snapshot of it
+    let(:waiting_connections) { 'SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))' }
+
+    before do
+      skip 'requires a PostgreSQL DATABASE_URL: in-memory SQLite has one connection' unless connection.adapter_name.match?(/postg/i)
+      DatabaseCleaner.clean
+    end
+
+    it_behaves_like 'one version for all processes'
+  end
+
+  # BSS_MYSQL_URL=mysql2://root:root@127.0.0.1:3306, with DB_ADAPTER=mysql2 and BUNDLE_GEMFILE=gemfiles/matrix.gemfile
+  describe 'several processes storing at once on MySQL' do
+    let(:version_connection) { BetterStructureSql.connection(BetterStructureSql::SchemaVersion) }
+    let(:waiting_connections) { "SELECT count(*) FROM information_schema.innodb_trx WHERE trx_state = 'LOCK WAIT'" }
+    let(:database)            { "bss_store_#{SecureRandom.hex(6)}" }
+
+    # The table of the versions moves to a database of its own, as an application can configure it
+    around do |example|
+      next example.run if ENV['BSS_MYSQL_URL'].blank?
+
+      server = ENV.fetch('BSS_MYSQL_URL')
+      model = BetterStructureSql::SchemaVersion
+      model.establish_connection(server)
+      BetterStructureSql.connection(model).create_database(database)
+      model.establish_connection("#{server}/#{database}")
+      CreateBetterStructureSqlSchemaVersions.new.exec_migration(BetterStructureSql.connection(model), :up)
+      model.reset_column_information
+      example.run
+    ensure
+      if server
+        BetterStructureSql.connection(model).drop_database(database)
+        model.remove_connection
+        model.reset_column_information
+      end
+    end
+
+    before { skip 'needs a MySQL server (BSS_MYSQL_URL)' if ENV['BSS_MYSQL_URL'].blank? }
+
+    it_behaves_like 'one version for all processes'
   end
 
   describe 'retention with deduplication' do
@@ -460,15 +545,14 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       expect(BetterStructureSql::SchemaVersion.ids).to eq([results.last.version_id])
     end
 
-    it 'stores nothing when the cleanup fails' do
+    it 'stores nothing when the cleanup fails, also in a transaction of the caller' do
       allow(BetterStructureSql::SchemaVersions).to receive(:cleanup!).and_raise(ActiveRecord::StatementInvalid, 'lost connection')
 
-      BetterStructureSql::SchemaVersion.transaction(requires_new: true) do
+      # Counted before the caller's transaction ends: it goes on after rescuing the error, and commits
+      BetterStructureSql::SchemaVersion.transaction do
         expect { BetterStructureSql::SchemaVersions.store_current(connection) }.to raise_error(ActiveRecord::StatementInvalid)
-        raise ActiveRecord::Rollback
+        expect(BetterStructureSql::SchemaVersion.count).to eq(0)
       end
-
-      expect(BetterStructureSql::SchemaVersion.count).to eq(0)
     end
 
     it 'retains only unique versions within limit' do

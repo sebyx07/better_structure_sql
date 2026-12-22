@@ -66,15 +66,17 @@ module BetterStructureSql
 
     # Shows what changed between two versions, object by object
     #
-    # +to+ defaults to the latest version and +from+ to the one stored before
+    # +to+ defaults to the latest version, and +from+ to the one stored before
     # +to+ in the same format. Versions that cannot be compared leave +@obstacle+,
     # the reason, and their content is not read. The ZIP archives never are.
     #
     # @return [void]
     # GET /better_structure_sql/schema_versions/compare?from=1&to=2
     def compare
-      @to = params[:to].present? ? find_requested(:to) : newest_first.first
-      @from = params[:from].present? ? find_requested(:from) : stored_before(@to)
+      # Before the latest version: the first one ever may be stored between the two queries
+      @from = find_requested(:from) if params[:from].present?
+      @to = params[:to].present? ? find_requested(:to) : (newest_first.first || @from)
+      @from ||= stored_before(@to)
       @obstacle = comparison_obstacle
       @changes = @obstacle ? [] : changes_between(@from, @to)
     end
@@ -82,16 +84,18 @@ module BetterStructureSql
     # Shows in which stored versions one object was added, changed or removed
     #
     # Searches the newest SQL versions: at most PER_PAGE, and no more than fit
-    # into MAX_COMPARE_SIZE together.
+    # into MAX_COMPARE_SIZE together. One that is larger on its own is skipped.
     #
     # @return [void]
     # GET /better_structure_sql/schema_versions/history?object_type=table&name=users
     def history
       @name = params.require(:name).to_s
       @object_type = params[:object_type].presence&.to_s
-      sql_versions = newest_first.where(format_type: 'sql').pluck(:id, :content_size)
-      @total_count = sql_versions.size
-      searched_ids = ids_within_compare_size(sql_versions.first(PER_PAGE))
+      sql_versions = SchemaVersion.by_format('sql')
+      small_versions = sql_versions.where(content_size: ..MAX_COMPARE_SIZE)
+      @total_count = small_versions.count
+      @too_large_count = sql_versions.count - @total_count
+      searched_ids = ids_within_compare_size(small_versions.latest_first.limit(PER_PAGE).pluck(:id, :content_size))
       @searched_count = searched_ids.size
       @history = SchemaHistory.new(@name, object_type: @object_type, connection: BetterStructureSql.connection(SchemaVersion),
                                           versions: SchemaVersion.where(id: searched_ids))
@@ -242,6 +246,9 @@ module BetterStructureSql
     end
 
     def stream_content(version, filename)
+      # Read before the status is sent, so that a version deleted meanwhile is a 404
+      first_slice = content_slice(version.id, 1) or raise ActiveRecord::RecordNotFound
+
       response.headers['Content-Type'] = TEXT_CONTENT_TYPE
       response.headers['Content-Disposition'] =
         ActionDispatch::Http::ContentDisposition.format(disposition: 'attachment', filename:)
@@ -249,23 +256,21 @@ module BetterStructureSql
       # Rack::ETag reads a whole body to compute the ETag, unless the response has this
       response.last_modified = version.created_at
 
-      self.response_body = content_chunks(version.id)
+      self.response_body = content_chunks(version.id, first_slice)
     end
 
     # Reads content from the database one slice at a time, so a large schema
     # is never held in memory as a whole
-    def content_chunks(version_id)
+    def content_chunks(version_id, chunk)
       Enumerator.new do |yielder|
         position = 1
         loop do
-          chunk = content_slice(version_id, position)
-          # Deleted by retention meanwhile: a broken download, not a short file
-          raise ActiveRecord::RecordNotFound if chunk.nil?
-
           yielder << chunk unless chunk.empty?
           break if chunk.length < MAX_MEMORY_SIZE
 
           position += MAX_MEMORY_SIZE
+          # Deleted by retention meanwhile: a broken download, not a short file
+          chunk = content_slice(version_id, position) or raise ActiveRecord::RecordNotFound
         end
       end
     end

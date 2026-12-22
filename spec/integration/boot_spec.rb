@@ -47,6 +47,7 @@ RSpec.describe 'Booting a Rails application with the gem' do
         BetterStructureSql.configure do |config|
           config.replace_default_dump = true
           config.replace_default_load = true
+          config.output_path = Rails.root.join('db', 'structure')
         end
       RUBY
       File.write(File.join(initializers, 'framework_defaults.rb'), <<~RUBY)
@@ -62,10 +63,10 @@ RSpec.describe 'Booting a Rails application with the gem' do
           config.secret_key_base = 'test'
         end
         HostApplication.initialize!
-        puts JSON.generate(setting: ActiveRecord::Base.belongs_to_required_by_default)
+        puts JSON.generate(setting: ActiveRecord::Base.belongs_to_required_by_default, output_path: BetterStructureSql.configuration.output_path)
       RUBY
 
-      expect(result['setting']).to eq('from_initializer')
+      expect(result).to eq('setting' => 'from_initializer', 'output_path' => File.join(root, 'db/structure'))
     end
   end
 

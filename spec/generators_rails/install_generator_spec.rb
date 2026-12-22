@@ -164,11 +164,31 @@ RSpec.describe BetterStructureSql::Generators::InstallGenerator do
     expect(install).to include('no longer reads db/schema.rb')
   end
 
-  it 'removes what it created on rails destroy' do
-    install('--schema-versions')
-    install('--schema-versions', behavior: :revoke)
+  it 'does not advise to delete a db/schema.rb that an edited initializer may still use' do
+    app.join('db').mkpath
+    app.join('db/schema.rb').write('')
+    install
+    initializer.write(initializer.read.sub("'db/structure.sql'", "'db/schema.rb'"))
 
-    expect(initializer).not_to exist
-    expect(migrations).to be_empty
+    expect(install).not_to include('no longer reads db/schema.rb')
+  end
+
+  it 'removes what it created on rails destroy' do
+    [[], ['--schema-versions']].each do |options|
+      install(*options)
+      install(*options, behavior: :revoke)
+
+      expect(initializer).not_to exist
+      expect(migrations).to be_empty
+    end
+  end
+
+  it 'keeps an initializer it did not write, or that was edited, on rails destroy' do
+    initializer.dirname.mkpath
+    initializer.write("# written by hand\n")
+    install
+
+    expect(install(behavior: :revoke)).to include('keep', described_class::INITIALIZER)
+    expect(initializer.read).to eq("# written by hand\n")
   end
 end

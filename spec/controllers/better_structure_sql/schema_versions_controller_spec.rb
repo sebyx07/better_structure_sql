@@ -25,6 +25,16 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
     ActiveSupport::Notifications.unsubscribe(subscriber)
   end
 
+  # Lets another process act at one moment of a request: after the first query for stored versions
+  def after_first_query
+    subscriber = ActiveSupport::Notifications.subscribe('sql.active_record') do |event|
+      next unless event.payload[:sql].match?(/\ASELECT.*schema_versions/)
+
+      ActiveSupport::Notifications.unsubscribe(subscriber)
+      yield
+    end
+  end
+
   # The chunks a streamed body yields. response.body joins them into one
   # String on Rails < 8.0, so read the response stream instead.
   def streamed_chunks
@@ -445,6 +455,20 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       expect(response.body).to include('no earlier version')
     end
 
+    it 'responds 404 when the first version ever is stored during the request for it' do
+      BetterStructureSql::SchemaVersion.delete_all
+      after_first_query { create(:schema_version, id: 4711) }
+      get :compare, params: { from: 4711 }
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it 'compares a version with itself when every version is deleted during the request' do
+      after_first_query { BetterStructureSql::SchemaVersion.delete_all }
+      get :compare, params: { from: oldest.id }
+      expect(response).to have_http_status(:success)
+      expect(compared).to eq([oldest.id, oldest.id])
+    end
+
     it 'treats blank ids as missing, as an incomplete form sends them' do
       get :compare, params: { from: '', to: '' }
       expect(compared).to eq([middle.id, latest.id])
@@ -513,6 +537,7 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
         get :compare, params: { from: from.id, to: to.id }
         expect(response.body.scan('<details').size).to eq(6)
         expect(response.body).to include('Only the first 3 of 5 are listed', 'Only the first 3 of 5 objects are listed')
+        expect(response.body).to include("<code>rails \"db:schema:diff[#{from.id},#{to.id}]\"</code>")
         expect(response.body).to include('5 destructive', '5 removed', '5 added')
       end
 
@@ -638,6 +663,19 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       get :history, params: { object_type: 'table', name: 'users' }
       expect(entries).to eq([[ids[4], :removed]])
       expect(response.body).to include('Searched only the newest 3 of 5 SQL versions', 'already in the oldest version searched')
+    end
+
+    it 'asks the database for no more than those, however many are stored' do
+      statements = select_statements { get :history, params: { name: 'users' } }
+      expect(statements.grep(/content_size.* ORDER BY/)).to contain_exactly(include(' LIMIT '))
+    end
+
+    it 'skips a version that is too large on its own, and says so' do
+      BetterStructureSql::SchemaVersion.where(id: [ids[4], ids[2]]).update_all(content_size: described_class::MAX_COMPARE_SIZE + 1)
+      get :history, params: { object_type: 'table', name: 'users' }
+      expect(entries).to eq([[ids[3], :changed], [ids[1], :added]])
+      expect(response.body.squish).to include('Skipped 2 versions larger than 10 MB. What changed in them is listed under the next newer version.')
+      expect(response.body).not_to include('Searched only')
     end
   end
 
@@ -786,8 +824,11 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
 
       # The database scans the content from its start for every slice
       it 'needs no more queries than there are slices' do
-        get :raw, params: { id: version.id }
-        expect(select_statements { streamed_chunks }.size).to eq(2)
+        statements = select_statements do
+          get :raw, params: { id: version.id }
+          streamed_chunks
+        end
+        expect(statements.grep(/SUBSTR/).size).to eq(2)
       end
 
       it 'breaks the download off when the version is deleted meanwhile' do

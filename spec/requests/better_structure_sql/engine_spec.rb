@@ -60,6 +60,22 @@ RSpec.describe 'BetterStructureSql::Engine mounted in a host app', type: :reques
     ActiveSupport::Notifications.unsubscribe(subscriber)
   end
 
+  it 'responds 404, not with a broken download, when retention deletes a large version before its content is read' do
+    stub_const('BetterStructureSql::SchemaVersionsController::MAX_MEMORY_SIZE', 1000)
+    version = create(:schema_version, content: 'x' * 3500)
+    subscriber = ActiveSupport::Notifications.subscribe('sql.active_record') do |event|
+      next unless event.payload[:sql].match?(/\ASELECT.*schema_versions/)
+
+      ActiveSupport::Notifications.unsubscribe(subscriber)
+      version.delete
+    end
+
+    status, headers, body = Rails.application.call(Rack::MockRequest.env_for("/admin/schema/schema_versions/#{version.id}/raw"))
+    expect([status, body.enum_for(:each).to_a.join]).to eq([404, 'Schema version not found'])
+    expect(headers.transform_keys(&:downcase)).not_to include('content-disposition')
+    body.close
+  end
+
   it 'responds 404 for unknown and malformed ids' do
     get '/admin/schema/schema_versions/999999'
     expect(response).to have_http_status(:not_found)
@@ -140,6 +156,16 @@ RSpec.describe 'BetterStructureSql::Engine mounted in a host app', type: :reques
 
     it 'does not depend on the nonce of the host, which can be empty before the first login' do
       configure_host('_nonce_generator' => ->(request) { request.session.id.to_s }, '_nonce_directives' => %w[script-src])
+      get "/admin/schema/schema_versions/#{version.id}"
+      expect_engine_policy
+    end
+
+    it 'does not depend on a nonce a middleware of the host asked for before' do
+      configure_host('_nonce_generator' => ->(request) { request.session.id.to_s }, '_nonce_directives' => %w[script-src])
+      allow_any_instance_of(ActionDispatch::ContentSecurityPolicy::Middleware).to receive(:call) do |middleware, env|
+        expect(ActionDispatch::Request.new(env).content_security_policy_nonce).to eq('')
+        middleware.instance_variable_get(:@app).call(env)
+      end
       get "/admin/schema/schema_versions/#{version.id}"
       expect_engine_policy
     end

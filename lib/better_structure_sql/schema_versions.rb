@@ -54,24 +54,22 @@ module BetterStructureSql
       #
       # The database is purged first (every table and all data are dropped, the stored
       # schema versions included), so the stored schema loads into an empty database.
-      # A version whose content was damaged is refused before that; SQL that fails to
-      # load leaves the database without the schema it had. The application stays connected
-      # to the database it was connected to, whichever one is replaced.
+      # A damaged version is refused before that; SQL that fails to load leaves the
+      # database without the schema it had. The application stays connected to the
+      # database it was connected to, whichever one is replaced.
       #
       # @param version [SchemaVersion] Version to restore, already read from the database
       # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database to replace
       # @return [void]
-      # @raise [SchemaVersionError] If the content does not match its hash; the database is unchanged
+      # @raise [SchemaVersionError] If the content does not match its hash, or the ZIP archive is damaged;
+      #   the database is unchanged
       # @raise [SchemaLoader::LoadError] If a statement fails
       def restore(version, db_config: ActiveRecord::Base.connection_db_config)
-        content = version.content
-        raise SchemaVersionError, damaged_version_message(version) unless version.hash_matches?(calculate_hash(content))
+        raise SchemaVersionError, damaged_version_message(version) unless version.hash_matches?(calculate_hash(version.content))
 
         application_db_config = ActiveRecord::Base.connection_db_config
         Dir.mktmpdir('schema_restore') do |directory|
-          # Content holds the whole schema in load order, for a multi-file version too: its archive is not needed
-          path = File.join(directory, "schema.#{version.format_type}")
-          File.binwrite(path, content)
+          path = write_version(version, directory)
 
           ActiveRecord::Tasks::DatabaseTasks.purge(db_config)
           ActiveRecord::Base.establish_connection(db_config)
@@ -158,17 +156,30 @@ module BetterStructureSql
 
         content_hash = calculate_hash(content)
         ensure_table_exists!
+        attributes = nil
 
-        # The common case, answered before anything expensive
-        latest = latest_metadata
-        return skip_result(latest) if latest&.hash_matches?(content_hash)
+        # One round, unless another process stores a version at this moment
+        loop do
+          latest = latest_metadata
+          return skip_result(latest) if latest && intact_copy?(latest, content_hash)
 
-        attributes = { content:, content_hash:, format_type: format_type(path), pg_version: DatabaseVersion.detect(connection) }
-        attributes.merge!(directory_attributes(path)) if path.directory?
+          attributes ||= { content:, content_hash:, pg_version: DatabaseVersion.detect(connection), **file_attributes(path) }
+          result = store_after(latest, attributes, config)
+          return result if result
+        end
+      end
 
-        SchemaVersion.transaction do
-          duplicate = duplicate_stored_meanwhile(latest, content_hash)
-          next skip_result(duplicate) if duplicate
+      # Stores a version, provided that the given one is still the latest
+      #
+      # Whoever stores holds the lock of the latest version until its own is committed, so two processes
+      # never store at the same time. There is nothing to lock before the first version: two processes
+      # may then both store it, which costs no history.
+      #
+      # @return [StoreResult, nil] nil if another process stored a version meanwhile
+      def store_after(latest, attributes, config)
+        SchemaVersion.transaction(requires_new: true) do
+          SchemaVersion.lock.where(id: latest.id).pick(:id) if latest
+          next if latest && latest_metadata&.id != latest.id
 
           version = store(**attributes)
           cleanup!(config:)
@@ -176,24 +187,18 @@ module BetterStructureSql
         end
       end
 
-      # What deduplication needs of the latest version, without its content and archive
+      # What deduplication needs of the latest version, without its content and archive. Not from the
+      # query cache of a request or a job: another process may have stored one since
       def latest_metadata
-        SchemaVersion.latest_first.select(:id, :content_hash).first
+        SchemaVersion.uncached { SchemaVersion.latest_first.select(:id, :content_hash).first }
       end
 
-      # Waits for a process that is storing at this moment, then looks again
-      #
-      # Every process locks the version it found to be the latest, so the second one goes on
-      # after the first one committed. There is nothing to lock before the first version: two
-      # processes may then both store it, which costs no history.
-      #
-      # @return [SchemaVersion, nil] The version stored meanwhile, if it has the same content
-      def duplicate_stored_meanwhile(latest, content_hash)
-        return unless latest
+      # Its hash alone does not tell: MySQL may have cut the content that was hashed
+      def intact_copy?(version, content_hash)
+        return false unless version.hash_matches?(content_hash)
 
-        SchemaVersion.lock.where(id: latest.id).pick(:id)
-        version = latest_metadata
-        version if version&.hash_matches?(content_hash)
+        content = SchemaVersion.where(id: version.id).pick(:content)
+        !content.nil? && calculate_hash(content) == content_hash
       end
 
       def skip_result(version)
@@ -207,6 +212,12 @@ module BetterStructureSql
       def damaged_version_message(version)
         "Schema version #{version.id} is damaged: its content does not match its hash #{version.content_hash}. " \
           'The database was not changed'
+      end
+
+      def damaged_archive_message(version, error)
+        "The ZIP archive of schema version #{version.id} is damaged: #{error.message}. The database was not changed. " \
+          'The text of the version is complete, but a file whose last statement has no ";" runs into the next one there. ' \
+          "To restore from the text, remove the archive first: BetterStructureSql::SchemaVersion.find(#{version.id}).update!(zip_archive: nil)"
       end
 
       # Versions are ranked by time everywhere. A server whose clock is behind must not file its version below
@@ -243,16 +254,33 @@ module BetterStructureSql
         path.directory? ? SchemaLoader.read_directory(path) : path.read
       end
 
-      def directory_attributes(path)
+      # Writes what a restore loads: the file, or the directory a multi-file version was stored from
+      #
+      # Its text would not do. Earlier versions of the gem joined the files as they were, so a last statement
+      # without ";" runs into the next file.
+      #
+      # @return [String] Path of the file or directory
+      def write_version(version, directory)
+        path = File.join(directory, "schema.#{version.format_type}")
+        return path.tap { File.binwrite(path, version.content) } unless version.zip_archive?
+
+        path = version.extract_zip_to_directory(File.join(directory, 'schema'))
+        raise ZipGenerator::ZipError, 'It holds no SQL files' if SchemaLoader.sql_files(path).empty?
+
+        path
+      rescue ZipGenerator::ZipError => e
+        raise SchemaVersionError, damaged_archive_message(version, e)
+      end
+
+      def file_attributes(path)
+        return { format_type: path.extname == '.rb' ? 'rb' : 'sql' } unless path.directory?
+
         {
+          format_type: 'sql',
           output_mode: 'multi_file',
           zip_archive: ZipGenerator.create_from_directory(path),
           file_count: SchemaLoader.sql_files(path).size
         }
-      end
-
-      def format_type(path)
-        path.extname == '.rb' ? 'rb' : 'sql'
       end
 
       def ensure_table_exists!

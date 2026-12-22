@@ -64,7 +64,10 @@
         <% end %>
       <% end %>
       <% if group.size > limit %>
-        <p class="muted">Only the first <%= limit %> of <%= number_with_delimiter(group.size) %> are listed.</p>
+        <p class="muted">
+          Only the first <%= limit %> of <%= number_with_delimiter(group.size) %> are listed.
+          This prints all of them: <code>rails "db:schema:diff[<%= @from.id %>,<%= @to.id %>]"</code>
+        </p>
       <% end %>
     </section>
   <% end %>

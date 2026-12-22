@@ -40,15 +40,15 @@ module BetterStructureSql
 
     # Rails reloads the models of a running server when db/structure.sql changes; do the same for output_path
     #
-    # Rails checks everything watched on every request, and a schema directory can hold thousands of files.
-    # Its section directories are enough: FileWriter replaces a changed file, which updates their mtime.
-    # EventedFileUpdateChecker does not see that, so the versions every new migration changes are watched too.
+    # Rails' FileUpdateChecker looks at everything watched on every request, and a schema directory can hold
+    # thousands of files. Its section directories are enough: FileWriter replaces a changed file, which updates
+    # their mtime. EventedFileUpdateChecker hears of files only, and looks at nothing until then.
     def self.watch_schema(app_config, path)
       return app_config.watchable_files << path if FileWriter.new.detect_output_mode(path) == :single_file
+      return app_config.watchable_dirs[path] = [:sql] unless app_config.file_watcher <= ActiveSupport::FileUpdateChecker
 
-      sections = FileWriter::SECTION_DIRECTORIES
-      app_config.watchable_files.concat(sections.values.uniq.map { |directory| File.join(path, directory) })
-      app_config.watchable_dirs[File.join(path, sections[:migrations])] = [:sql]
+      directories = FileWriter::SECTION_DIRECTORIES.values.uniq
+      app_config.watchable_files.concat(directories.map { |directory| File.join(path, directory) })
     end
     private_class_method :watch_schema
 

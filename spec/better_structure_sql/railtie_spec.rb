@@ -9,7 +9,8 @@ RSpec.describe BetterStructureSql::Railtie do
   let(:config)   { BetterStructureSql.configuration }
   let(:app)      { Struct.new(:config).new(app_config) }
   let(:app_config) do
-    Struct.new(:active_record, :watchable_files, :watchable_dirs).new(ActiveSupport::OrderedOptions.new, [], {})
+    Struct.new(:active_record, :watchable_files, :watchable_dirs, :file_watcher)
+          .new(ActiveSupport::OrderedOptions.new, [], {}, ActiveSupport::FileUpdateChecker)
   end
 
   # Rails' own DatabaseTasks on an object of its own, so the one the suite uses stays as Rails made it
@@ -158,8 +159,18 @@ RSpec.describe BetterStructureSql::Railtie do
 
       it 'looks at the section directories, not at the files in them, of which there can be thousands' do
         expect(app_config.watchable_files.size).to be < 20
-        expect(app_config.watchable_dirs).to eq(temp_dir.join('db/schema/20_migrations').to_s => [:sql])
+        expect(app_config.watchable_dirs).to be_empty
       end
+    end
+
+    # ActiveSupport::EventedFileUpdateChecker needs the listen gem. It hears of changed files, never of a changed
+    # directory, and compares them with watchable_dirs
+    it 'watches the files of a schema directory when Rails waits for events instead of checking' do
+      app_config.file_watcher = Class.new
+      config.replace_default_dump = true
+      described_class.extend_rails(app)
+
+      expect(app_config).to have_attributes(watchable_files: [], watchable_dirs: { temp_dir.join('db/schema').to_s => [:sql] })
     end
   end
 
@@ -304,6 +315,14 @@ RSpec.describe BetterStructureSql::Railtie do
 
       expect(cache_schema.read).to include('create_table "more"')
       expect(temp_dir.join('db/cache_structure.sql')).not_to exist
+    end
+
+    # For the databases of parallel tests Rails asks for the path first, then passes it on with the default format
+    it 'loads the Ruby schema of a secondary database when Rails passes its path on as SQL' do
+      cache_schema = write_schema('cache_schema.rb', "ActiveRecord::Schema[7.1].define(version: 1) { create_table('entries') }\n")
+      on(cache) { tasks.load_schema(cache, :sql, cache_schema.to_s) }
+
+      expect(tables(cache)).to eq(['entries'])
     end
 
     it 'stores no schema version, which is a task of its own' do

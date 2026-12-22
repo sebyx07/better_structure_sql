@@ -93,6 +93,9 @@ Other:
 - MySQL: a dump loads the same whatever the connection's `sql_mode`, `encoding` and `collation` are
 - A file that ends within a comment is refused, because it may be cut off
 - Web UI: a large download was held in memory as a whole, and a version deleted while it was read was sent as an empty file
+- `db:schema:restore` emptied the database and then failed for multi-file versions of earlier releases whose files lack a final `;`. It loads the archive now, and refuses a damaged one before the database is touched
+- `db:schema:store` skipped when the latest version had the right hash but damaged content, and servers that stored at the same time could store one schema twice
+- `rails destroy better_structure_sql:install` deleted an initializer that was edited or written by hand
 - MySQL: a dump with many `CHECK` constraints took minutes
 - A load puts back everything it changes in the application's connection: `search_path`, the role and settings such as `app.tenant` on PostgreSQL, PRAGMAs such as `foreign_keys` on SQLite, every variable set with `SET` on MySQL
 - PostgreSQL: a load is not cancelled by the `statement_timeout` of the application, keeps every character over a connection with `encoding: latin1`, creates tables as heap whatever `default_table_access_method` is, and extensions in `public` whatever `schema_search_path` is
