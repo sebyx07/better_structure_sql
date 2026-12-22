@@ -26,6 +26,7 @@ module BetterStructureSql
       INDEX_ORDER = / (?:ASC|DESC|NULLS (?:FIRST|LAST))\b/
       # Types that a policy can use, and that show other rows with another text
       QUERIES = [*Names::ROUTINES, 'view', 'materialized view'].freeze
+      GENERATED = /\bGENERATED ALWAYS AS \(/
       # Types that decide together who sees which rows of a table
       ROW_SECURITY = ['policy', 'row level security', 'forced row level security'].freeze
       INHERITANCE = /\b(?:PARTITION OF|INHERITS \()\s*(#{SchemaDiff::ObjectKey::NAME}(?:, #{SchemaDiff::ObjectKey::NAME})*)/
@@ -262,9 +263,10 @@ module BetterStructureSql
         case entry.object.object_type
         when *ROW_SECURITY then [table_of(entry), *tables_secured_with(table_of(entry))].uniq
         when *QUERIES then tables_secured_with(Names.words_of(entry.object))
-        when 'table' # a generated column, for example
+        when 'table'
           columns = side.new?(entry) ? [] : side.new_elements(entry).select(&:column?)
-          columns.flat_map { |column| tables_secured_with(table_of(entry) | Names.words(column.name)) }.uniq
+          # A query may use a column without its name, with NATURAL JOIN for example. Only a generated one shows other rows then
+          columns.flat_map { |column| tables_secured_with(column.text.match?(GENERATED) ? table_of(entry) : table_of(entry) | Names.words(column.name)) }.uniq
         else []
         end
       end
@@ -283,7 +285,8 @@ module BetterStructureSql
         end
       end
 
-      # The words, and those of all functions and views with these names, of the policies of these tables, and so on
+      # The words, and those of all functions and views with these names, of the policies and generated columns of
+      # these tables, and so on
       def with_used(words)
         queue = words.to_a
         queue.each do |word|
@@ -293,15 +296,26 @@ module BetterStructureSql
       end
 
       # @return [Hash<String, Array<Array(Set, Set, Boolean)>>] Word => name and words of the functions and views with that
-      #   word in their name, and of policies, which go by the name of their table
+      #   word in their name, and of policies and generated columns, which go by the name of their table
       def queries
         @queries ||= [@lists.base, @lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, queries|
-          policy = entry.object.object_type == 'policy'
-          next unless policy || QUERIES.include?(entry.object.object_type)
-
-          query = [policy ? table_of(entry) : Names.words_of(entry.object), Names.words(entry.text), policy]
+          query = query_of(entry) or next
           query.first.each { |word| (queries[word] ||= []) << query }
         end
+      end
+
+      def query_of(entry)
+        case entry.object.object_type
+        when 'policy' then [table_of(entry), Names.words(entry.text), true]
+        when 'table' then [table_of(entry), generated_words(entry), false] if entry.text.match?(GENERATED)
+        when *QUERIES then [Names.words_of(entry.object), Names.words(entry.text), false]
+        end
+      end
+
+      def generated_words(table)
+        elements = @sides.first.elements(table) or return Names.words(table.text)
+
+        elements.map(&:text).grep(GENERATED).map { |text| Names.words(text) }.reduce(Set[], :|)
       end
 
       def table_of(entry) = Names.words(entry.object.name.split(' on ').last)

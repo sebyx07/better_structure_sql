@@ -456,6 +456,14 @@ RSpec.describe BetterStructureSql::SchemaMerge do
         versions = [[[policy, reading], 'tenant = 1'], [[policy, reading], 'true'], [[reading], 'tenant = 1']]
 
         expect_conflict(*versions.map { |policies, expression| schema(policies:, tables: with_column[expression]) }, 'table users', 'policy a on users')
+
+        # The policy does not name the column, or the function in the column
+        indirect = %(CREATE POLICY "b" ON "public"."users"\n  AS RESTRICTIVE\n  USING ((SELECT public.gate()));)
+        functions['gate'] = 'count(*) > 0 FROM users NATURAL JOIN teams'
+        versions = [[[policy, indirect], 'tenant = 1'], [[policy, indirect], 'true'], [[indirect], 'tenant = 1']]
+        expect_conflict(*versions.map { |policies, expression| schema(policies:, tables: with_column[expression]) }, 'table users', 'policy a on users')
+        versions = [[[policy, reading], 'true'], [[policy, reading], 'false'], [[reading], 'true']]
+        expect_conflict(*versions.map { |policies, body| schema(policies:, tables: with_column['public.one()'], one: body) }, 'function one()', 'policy a on users')
       end
     end
 
