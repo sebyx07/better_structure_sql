@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Loading the file again (Rails.application.load_tasks in two test files) would add every action a second time
-return if Rake::Task.tasks.any? { |task| task.actions.any? { |action| action.source_location.first == __FILE__ } }
+return if Rake::Task.tasks.any? { |task| task.actions.any? { |action| action.source_location&.first == __FILE__ } }
 
 require 'better_structure_sql/tasks'
 

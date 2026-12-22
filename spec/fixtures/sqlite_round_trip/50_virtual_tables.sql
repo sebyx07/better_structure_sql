@@ -16,7 +16,7 @@ CREATE VIRTUAL TABLE a_vocabulary USING fts5vocab('plain_fts', 'row');
 -- Named like a table that notes_index has of its own, but it holds what is indexed
 CREATE TABLE notes_index_content (id INTEGER PRIMARY KEY, body TEXT);
 CREATE INDEX notes_index_content_body ON notes_index_content (body);
-CREATE VIRTUAL TABLE notes_index USING fts5(body, content = "notes_index_content", content_rowid='id');
+CREATE VIRTUAL TABLE notes_index USING fts5(body, content = "Notes_Index_Content", content_rowid='id');
 
 -- Named like a table of plain_fts, but an ordinary one
 CREATE TABLE plain_fts_notes (id INTEGER PRIMARY KEY);
