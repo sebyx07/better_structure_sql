@@ -1,15 +1,20 @@
 # frozen_string_literal: true
 
 require_relative 'mysql/catalog'
+require_relative 'mysql/session'
+require_relative 'mysql/table_definition'
 require_relative 'mysql/columns'
-require_relative 'mysql/constraints'
 require_relative 'mysql/tables'
 require_relative 'mysql/indexes'
 require_relative 'mysql/foreign_keys'
+require_relative 'mysql/sequences'
+require_relative 'mysql/stored_code'
+require_relative 'mysql/view_query'
 require_relative 'mysql/views'
 require_relative 'mysql/routines'
 require_relative 'mysql/triggers'
-require_relative 'mysql/comments'
+require_relative 'mysql/events'
+require_relative 'mysql/coverage'
 
 module BetterStructureSql
   module Adapters
@@ -23,15 +28,18 @@ module BetterStructureSql
     # returned as ready-to-use SQL fragments, matching the PostgreSQL adapter contract.
     class MysqlAdapter < BaseAdapter
       include Mysql::Catalog
+      include Mysql::Session
       include Mysql::Columns
-      include Mysql::Constraints
       include Mysql::Tables
       include Mysql::Indexes
       include Mysql::ForeignKeys
+      include Mysql::Sequences
+      include Mysql::StoredCode
       include Mysql::Views
       include Mysql::Routines
       include Mysql::Triggers
-      include Mysql::Comments
+      include Mysql::Events
+      include Mysql::Coverage
 
       # @return [Symbol]
       def dialect = :mysql
@@ -45,15 +53,15 @@ module BetterStructureSql
       # @return [Boolean]
       def supports_triggers? = true
 
+      # @return [Boolean]
+      def supports_events? = true
+
       # Indicates whether MySQL supports check constraints
       #
       # @return [Boolean] True for MySQL 8.0.16+ and MariaDB 10.2+
       def supports_check_constraints?
         version_at_least?(database_version, mariadb? ? '10.2' : '8.0.16')
       end
-
-      # @return [Boolean] True for tables and columns only
-      def supports_comments? = true
 
       # Indicates whether the server is MariaDB rather than Oracle MySQL
       #

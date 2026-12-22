@@ -1,92 +1,91 @@
 # frozen_string_literal: true
 
-require 'spec_helper'
+require 'rails_helper'
 
-RSpec.describe 'Edge Cases' do
-  let(:config)     { BetterStructureSql::Configuration.new }
+# Names that only work when every statement quotes them, and names at the length limit.
+# DDL is transactional on PostgreSQL and SQLite, so each example works on the suite's
+# database and DatabaseCleaner brings the original tables back.
+RSpec.describe 'Edge cases round trip' do
   let(:connection) { ActiveRecord::Base.connection }
-  let(:adapter)    { BetterStructureSql::Adapters::Registry.adapter_for(connection) }
+  let(:temp_dir)   { Dir.mktmpdir }
+  let(:config)     { BetterStructureSql::Configuration.new.tap { |c| c.output_path = File.join(temp_dir, 'structure.sql') } }
 
-  describe 'Empty database' do
-    it 'handles database with no tables' do
-      # Fetch with empty database
-      tables = adapter.fetch_tables(connection)
+  before { empty_database }
 
-      # May have schema_migrations, ar_internal_metadata, better_structure_sql_schema_versions
-      # Just verify it doesn't crash
-      expect(tables).to be_an(Array)
-    end
+  after { FileUtils.rm_rf(temp_dir) }
 
-    it 'handles database with no indexes' do
-      indexes = adapter.fetch_indexes(connection)
-      expect(indexes).to be_an(Array)
-    end
+  def postgresql? = connection.adapter_name.match?(/postg/i)
 
-    it 'handles database with no views' do
-      views = adapter.fetch_views(connection)
-      expect(views).to be_an(Array)
+  def empty_database
+    if postgresql?
+      connection.execute('DROP SCHEMA public CASCADE; CREATE SCHEMA public')
+    else
+      connection.views.each { |view| connection.execute("DROP VIEW #{connection.quote_table_name(view)}") }
+      # Children first: a table that is referenced cannot be dropped
+      connection.tables.partition { |table| connection.foreign_keys(table).any? }.flatten.each { |table| connection.drop_table(table) }
     end
   end
 
-  describe 'Reserved SQL keywords' do
-    before do
-      skip 'Reserved keyword testing requires manual setup'
-    end
-
-    it 'handles table named with reserved keyword' do
-      # Would need to create table named 'select', 'where', etc.
-      # Skip for now as it requires special setup
-    end
-
-    it 'handles column named with reserved keyword' do
-      # Would need to create column named 'key', 'value', etc.
-      # Already tested in integration via ar_internal_metadata.key column
-    end
+  def dump
+    BetterStructureSql::Dumper.new(config, connection).dump(store_version: false)
+    File.read(config.output_path)
   end
 
-  describe 'Unicode identifiers' do
-    before do
-      skip 'Unicode identifier testing requires manual setup'
-    end
-
-    it 'handles tables with Unicode names' do
-      # Would need database that supports Unicode table names
-    end
-
-    it 'handles columns with Unicode names' do
-      # Would need database that supports Unicode column names
-    end
+  # Dumps, loads the dump into the emptied database and dumps again
+  #
+  # @return [String] the dump
+  def round_trip
+    first_dump = dump
+    empty_database
+    BetterStructureSql::SchemaLoader.new(config).load
+    expect(dump).to eq(first_dump)
+    first_dump
   end
 
-  describe 'Very long identifiers' do
-    before do
-      skip 'Long identifier testing requires manual setup'
-    end
-
-    it 'handles identifiers at PostgreSQL 63 character limit' do
-      # Would test truncation/handling of max length identifiers
-    end
+  # SQL, because ActiveRecord reads quotes and dots in the name of a table as a schema
+  def create_objects(parent, child, column)
+    index, view = ["#{column.first(40)}_idx", "#{child.first(40)}_view"].map { |name| connection.quote_column_name(name) }
+    parent, child, column = [parent, child, column].map { |name| connection.quote_column_name(name) }
+    connection.execute("CREATE TABLE #{parent} (id bigint PRIMARY KEY, #{column} text NOT NULL)")
+    connection.execute("CREATE TABLE #{child} (id bigint PRIMARY KEY, parent_id bigint REFERENCES #{parent} (id))")
+    connection.execute("CREATE UNIQUE INDEX #{index} ON #{parent} (#{column})")
+    connection.execute("CREATE VIEW #{view} AS SELECT #{column} FROM #{parent}")
   end
 
-  describe 'Configuration edge cases' do
-    it 'rejects blank output_path' do
-      config.output_path = ''
-      expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /cannot be blank/)
-    end
+  it 'round-trips a database without objects' do
+    expect(round_trip).not_to include('CREATE TABLE')
+  end
 
-    it 'rejects negative schema_versions_limit' do
-      config.schema_versions_limit = -1
-      expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /non-negative integer/)
-    end
+  it 'round-trips reserved words' do
+    create_objects('select', 'order', 'group')
 
-    it 'accepts zero schema_versions_limit (unlimited)' do
-      config.schema_versions_limit = 0
-      expect { config.validate! }.not_to raise_error
-    end
+    round_trip
+    expect(connection.tables).to contain_exactly('select', 'order')
+    expect(connection.columns('select').map(&:name)).to eq(%w[id group])
+    expect(connection.foreign_keys('order').map(&:to_table)).to eq(['select'])
+    expect(connection.views).to eq(['order_view'])
+  end
 
-    it 'rejects overflow_threshold less than 1.0' do
-      config.overflow_threshold = 0.9
-      expect { config.validate! }.to raise_error(BetterStructureSql::ConfigurationError, /must be >= 1.0/)
-    end
+  it 'round-trips Unicode, spaces and quotes' do
+    create_objects('größe 📏', '注文 "neu"', "l'öffnung")
+
+    round_trip
+    expect(connection.tables).to contain_exactly('größe 📏', '注文 "neu"')
+    expect(connection.columns('größe 📏').map(&:name)).to eq(['id', "l'öffnung"])
+    expect(connection.indexes('größe 📏').map(&:columns)).to eq([["l'öffnung"]])
+    expect(connection.views).to eq(['注文 "neu"_view'])
+  end
+
+  # PostgreSQL cuts a name after 63 bytes, so names that differ only behind that would be one
+  it 'round-trips names of 63 bytes' do
+    parent = "#{'p' * 61}ß"
+    child = 'c' * 63
+    column = 'x' * 63
+    create_objects(parent, child, column)
+
+    round_trip
+    expect(connection.tables).to contain_exactly(parent, child)
+    expect(connection.columns(parent).map(&:name)).to eq(['id', column])
+    expect(connection.foreign_keys(child).map(&:to_table)).to eq([parent])
   end
 end

@@ -83,6 +83,45 @@ RSpec.describe BetterStructureSql::Dumper do
     end
   end
 
+  describe 'a Ruby schema as output_path' do
+    it 'refuses to overwrite the file Rails writes' do
+      schema = temp_dir.join('schema.rb')
+      schema.write('ActiveRecord::Schema')
+      config.output_path = schema
+
+      expect { dumper.dump(store_version: false) }.to raise_error(BetterStructureSql::ConfigurationError, /schema\.rb, a Ruby schema that Rails writes/)
+      expect(schema.read).to eq('ActiveRecord::Schema')
+    end
+  end
+
+  describe 'the end of a file' do
+    before { config.enable_schema_versions = false }
+
+    it 'is one newline in a single-file dump, which returns exactly what it writes' do
+      output = dumper.dump
+
+      expect(output).to match(/\S\n\z/)
+      expect(File.binread(config.output_path)).to eq(output.b)
+    end
+
+    it 'is one newline in every file of a directory' do
+      config.output_path = temp_dir.join('schema')
+
+      dumper.dump
+
+      contents = temp_dir.join('schema').glob('**/*').select(&:file?).map(&:binread)
+      expect(contents.reject(&:empty?)).to all(match(/\S\n\z/n))
+    end
+  end
+
+  it 'parts the sections of a single file as add_section_spacing says' do
+    spaced = dumper.dump(store_version: false)
+    config.add_section_spacing = false
+
+    expect(spaced).to match(/\A\S.*^-- Tables\n\n/m)
+    expect(dumper.dump(store_version: false)).to eq(spaced.gsub(/\n\n(?=-- \w+\n)/, "\n"))
+  end
+
   describe 'multi-file output' do
     before do
       config.output_path = temp_dir.join('schema')

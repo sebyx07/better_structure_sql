@@ -1,0 +1,121 @@
+# frozen_string_literal: true
+
+module BetterStructureSql
+  module Adapters
+    module Mysql
+      # Objects a dump leaves out, for {Doctor}
+      module Coverage
+        # Kinds of tables and routines a dump holds; the temporary ones belong to a session
+        DUMPED_TABLE_TYPES = ['BASE TABLE', 'SYSTEM VERSIONED', 'VIEW', 'SEQUENCE', 'TEMPORARY'].freeze
+        DUMPED_ROUTINE_TYPES = ['PROCEDURE', 'FUNCTION', 'PACKAGE', 'PACKAGE BODY'].freeze
+
+        # Objects the server hides, without an error, from accounts that hold none of these privileges
+        VISIBILITY_PRIVILEGES = {
+          'triggers' => %w[TRIGGER],
+          'events' => %w[EVENT],
+          'stored routines' => ['EXECUTE', 'CREATE ROUTINE', 'ALTER ROUTINE', 'SHOW_ROUTINE']
+        }.freeze
+        private_constant :DUMPED_TABLE_TYPES, :DUMPED_ROUTINE_TYPES, :VISIBILITY_PRIVILEGES
+
+        # Objects of the current database that exist and are not in the dump
+        #
+        # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+        # @return [Array<Hash>] See {BaseAdapter#fetch_undumped_objects}
+        def fetch_undumped_objects(connection)
+          undumped_kinds(connection) + undumped_remote_tables(connection) + undumped_views(connection) + undumped_triggers(connection) + finished_events(connection) + table_grants(connection)
+        end
+
+        # Objects the account of the connection may not see
+        #
+        # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
+        # @return [Hash<String, String>] Kind of object => privilege that shows it
+        def fetch_hidden_kinds(connection)
+          account, role = connection.select_rows('SELECT CURRENT_USER(), CURRENT_ROLE()').first
+          # information_schema does not tell which privileges come from a role
+          return {} unless [nil, 'NONE'].include?(role)
+
+          privileges = account_privileges(connection, account)
+          VISIBILITY_PRIVILEGES.reject { |_kind, any| privileges.intersect?(any) }.transform_values(&:first)
+        end
+
+        private
+
+        def undumped_kinds(connection)
+          rows = connection.select_rows(<<~SQL.squish)
+            SELECT TABLE_TYPE, TABLE_NAME FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE NOT IN (#{quoted_list(connection, DUMPED_TABLE_TYPES)})
+            UNION ALL
+            SELECT ROUTINE_TYPE, ROUTINE_NAME FROM information_schema.ROUTINES
+            WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE NOT IN (#{quoted_list(connection, DUMPED_ROUTINE_TYPES)})
+          SQL
+          rows.sort.map { |type, name| { type: type.downcase, name:, reason: 'not supported' } }
+        end
+
+        # Tables {Tables#fetch_tables} skips. Never tell their options, which can hold the password.
+        def undumped_remote_tables(connection)
+          remote_table_engines(connection).map do |name, engine|
+            { type: 'remote table', name:, reason: "engine #{engine}: options that can hold a password are not dumped" }
+          end
+        end
+
+        # Views {Views#fetch_views} skips
+        def undumped_views(connection)
+          unloadable_views(connection).map { |view| { type: 'view', **view } }
+        end
+
+        # Triggers {Triggers#fetch_triggers} skips
+        def undumped_triggers(connection)
+          tables = remote_tables(connection)
+          return [] if tables.empty?
+
+          names = connection.select_values(<<~SQL.squish)
+            SELECT TRIGGER_NAME FROM information_schema.TRIGGERS
+            WHERE TRIGGER_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE IN (#{quoted_list(connection, tables)})
+            ORDER BY TRIGGER_NAME
+          SQL
+          names.map { |name| { type: 'trigger', name:, reason: 'its table is not in the dump' } }
+        end
+
+        # Events {Events#fetch_events} skips. The scheduler drops them, so they are only left while it is off.
+        def finished_events(connection)
+          names = connection.select_values(<<~SQL.squish)
+            SELECT EVENT_NAME FROM information_schema.EVENTS
+            WHERE EVENT_SCHEMA = DATABASE() AND ON_COMPLETION = 'NOT PRESERVE'
+              AND COALESCE(EXECUTE_AT, ENDS) < CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', TIME_ZONE)
+            ORDER BY EVENT_NAME
+          SQL
+          names.map { |name| { type: 'finished event', name:, reason: 'the server would not create it again', fix: 'Drop it' } }
+        end
+
+        # Grants on tables and columns. A grant on the whole database is how an account gets access
+        # at all, so it says nothing about the schema.
+        def table_grants(connection)
+          count = connection.select_value(<<~SQL.squish).to_i
+            SELECT (SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = DATABASE())
+                 + (SELECT COUNT(*) FROM information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA = DATABASE())
+          SQL
+          return [] if count.zero?
+
+          [{ type: 'grants', name: "on tables and columns: #{count}", reason: 'accounts belong to the server' }]
+        end
+
+        # @return [Array<String>] Privileges the account holds on the server or the current database
+        def account_privileges(connection, account)
+          user, _, host = account.rpartition('@')
+          grantee = connection.quote("'#{user}'@'#{host}'")
+
+          connection.select_values(<<~SQL.squish)
+            SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = #{grantee}
+            UNION
+            SELECT PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES
+            WHERE GRANTEE = #{grantee} AND DATABASE() LIKE TABLE_SCHEMA
+          SQL
+        end
+
+        def quoted_list(connection, values)
+          values.map { |value| connection.quote(value) }.join(', ')
+        end
+      end
+    end
+  end
+end

@@ -5,62 +5,57 @@ module BetterStructureSql
     module Sqlite
       # Triggers
       module Triggers
-        # Fetch all triggers from the database
+        # First word after the trigger name => timing; without one the timing is BEFORE
+        TRIGGER_TIMINGS = { 'AFTER' => 'AFTER', 'INSTEAD' => 'INSTEAD OF' }.freeze
+
+        TRIGGER_EVENTS = %w[INSERT UPDATE DELETE].freeze
+
+        # In creation order. tbl_name is spelled as in the trigger, which may differ in case from the
+        # name of the table or view: that comes from its own row
+        TRIGGERS_SQL = <<~SQL
+          SELECT t.name, r.name, t.sql
+          FROM sqlite_master t
+          JOIN sqlite_master r ON r.type IN ('table', 'view') AND r.name = t.tbl_name COLLATE NOCASE
+          WHERE t.type = 'trigger'
+          ORDER BY t.rowid
+        SQL
+        private_constant :TRIGGERS_SQL
+
+        # Fetch all triggers from the database, by table and name
+        #
+        # Triggers with the same table, timing and event fire in the reverse of their
+        # creation order: those are returned in creation order.
         #
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
         # @return [Array<Hash>] Array of trigger hashes with :schema, :name, :table_name, :timing, :event, :definition
         def fetch_triggers(connection)
-          query = triggers_query
-          connection.execute(query).map { |row| build_trigger_hash(row) }
+          triggers = connection.select_rows(TRIGGERS_SQL).map { |row| build_trigger(*row) }
+          created = triggers.group_by { |trigger| firing_moment(trigger) }
+
+          triggers.sort_by { |trigger| trigger.values_at(:table_name, :name) }
+                  .map { |trigger| created.fetch(firing_moment(trigger)).shift }
         end
 
         private
 
-        # SQL query for fetching triggers
-        #
-        # @return [String] SQL query string
-        def triggers_query
-          <<~SQL.squish
-            SELECT name, tbl_name, sql
-            FROM sqlite_master
-            WHERE type = 'trigger'
-            ORDER BY tbl_name, name
-          SQL
-        end
-
-        # Build trigger hash from query row
-        #
-        # @param row [Hash] Row from triggers query
         # @return [Hash] Trigger hash with parsed timing and event
-        def build_trigger_hash(row)
-          sql = row['sql'] || row[2] || ''
+        def build_trigger(name, table_name, sql)
+          tokens = sql_tokens(sql)
+          # After CREATE TRIGGER <name>
+          words = code_positions(tokens).drop(3).map { |position| tokens[position].upcase }
 
           {
             schema: 'main',
-            name: row['name'] || row[0],
-            table_name: row['tbl_name'] || row[1],
-            timing: parse_trigger_timing(sql),
-            event: parse_trigger_event(sql),
+            name:,
+            table_name:,
+            timing: TRIGGER_TIMINGS.fetch(words.first, 'BEFORE'),
+            event: words.find { |word| TRIGGER_EVENTS.include?(word) },
             definition: sql
           }
         end
 
-        # Parse trigger timing from SQL
-        #
-        # @param sql [String] Trigger SQL definition
-        # @return [String] Timing ('BEFORE', 'AFTER', or 'INSTEAD OF')
-        def parse_trigger_timing(sql)
-          timing_match = sql.match(/\b(BEFORE|AFTER|INSTEAD OF)\b/i)
-          timing_match ? timing_match.captures.first.upcase : 'AFTER'
-        end
-
-        # Parse trigger event from SQL
-        #
-        # @param sql [String] Trigger SQL definition
-        # @return [String] Event ('INSERT', 'UPDATE', or 'DELETE')
-        def parse_trigger_event(sql)
-          event_match = sql.match(/\b(INSERT|UPDATE|DELETE)\b/i)
-          event_match ? event_match.captures.first.upcase : 'INSERT'
+        def firing_moment(trigger)
+          trigger.values_at(:table_name, :timing, :event)
         end
       end
     end

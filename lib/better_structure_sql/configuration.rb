@@ -6,31 +6,37 @@ module BetterStructureSql
   # Provides centralized settings for dump behavior, feature toggles,
   # file output options, and schema versioning settings.
   class Configuration
-    attr_accessor :search_path,
-                  :replace_default_dump,
-                  :replace_default_load,
-                  :include_extensions,
-                  :include_functions,
-                  :include_triggers,
-                  :include_views,
-                  :include_materialized_views,
-                  :include_rules, # TODO: Not yet implemented
-                  :include_comments,
-                  :include_domains,
-                  :include_sequences,
-                  :include_custom_types,
-                  :enable_schema_versions,
-                  :schema_versions_limit,
-                  :schemas,
-                  :indent_size,
-                  :add_section_spacing,
-                  :sort_tables,
-                  :max_lines_per_file,
-                  :overflow_threshold,
-                  :generate_manifest,
-                  :adapter
+    # How a multi-file dump is split: files of about max_lines_per_file lines, or one file per object
+    FILE_LAYOUTS = %i[chunked per_object].freeze
 
-    attr_reader :output_path, :postgresql
+    # Database families the gem reads; :auto detects it from the connection
+    ADAPTERS = %i[auto postgresql mysql sqlite].freeze
+
+    # Options that are either true or false
+    TOGGLES = %i[
+      replace_default_dump
+      replace_default_load
+      include_extensions
+      include_functions
+      include_triggers
+      include_views
+      include_materialized_views
+      include_rules
+      include_policies
+      include_events
+      include_comments
+      include_domains
+      include_sequences
+      include_custom_types
+      enable_schema_versions
+      add_section_spacing
+      sort_tables
+      generate_manifest
+    ].freeze
+
+    attr_accessor(*TOGGLES, :search_path, :schemas, :indent_size, :max_lines_per_file, :overflow_threshold, :schema_versions_limit)
+
+    attr_reader :output_path, :file_layout, :adapter
 
     # Sets the output path for schema dump
     #
@@ -38,6 +44,22 @@ module BetterStructureSql
     # @return [String] The configured path as a string
     def output_path=(value)
       @output_path = value.to_s
+    end
+
+    # Sets how a multi-file dump is split
+    #
+    # @param value [Symbol, String] One of FILE_LAYOUTS
+    # @return [Symbol]
+    def file_layout=(value)
+      @file_layout = symbolize(value)
+    end
+
+    # Sets the database family
+    #
+    # @param value [Symbol, String] One of ADAPTERS
+    # @return [Symbol]
+    def adapter=(value)
+      @adapter = symbolize(value)
     end
 
     def initialize
@@ -50,7 +72,9 @@ module BetterStructureSql
       @include_triggers = true
       @include_views = true
       @include_materialized_views = true
-      @include_rules = false
+      @include_rules = true
+      @include_policies = true
+      @include_events = true
       @include_comments = true
       @include_domains = true
       @include_sequences = true
@@ -64,75 +88,41 @@ module BetterStructureSql
       @max_lines_per_file = 500
       @overflow_threshold = 1.1
       @generate_manifest = true
+      @file_layout = :chunked
       @adapter = :auto
-      @postgresql = Adapters::PostgresqlConfig.new
     end
 
     # Validates configuration settings
     #
-    # @raise [Error] If any configuration setting is invalid
+    # @raise [ConfigurationError] Naming the first invalid option, what it accepts and its value
     # @return [void]
     def validate!
-      validate_output_path!
-      validate_search_path!
-      validate_schema_versions_limit!
-      validate_indent_size!
-      validate_schemas!
-      validate_max_lines_per_file!
-      validate_overflow_threshold!
-      validate_adapter!
+      check(:output_path, 'cannot be blank (use a path such as "db/structure.sql")') { |path| !path.strip.empty? }
+      check(:search_path, %q{cannot be blank (use a string such as '"$user", public')}) { |path| path.is_a?(String) && !path.strip.empty? }
+      check(:schemas, 'must be ["public"], the only PostgreSQL schema a dump contains') { |schemas| Array(schemas).map(&:to_s) == ['public'] }
+      check(:adapter, one_of(ADAPTERS)) { |adapter| ADAPTERS.include?(adapter) }
+      check(:file_layout, one_of(FILE_LAYOUTS)) { |layout| FILE_LAYOUTS.include?(layout) }
+      check(:indent_size, 'must be a positive integer (typically 2 or 4)') { |size| positive_integer?(size) }
+      check(:max_lines_per_file, 'must be a positive integer (recommended: 500-1000)') { |lines| positive_integer?(lines) }
+      check(:overflow_threshold, 'must be >= 1.0 and finite (1.1 lets a file grow 10% past max_lines_per_file)') { |ratio| growth_ratio?(ratio) }
+      check(:schema_versions_limit, 'must be a non-negative integer (0 keeps every version)') { |limit| limit.is_a?(Integer) && !limit.negative? }
+      TOGGLES.each { |toggle| check(toggle, 'must be true or false') { |value| value.equal?(true) || value.equal?(false) } }
     end
 
     private
 
-    def validate_output_path!
-      return unless output_path.nil? || output_path.strip.empty?
+    # Environment variables and YAML give strings, so 'mysql' means :mysql
+    def symbolize(value) = value.is_a?(String) ? value.to_sym : value
 
-      raise ConfigurationError, 'output_path cannot be blank. Use absolute path or relative like "db/structure.sql"'
+    def check(option, requirement)
+      value = public_send(option)
+      raise ConfigurationError, "config.#{option} #{requirement}, got #{value.inspect}" unless yield(value)
     end
 
-    def validate_search_path!
-      return if search_path.is_a?(String) && !search_path.strip.empty?
+    def one_of(values) = "must be one of #{values.map(&:inspect).join(', ')}"
 
-      raise ConfigurationError, 'search_path cannot be blank (e.g., \'"$user", public\')'
-    end
+    def positive_integer?(value) = value.is_a?(Integer) && value.positive?
 
-    def validate_schema_versions_limit!
-      return if schema_versions_limit.is_a?(Integer) && schema_versions_limit >= 0
-
-      raise ConfigurationError, 'schema_versions_limit must be a non-negative integer (0 for unlimited, or positive number)'
-    end
-
-    def validate_indent_size!
-      return if indent_size.is_a?(Integer) && indent_size.positive?
-
-      raise ConfigurationError, 'indent_size must be a positive integer (typically 2 or 4)'
-    end
-
-    def validate_schemas!
-      return if schemas.is_a?(Array) && schemas.any?
-
-      raise ConfigurationError, 'schemas must be a non-empty array (e.g., ["public"] for PostgreSQL)'
-    end
-
-    def validate_max_lines_per_file!
-      return if max_lines_per_file.is_a?(Integer) && max_lines_per_file.positive?
-
-      raise ConfigurationError, 'max_lines_per_file must be a positive integer (recommended: 500-1000)'
-    end
-
-    def validate_overflow_threshold!
-      return if overflow_threshold.is_a?(Numeric) && overflow_threshold >= 1.0
-
-      raise ConfigurationError, 'overflow_threshold must be >= 1.0 (typically 1.1 for 10% overflow)'
-    end
-
-    def validate_adapter!
-      valid_adapters = %i[auto postgresql mysql sqlite]
-
-      return if valid_adapters.include?(adapter)
-
-      raise ConfigurationError, "Invalid adapter: #{adapter}. Valid options: #{valid_adapters.join(', ')}"
-    end
+    def growth_ratio?(value) = value.is_a?(Numeric) && value.real? && value.finite? && value >= 1
   end
 end

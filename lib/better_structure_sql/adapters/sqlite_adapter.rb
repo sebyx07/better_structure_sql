@@ -7,6 +7,7 @@ require_relative 'sqlite/indexes'
 require_relative 'sqlite/foreign_keys'
 require_relative 'sqlite/views'
 require_relative 'sqlite/triggers'
+require_relative 'sqlite/coverage'
 
 module BetterStructureSql
   module Adapters
@@ -23,6 +24,7 @@ module BetterStructureSql
       include Sqlite::ForeignKeys
       include Sqlite::Views
       include Sqlite::Triggers
+      include Sqlite::Coverage
 
       # @return [Symbol]
       def dialect = :sqlite

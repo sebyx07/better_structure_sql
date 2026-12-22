@@ -29,7 +29,7 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
 
       expect(adapter.fetch_triggers(connection)).to eq(rows.map do |row|
         { schema: row['schema'], table_name: row['table_name'], name: row['name'],
-          definition: row['definition'], enabled: row['enabled'], inherited: row['inherited'] }
+          definition: row['definition'], enabled: row['enabled'], inherited: row['inherited'], level: 0 }
       end)
     end
   end
@@ -74,16 +74,16 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
     describe '#fetch_extensions' do
       it 'returns array of extension hashes' do
         result = [
-          { 'extname' => 'pgcrypto', 'extversion' => '1.3', 'schema_name' => 'public' },
-          { 'extname' => 'uuid-ossp', 'extversion' => '1.1', 'schema_name' => 'public' }
+          { 'extname' => 'pgcrypto', 'quoted_name' => 'pgcrypto', 'extversion' => '1.3', 'schema_name' => 'public' },
+          { 'extname' => 'uuid-ossp', 'quoted_name' => '"uuid-ossp"', 'extversion' => '1.1', 'schema_name' => 'public' }
         ]
 
         allow(connection).to receive(:execute).and_return(result)
 
         extensions = adapter.fetch_extensions(connection)
         expect(extensions).to eq([
-          { name: 'pgcrypto', version: '1.3', schema: 'public' },
-          { name: 'uuid-ossp', version: '1.1', schema: 'public' }
+          { name: 'pgcrypto', quoted_name: 'pgcrypto', version: '1.3', schema: 'public' },
+          { name: 'uuid-ossp', quoted_name: '"uuid-ossp"', version: '1.1', schema: 'public' }
         ])
       end
 
@@ -129,18 +129,20 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
         ])
       end
 
-      it 'canonicalizes only the deparsed literal varchar array cast in table CHECK rows' do
+      it 'spells the array casts of table constraints the way they are printed after a reload' do
         first = %q{CHECK ((("Mode, ()""x")::text = ANY ((ARRAY['it''s, (quoted)::character varying'::character varying, 'a::text[]'::character varying])::text[])))}
         stable = %q{CHECK ((("Mode, ()""x")::text = ANY (ARRAY[('it''s, (quoted)::character varying'::character varying)::text, ('a::text[]'::character varying)::text])))}
         text_array = "CHECK ((mode = ANY (ARRAY['a::text[]'::text, 'b'::text])))"
-        expression = "CHECK (((mode)::text = ANY ((ARRAY[other_mode, 'b'::character varying])::text[])))"
+        # A column may hold an array itself: its cast stays with the server
+        column = "CHECK (((mode)::text = ANY ((ARRAY[other_mode, 'b'::character varying])::text[])))"
         compound = "CHECK ((((mode)::text = ANY ((ARRAY['a'::character varying, 'b'::character varying])::text[])) OR (mode IS NULL)))"
+        stable_compound = "CHECK ((((mode)::text = ANY (ARRAY[('a'::character varying)::text, ('b'::character varying)::text])) OR (mode IS NULL)))"
         tables_result = [{ 'oid' => 1, 'table_name' => 'settings', 'table_schema' => 'public', 'partition' => false }]
         constraints_result = [
           ['first', "#{first} NO INHERIT NOT VALID", 'c', false],
           ['replayed', "#{stable} NO INHERIT NOT VALID", 'c', false],
           ['text_array', text_array, 'c', true],
-          ['expression', expression, 'c', true],
+          ['column', column, 'c', true],
           ['compound', compound, 'c', true],
           ['other_type', first, 'x', true]
         ].map do |name, definition, type, validated|
@@ -153,9 +155,9 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
           { name: 'first', definition: "#{stable} NO INHERIT NOT VALID", type: :check, validated: false, columns: ['Mode, ()"x'] },
           { name: 'replayed', definition: "#{stable} NO INHERIT NOT VALID", type: :check, validated: false, columns: ['Mode, ()"x'] },
           { name: 'text_array', definition: text_array, type: :check, validated: true, columns: ['Mode, ()"x'] },
-          { name: 'expression', definition: expression, type: :check, validated: true, columns: ['Mode, ()"x'] },
-          { name: 'compound', definition: compound, type: :check, validated: true, columns: ['Mode, ()"x'] },
-          { name: 'other_type', definition: first, type: :exclusion, validated: true, columns: ['Mode, ()"x'] }
+          { name: 'column', definition: column, type: :check, validated: true, columns: ['Mode, ()"x'] },
+          { name: 'compound', definition: stable_compound, type: :check, validated: true, columns: ['Mode, ()"x'] },
+          { name: 'other_type', definition: stable, type: :exclusion, validated: true, columns: ['Mode, ()"x'] }
         ])
       end
 
@@ -185,7 +187,7 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
         tables_result = [{ 'oid' => 1, 'table_name' => 't', 'table_schema' => 'public', 'partition' => false }]
         columns_result = [
           { 'table_oid' => 1, 'column_name' => 'id', 'data_type' => 'bigint', 'expression' => nil,
-            'nullable' => false, 'identity' => 'd', 'generated' => '', 'seqstart' => 5, 'seqincrement' => 1,
+            'nullable' => false, 'identity' => 'd', 'generated' => '', 'sequence_type' => 'bigint', 'seqstart' => 5, 'seqincrement' => 1,
             'seqmin' => 1, 'seqmax' => 100, 'seqcache' => 1, 'seqcycle' => false },
           { 'table_oid' => 1, 'column_name' => 'total', 'data_type' => 'integer', 'expression' => '(a + b)',
             'nullable' => true, 'identity' => '', 'generated' => 's' }
@@ -213,36 +215,6 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
         expect(tables.pluck(:name)).to eq(['events'])
         expect(tables.first[:partitions].map { |t| t.slice(:name, :partition_of, :partition_bound) })
           .to eq([{ name: 'a_events_2024', partition_of: 'events', partition_bound: 'DEFAULT' }])
-      end
-    end
-
-    describe '#fetch_views' do
-      it 'orders views after the views they select from' do
-        views_result = [
-          { 'schema_name' => 'public', 'name' => 'a_view', 'definition' => 'SELECT * FROM b_view', 'options' => nil },
-          { 'schema_name' => 'public', 'name' => 'b_view', 'definition' => 'SELECT 1', 'options' => 'security_barrier=true' }
-        ]
-        dependencies_result = [{ 'name' => 'a_view', 'depends_on' => 'b_view' }]
-        allow(connection).to receive(:select_all).and_return(views_result, dependencies_result)
-
-        views = adapter.fetch_views(connection)
-
-        expect(views.pluck(:name)).to eq(%w[b_view a_view])
-        expect(views.first).to eq(schema: 'public', name: 'b_view', definition: 'SELECT 1', options: 'security_barrier=true')
-      end
-    end
-
-    describe '#fetch_materialized_views' do
-      it 'attaches indexes and comments' do
-        indexes_result = [{ 'matview_name' => 'user_stats', 'indexdef' => 'CREATE INDEX i ON public.user_stats USING btree (n)' }]
-        comments_result = [{ 'name' => 'user_stats', 'comment' => 'Stats' }]
-        matviews_result = [{ 'schema_name' => 'public', 'name' => 'user_stats', 'definition' => 'SELECT 1 AS n' }]
-        allow(connection).to receive(:select_all).and_return(indexes_result, comments_result, matviews_result, [])
-
-        matview = adapter.fetch_materialized_views(connection).first
-
-        expect(matview).to include(name: 'user_stats', comment: 'Stats',
-                                   indexes: ['CREATE INDEX i ON public.user_stats USING btree (n)'])
       end
     end
 

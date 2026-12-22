@@ -4,7 +4,7 @@ module BetterStructureSql
   module Generators
     # Generates CREATE TRIGGER statements
     #
-    # Supports BEFORE, AFTER, INSTEAD OF triggers with row/statement timing.
+    # The database deparses the trigger; PostgreSQL's firing modes need a statement of their own.
     class TriggerGenerator < Base
       FIRING_MODES = { 'A' => 'ENABLE ALWAYS', 'R' => 'ENABLE REPLICA', 'D' => 'DISABLE', 'O' => 'ENABLE' }.freeze
 
@@ -15,34 +15,10 @@ module BetterStructureSql
       def generate(trigger)
         return firing_mode_statement(trigger) if trigger[:inherited]
 
-        # PostgreSQL's pg_get_triggerdef returns complete CREATE TRIGGER statement
-        # MySQL SHOW CREATE TRIGGER also returns complete statement
-        if trigger[:definition]
-          definition = trigger[:definition].strip
-
-          # Strip DEFINER clause for MySQL triggers for portability
-          definition = definition.gsub(/CREATE DEFINER=`[^`]+`@`[^`]+`/, 'CREATE') if definition.include?('CREATE DEFINER')
-
-          # Ensure ends with semicolon for structure.sql
-          definition += ';' unless definition.end_with?(';')
-          return with_firing_mode(definition, trigger)
-        end
-
-        # For MySQL/SQLite, generate CREATE TRIGGER from components
-        timing = trigger[:timing] || 'AFTER'
-        event = trigger[:event] || 'INSERT'
-        table_name = quote_identifier(trigger[:table_name])
-        trigger_name = quote_identifier(trigger[:name])
-        statement = trigger[:statement] || trigger[:body] || ''
-
-        <<~SQL.strip
-          CREATE TRIGGER #{trigger_name}
-          #{timing} #{event} ON #{table_name}
-          FOR EACH ROW
-          BEGIN
-            #{statement}
-          END;
-        SQL
+        # pg_get_triggerdef and sqlite_master leave the terminator out; MySQL definitions arrive complete
+        definition = trigger[:definition].strip
+        definition += ';' unless definition.end_with?(';')
+        with_firing_mode(definition, trigger)
       end
 
       private

@@ -11,7 +11,7 @@ module BetterStructureSql
 
     attr_reader :config, :connection, :adapter
 
-    def initialize(config = BetterStructureSql.configuration, connection = ActiveRecord::Base.connection)
+    def initialize(config = BetterStructureSql.configuration, connection = BetterStructureSql.connection)
       @config = config
       @connection = connection
       @adapter = Adapters::Registry.adapter_for(connection, adapter_override: config.adapter)
@@ -21,45 +21,69 @@ module BetterStructureSql
     #
     # @param store_version [Boolean, nil] Whether to store version (nil uses config default)
     # @return [String, Hash] Single file content or multi-file map
-    # @raise [Error] If configuration is invalid
+    # @raise [ConfigurationError] If configuration is invalid or output_path is a Ruby schema
     def dump(store_version: nil)
       config.validate!
+      refuse_ruby_schema!
 
       writer = FileWriter.new(config)
-      output = writer.detect_output_mode(config.output_path) == :multi_file ? dump_multi_file(writer) : dump_single_file(writer)
+      output = Instrumentation.instrument(:dump, output_path: config.output_path) do |event|
+        writer.detect_output_mode(config.output_path) == :multi_file ? dump_multi_file(writer, event) : dump_single_file(writer, event)
+      end
       store_schema_version if store_version?(store_version)
       output
     end
 
     private
 
-    def dump_single_file(writer)
-      extensions, sections = build_sections.partition { |section| section.directory == :extensions }
-      # The trailing empty block ends the file with a newline
-      blocks = [adapter.dump_header, *extensions.map(&:to_sql), search_path_statement, *sections.map(&:to_sql), '']
+    # validate! accepts such a path: versions of a schema.rb can be stored
+    def refuse_ruby_schema!
+      return unless config.output_path.end_with?('.rb')
 
-      Formatter.new(config).format(blocks.compact.join("\n\n")).tap do |content|
+      raise ConfigurationError, "config.output_path is #{config.output_path}, a Ruby schema that Rails writes. " \
+                                'Set it to a .sql file or a directory to dump SQL'
+    end
+
+    def dump_single_file(writer, event)
+      sections = build_sections
+      event.update(layout: :single_file, objects: object_counts(sections), file_count: 1)
+      extensions, sections = sections.partition { |section| section.directory == :extensions }
+      header, search_path = [adapter.dump_header, search_path_statement].map { |sql| "\n\n#{sql}" if sql }
+
+      "#{[header, *render(extensions), search_path, *render(sections)].join.sub(/\A\n+/, '')}\n".tap do |content|
         writer.write_single_file(config.output_path, content)
       end
     end
 
-    def dump_multi_file(writer)
+    def render(sections)
+      sections.map { |section| section.to_sql(spacing: config.add_section_spacing) }
+    end
+
+    def dump_multi_file(writer, event)
       # Leave room for the INSERT and conflict lines in each file
       versions_per_file = [config.max_lines_per_file - MIGRATION_INSERT_OVERHEAD_LINES, 1].max
       sections = build_sections(migrations_per_insert: versions_per_file)
       header = [adapter.dump_header, search_path_statement].compact.join("\n\n")
 
-      writer.write_multi_file(config.output_path, statements_by_directory(sections), header).tap do |file_map|
-        writer.write_manifest(config.output_path, (ManifestGenerator.new(config).generate(file_map) if config.generate_manifest))
+      writer.write_multi_file(config.output_path, statements_by_directory(sections), header) do |file_map|
+        event.update(layout: config.file_layout, objects: object_counts(sections), file_count: file_map.size)
+        ManifestGenerator.new(config).generate(file_map) if config.generate_manifest
       end
     end
 
     def build_sections(**)
-      SectionBuilder.new(config, connection, adapter, **).build
+      adapter.with_dump_session(connection, config.search_path) do
+        SectionBuilder.new(config, connection, adapter, **).build
+      end
     end
 
     def statements_by_directory(sections)
-      sections.group_by(&:directory).transform_values { |group| group.flat_map(&:statements).map(&:sql) }
+      sections.group_by(&:directory).transform_values { |group| group.flat_map(&:statements) }
+    end
+
+    # Statements per section, for the dump event
+    def object_counts(sections)
+      sections.group_by(&:kind).transform_values { |group| group.sum { |section| section.statements.size } }
     end
 
     def search_path_statement

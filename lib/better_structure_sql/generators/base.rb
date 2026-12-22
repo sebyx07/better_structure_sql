@@ -13,9 +13,8 @@ module BetterStructureSql
       attr_reader :config, :adapter
 
       # @param config [Configuration]
-      # @param adapter [Adapters::BaseAdapter, nil] Adapter of the dumped database; without one,
-      #   identifiers get standard SQL double quotes
-      def initialize(config = BetterStructureSql.configuration, adapter = nil)
+      # @param adapter [Adapters::BaseAdapter] Adapter of the dumped database
+      def initialize(config, adapter)
         @config = config
         @adapter = adapter
       end
@@ -31,14 +30,16 @@ module BetterStructureSql
 
       private
 
-      # Indent text by specified level
+      # Indent one clause of a statement
       #
-      # @param text [String] Text to indent
+      # Only its first line: a clause that spans lines does so inside a string literal, where
+      # more spaces would change the value.
+      #
+      # @param text [String] Clause to indent
       # @param level [Integer] Indentation level (default: 1)
-      # @return [String] Indented text
+      # @return [String] Indented clause
       def indent(text, level = 1)
-        spaces = ' ' * (config.indent_size * level)
-        text.split("\n").map { |line| "#{spaces}#{line}" }.join("\n")
+        "#{' ' * (config.indent_size * level)}#{text}"
       end
 
       # Quote an identifier the way the dumped database does
@@ -47,9 +48,8 @@ module BetterStructureSql
       # @return [String] Quoted identifier, with embedded quote characters doubled
       def quote_identifier(identifier)
         return identifier if identifier.nil?
-        return adapter.quote_identifier(identifier) if adapter
 
-        "\"#{identifier.to_s.gsub('"', '""')}\""
+        adapter.quote_identifier(identifier)
       end
 
       # Quote a list of identifiers (e.g. the columns of a composite key)
@@ -73,9 +73,9 @@ module BetterStructureSql
         "#{quote_identifier(schema)}.#{quote_identifier(name)}"
       end
 
-      # @return [Symbol, nil] :postgresql, :mysql, :sqlite, or nil when used without an adapter
+      # @return [Symbol] :postgresql, :mysql or :sqlite
       def dialect
-        adapter&.dialect
+        adapter.dialect
       end
     end
   end

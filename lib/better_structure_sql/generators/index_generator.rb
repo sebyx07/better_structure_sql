@@ -3,29 +3,33 @@
 module BetterStructureSql
   module Generators
     # Generates CREATE INDEX statements
-    #
-    # Supports unique indexes, partial indexes, and expression indexes.
     class IndexGenerator < Base
-      # Generates CREATE INDEX statement
+      # Generates the statements that create an index
       #
-      # @param index [Hash] Index metadata
-      # @return [String] SQL statement
+      # @param index [Hash] Index metadata with :name, :definition (CREATE INDEX statement) and optional
+      #   :statistics_targets (key position => target) and :partitions (indexes to create and attach;
+      #   one a constraint creates has no :definition)
+      # @return [String] SQL statement(s)
       def generate(index)
-        # PostgreSQL provides complete definition via pg_indexes
-        if index[:definition]
-          definition = index[:definition]
-          return definition.end_with?(';') ? definition : "#{definition};"
-        end
-
-        # For MySQL/SQLite, generate CREATE INDEX statement from components
-        unique_clause = index[:unique] ? 'UNIQUE ' : ''
-        columns_list = Array(index[:columns]).map { |col| quote_identifier(col) }.join(', ')
-        table = quote_identifier(index[:table])
         name = quote_identifier(index[:name])
+        statements = [create_statement(index)]
+        index[:statistics_targets]&.each do |position, target|
+          statements << "ALTER INDEX #{name} ALTER COLUMN #{position} SET STATISTICS #{target};"
+        end
+        index[:partitions]&.each do |partition|
+          statements << generate(partition) if partition[:definition]
+          statements << "ALTER INDEX #{name} ATTACH PARTITION #{quote_identifier(partition[:name])};"
+        end
+        statements.join("\n")
+      end
 
-        # MySQL doesn't support IF NOT EXISTS for indexes, SQLite does
-        # For simplicity, omit IF NOT EXISTS for cross-database compatibility
-        "CREATE #{unique_clause}INDEX #{name} ON #{table} (#{columns_list});"
+      private
+
+      def create_statement(index)
+        definition = index.fetch(:definition)
+        # MySQL has no COMMENT ON: the comment is part of the statement
+        definition = adapter.without_comments(definition) if dialect == :mysql && !config.include_comments
+        definition.end_with?(';') ? definition : "#{definition};"
       end
     end
   end

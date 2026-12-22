@@ -49,4 +49,18 @@ RSpec.describe BetterStructureSql do
       expect(new_config).not_to be(old_config)
     end
   end
+
+  describe '.connection' do
+    it 'leases the connection where Rails has lease_connection' do
+      model = double('model', lease_connection: :leased)
+
+      expect(described_class.connection(model)).to eq(:leased)
+    end
+
+    it 'falls back to connection on Rails 7.1' do
+      model = double('model', connection: :connected)
+
+      expect(described_class.connection(model)).to eq(:connected)
+    end
+  end
 end

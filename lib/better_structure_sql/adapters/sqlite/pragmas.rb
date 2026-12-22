@@ -8,18 +8,7 @@ module BetterStructureSql
         # Persistent PRAGMAs that describe the database file (all default to 0)
         PERSISTENT_PRAGMAS = %w[application_id auto_vacuum user_version].freeze
 
-        # Fetch extensions (PRAGMA settings for SQLite)
-        #
-        # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-        # @return [Array<Hash>] Array of PRAGMA setting hashes with :name, :value, :sql
-        # @note SQLite doesn't support extensions like PostgreSQL, but returns important PRAGMA settings
-        def fetch_extensions(connection)
-          # SQLite doesn't support extensions like PostgreSQL, but we can fetch PRAGMA settings
-          # Return them in a format compatible with the extensions section
-          fetch_pragma_settings(connection)
-        end
-
-        # Fetch PRAGMA settings stored in the database file
+        # Fetch PRAGMA settings stored in the database file, in the format of the extensions section
         #
         # Only persistent, schema-level PRAGMAs with non-default values are returned.
         # Connection-scoped settings (journal_mode, synchronous, cache_size,
@@ -28,13 +17,20 @@ module BetterStructureSql
         #
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
         # @return [Array<Hash>] Array of PRAGMA hashes with :name, :value, :sql
-        def fetch_pragma_settings(connection)
-          PERSISTENT_PRAGMAS.filter_map do |pragma_name|
-            value = connection.select_value("PRAGMA #{pragma_name}")
-            next if value.to_i.zero?
-
-            { name: pragma_name, value:, sql: "PRAGMA #{pragma_name} = #{value};" }
+        def fetch_extensions(connection)
+          PERSISTENT_PRAGMAS.filter_map do |name|
+            value = connection.select_value("PRAGMA #{name}")
+            { name:, value:, sql: pragma_statement(name, value) } unless value.zero?
           end
+        end
+
+        private
+
+        # auto_vacuum is fixed once the file has its first page, and Rails writes that page by
+        # switching to WAL as soon as it connects: only a VACUUM applies the setting then
+        def pragma_statement(name, value)
+          statement = "PRAGMA #{name} = #{value};"
+          name == 'auto_vacuum' ? "#{statement}\nVACUUM;" : statement
         end
       end
     end

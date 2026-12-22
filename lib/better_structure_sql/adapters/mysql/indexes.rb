@@ -5,73 +5,55 @@ module BetterStructureSql
     module Mysql
       # Secondary indexes
       module Indexes
-        # Fetch all secondary indexes from the current database
+        # Fetch all secondary indexes from the current database, except those CREATE TABLE holds
         #
-        # Each index carries a complete CREATE INDEX :definition covering prefix
-        # lengths, descending key parts, functional key parts (MySQL 8.0.13+),
-        # FULLTEXT/SPATIAL indexes and invisible indexes.
+        # Each index carries a complete CREATE INDEX :definition covering prefix lengths,
+        # descending and functional key parts, FULLTEXT, SPATIAL and VECTOR indexes, and every
+        # option the server prints (algorithm, parser, visibility, comment, ...).
         #
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-        # @return [Array<Hash>] Array of index hashes with :table, :name, :columns, :unique, :type, :definition
+        # @return [Array<Hash>] Array of index hashes with :table, :name, :columns, :unique, :definition
         def fetch_indexes(connection)
-          rows = connection.select_rows(<<~SQL.squish)
-            SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, NON_UNIQUE, INDEX_TYPE, SUB_PART, COLLATION,
-                   #{index_expression_columns}
-            FROM information_schema.STATISTICS
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND INDEX_NAME != 'PRIMARY'
-            ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
-          SQL
-
-          rows.group_by { |row| row[0..1] }.map { |(table, name), parts| build_index(table, name, parts) }
+          table_definitions(connection).flat_map do |table|
+            (sorted_keys(table) - inline_keys(table)).map do |key|
+              {
+                table: table[:name],
+                name: key[:name],
+                columns: key[:columns].compact,
+                unique: key[:kind] == 'UNIQUE',
+                definition: "CREATE #{"#{key[:kind]} " if key[:kind]}INDEX #{quote_identifier(key[:name])} " \
+                            "ON #{quote_identifier(table[:name])} (#{key[:parts].join(', ')})#{key[:options]}"
+              }
+            end
+          end
         end
 
         private
 
-        # STATISTICS.EXPRESSION and IS_VISIBLE exist only on MySQL 8.0.13+
+        # Keys that cannot be added once the table exists
         #
-        # @return [String] SELECT list fragment yielding expression and visibility
-        def index_expression_columns
-          if !mariadb? && version_at_least?(database_version, '8.0.13')
-            'EXPRESSION, IS_VISIBLE'
-          else
-            "NULL AS EXPRESSION, 'YES' AS IS_VISIBLE"
-          end
-        end
-
-        # Build an index hash from its STATISTICS rows (one per key part)
+        # The server rejects a table whose AUTO_INCREMENT column has no key, and refuses to alter
+        # one with a zero date default. MariaDB adds no unique index to a system-versioned table.
         #
-        # @return [Hash] Index hash with complete :definition
-        def build_index(table, name, parts)
-          _table, _name, _column, non_unique, index_type, = parts.first
-          unique = non_unique.to_i.zero?
-          key_parts = parts.map { |part| index_key_part(*part.values_at(2, 5, 6, 7)) }
-          visibility = parts.first[8] == 'NO' ? ' INVISIBLE' : ''
+        # @param table [Hash] Table from #table_definitions
+        # @return [Array<Hash>] Keys from {TableDefinition#keys}
+        def inline_keys(table)
+          return sorted_keys(table) if table[:versioned] || table[:settings].any?
 
-          {
-            table:,
-            name:,
-            columns: parts.filter_map { |part| part[2] },
-            unique:,
-            type: index_type,
-            definition: "CREATE #{index_kind(index_type, unique)}INDEX #{quote_identifier(name)} " \
-                        "ON #{quote_identifier(table)} (#{key_parts.join(', ')})#{visibility}"
-          }
+          definition = table[:definition]
+          counter = definition.columns.find { |column| column[:auto_increment] }&.fetch(:name)
+          return [] if counter.nil? || definition.primary_key.first == counter
+
+          sorted_keys(table).select { |key| key[:columns].include?(counter) }.min_by(1) { |key| key[:columns].index(counter) }
         end
 
-        # @return [String] One key part: `col`, `col`(10), (expression), optionally DESC
-        def index_key_part(column, sub_part, collation, expression)
-          part = expression ? "(#{unescape_expression(expression)})" : quote_identifier(column)
-          part += "(#{sub_part})" if sub_part
-          part += ' DESC' if collation == 'D'
-          part
+        # @return [String] Key as an entry of the CREATE TABLE list
+        def key_item(key)
+          "#{"#{key[:kind]} " if key[:kind]}KEY #{quote_identifier(key[:name])} (#{key[:parts].join(', ')})#{key[:options]}"
         end
 
-        # @return [String] Index modifier keyword ("UNIQUE ", "FULLTEXT ", "SPATIAL " or "")
-        def index_kind(index_type, unique)
-          return "#{index_type} " if %w[FULLTEXT SPATIAL].include?(index_type)
-
-          unique ? 'UNIQUE ' : ''
+        def sorted_keys(table)
+          table[:definition].keys.sort_by { |key| name_order(key[:name]) }
         end
       end
     end
