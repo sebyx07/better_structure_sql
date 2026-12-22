@@ -374,6 +374,14 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       expect_conflict(dump(tables: [users]), dump(tables: [users], views:), dump(tables: [changed], views:), 'view emails')
     end
 
+    it 'does not hide that a table is another one on one side' do
+      old, new = %w[a b].map { |name| table('users', '"id" bigint', %("#{name}" text)) }
+      renamed = [table('people', '"id" bigint', '"a" text'), new]
+
+      expect_conflict(dump(tables: [old]), dump(tables: renamed), dump(tables: [new]), 'table users')
+      expect(merge(dump(tables: [old]), dump(tables: renamed), dump(tables: renamed)).to_s).to eq(dump(tables: renamed))
+    end
+
     it 'does not hide two different things of one name' do
       text = function('f', 'z text')
 
@@ -497,9 +505,19 @@ RSpec.describe BetterStructureSql::SchemaMerge do
           schema(policies:, types: ["CREATE TYPE \"mood\" AS ENUM ('#{label}');"], **changed).sub("\n\n-- Tables", "\n\n#{run}\n\n-- Tables")
         end
         both = [policy, reading]
+        functions['gate'] = 'true'
 
         expect_conflict(with_run[both], with_run[both, one: 'false'], with_run[[reading]], 'function one()', 'policy a on users')
         expect_conflict(with_run[both], with_run[both, label: 'fine'], with_run[[reading]], 'type mood', 'policy a on users')
+        expect_conflict(with_run[both], with_run[both, tables: [table('extra', '"id" integer'), *users]], with_run[[reading]], 'table extra', 'row level security extra', 'policy a on users')
+      end
+
+      it 'is not one when both sides work on other columns of a table with policies' do
+        with = ->(*columns) { schema(tables: [table('users', '"tenant" integer', *columns)]) }
+        columns = ['"color" integer', '"size" integer']
+
+        expect(merge(with[*columns], with['"color" bigint', columns.last], with[columns.first, '"size" bigint']).to_s).to eq(with['"color" bigint', '"size" bigint'])
+        expect(merge(with[], with[columns.first], with[columns.last]).to_s).to eq(with[*columns])
       end
 
       it 'is a conflict when one side adds a column to a table whose whole rows a policy reads, and the other one drops another policy' do
@@ -526,9 +544,9 @@ RSpec.describe BetterStructureSql::SchemaMerge do
   end
 
   it 'is a conflict when each side dropped another one of two equal indexes: a foreign key may need one of them' do
-    indexes = [index('a', 'users', 'id', 'UNIQUE INDEX'), index('b', 'users', 'id', 'UNIQUE INDEX').sub('(id)', '(id) INCLUDE (email) NULLS NOT DISTINCT')]
+    indexes = [index('a(x)', 'users', 'id', 'UNIQUE INDEX'), index('b', 'users', 'id', 'UNIQUE INDEX').sub('(id)', '(id) INCLUDE (email) NULLS NOT DISTINCT')]
 
-    expect_conflict(dump(indexes:), dump(indexes: indexes.first(1)), dump(indexes: indexes.last(1)), 'index a on users', 'index b on users')
+    expect_conflict(dump(indexes:), dump(indexes: indexes.first(1)), dump(indexes: indexes.last(1)), 'index "a(x)" on users', 'index b on users')
     expect(merge(dump(indexes:), dump(indexes: indexes.first(1)), dump(indexes: indexes.first(1))).to_s).to eq(dump(indexes: indexes.first(1)))
   end
 

@@ -23,6 +23,8 @@ module BetterStructureSql
 
       # Types that matter to the other tables of an inheritance tree
       INHERITED = %w[table partition constraint index].freeze
+      # Up to its first quoted name
+      INDEX_NAME = /\A[^"`(]*(?:#{SchemaDiff::ObjectKey::QUOTED_IDENTIFIER})/
       INDEX_COLUMNS = /\((?:[^()]++|\((?:[^()]++|\([^()]*\))*\))*\)/
       INDEX_ORDER = / (?:ASC|DESC|NULLS (?:FIRST|LAST))\b/
       # Types that a policy can use, and that show other rows with another text
@@ -71,9 +73,15 @@ module BetterStructureSql
       # The base with what both sides did alike: whatever one of them has goes together with that
       def agreed
         @agreed ||= begin
-          alike = @lists.ours.select { |key, entry| @lists.theirs[key]&.text == entry.text }
+          alike = @lists.ours.select { |key, entry| @lists.theirs[key]&.text == entry.text && !replaced_on_one_side?(key) }
           @lists.base.select { |key, _entry| @lists.ours.key?(key) || @lists.theirs.key?(key) }.merge(alike)
         end
+      end
+
+      # A new table with the name of the old one may look like the old one after the changes of the other side
+      def replaced_on_one_side?(key)
+        old = @lists.base[key]
+        old && old.object.object_type == 'table' && old.text != @lists.ours[key]&.text && @sides.one? { |side| side.taken_over?(old) }
       end
 
       # 1. What one side wrote names something the other side took away or changed, alone. When both wrote it, nobody
@@ -253,28 +261,39 @@ module BetterStructureSql
       def same_row_security
         ours, theirs = @own.map do |side|
           [*side.removed, *side.added, *side.changed.map(&:last)].each_with_object({}) do |entry, tables|
-            secured_tables(side, entry).each { |table| (tables[table] ||= []) << entry }
+            secured_tables(side, entry).each { |table, certain| (tables[table] ||= []) << [entry, certain] }
           end
         end
         (ours.keys & theirs.keys).each do |table|
-          [*ours[table], *theirs[table]].each { |entry| dispute(entry, 'both sides changed who sees which rows of one table') }
+          changes = [*ours[table], *theirs[table]]
+          # Two new columns, for example, are no reason alone
+          changes.map(&:first).each { |entry| dispute(entry, 'both sides changed who sees which rows of one table') } if changes.any?(&:last)
         end
       end
 
       # The tables whose rows a statement can show or hide: a policy also depends on the functions, views and types it
-      # uses, on those they use, and on the columns and policies of the tables it reads. A function with EXECUTE may
-      # use anything
+      # uses, on those they use, and on the types and policies of the tables it reads
+      #
+      # @return [Array<Array(Set, Boolean)>] Table, and whether a policy names what changed. It may also read whole rows
+      #   with a new column in them, or call a function with EXECUTE, which may use anything
       def secured_tables(side, entry)
-        table = table_of(entry)
-        names = case entry.object.object_type
-                when *ROW_SECURITY then [table]
-                when *USED_BY_POLICIES then [Names.words_of(entry.object)]
-                when 'table' then side.new?(entry) ? [] : [table | WHOLE_ROWS, *side.changed_columns(entry).map { |column| table | Names.words(column.name) }]
-                else []
-                end
-        return [] if names.empty?
+        type = entry.object.object_type
+        return [] unless type == 'table' || ROW_SECURITY.include?(type) || USED_BY_POLICIES.include?(type)
 
-        [*(table if ROW_SECURITY.include?(entry.object.object_type)), *[*names, Set['execute']].flat_map { |name| tables_secured_with(name) }].uniq
+        possible = tables_secured_with(Set['execute'])
+        possible |= tables_secured_with(table_of(entry) | WHOLE_ROWS) if type == 'table' && !side.new?(entry)
+        certain = names_for_policies(side, entry).flat_map { |name| tables_secured_with(name) }
+        certain << table_of(entry) if ROW_SECURITY.include?(type)
+        certain.uniq.map { |table| [table, true] } + (possible - certain).map { |table| [table, false] }
+      end
+
+      # @return [Array<Set<String>>] Words by which a policy, or something it uses, names what changed
+      def names_for_policies(side, entry)
+        case entry.object.object_type
+        when 'table' then side.changed_columns(entry).map { |column| table_of(entry) | Names.words(column.name) }
+        when *ROW_SECURITY then [table_of(entry)]
+        else [Names.words_of(entry.object)]
+        end
       end
 
       # The tables with a policy that uses the name
@@ -313,9 +332,16 @@ module BetterStructureSql
       def query_of(entry)
         case entry.object.object_type
         when 'policy' then [table_of(entry), words_and_rows(entry), true]
-        when 'table' then [table_of(entry), Names.words(entry.text), false]
+        when 'table' then [table_of(entry), words_in_columns(entry), false]
         when *QUERIES then [Names.words_of(entry.object), words_and_rows(entry), false]
         end
+      end
+
+      # The types and expressions of a table. The names of its columns say nothing about who uses them
+      def words_in_columns(table)
+        elements = @sides.first.elements(table) or return Names.words(table.text)
+
+        elements.select(&:column?).map { |column| Names.words(column.text.sub(/\A#{SchemaDiff::ObjectKey::IDENTIFIER}/o, '')) }.reduce(Set[], :merge)
       end
 
       # PostgreSQL prints the whole row of a table as "users.*", and names the columns of a NATURAL JOIN. The body of
@@ -332,7 +358,7 @@ module BetterStructureSql
       def equal_indexes
         columns = @dialect == :mysql ? /\([^,)]*/ : INDEX_COLUMNS # those of a foreign key may stand in another order
         ours, theirs = @own.map do |side|
-          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [table_of(entry), Names.words(entry.text[columns].to_s.gsub(INDEX_ORDER, ''))] }
+          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [table_of(entry), Names.words(entry.text.sub(INDEX_NAME, '')[columns].to_s.gsub(INDEX_ORDER, ''))] }
         end
         (ours.keys & theirs.keys).each do |index|
           [*ours[index], *theirs[index]].each { |entry| dispute(entry, 'the other side dropped an equal one') }
