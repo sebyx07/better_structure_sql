@@ -113,7 +113,7 @@
   // The name to show, and the one the history page tells "a.b" from a.b by: with the quotes a reader needs, see
   // SchemaDiff::ObjectKey. The schema goes first: a quoted name may begin with "public." itself
   const readName = (quotedName) => {
-    const inSchema = quotedName.replace(/^(?:public|"public"|`public`)\./, '');
+    const inSchema = quotedName.replace(/^(?:public|"public"|`public`|\[public\])\./, '');
     const unquote = (write) => inSchema.replace(/"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[([^\]]*)\]/g,
       (_, double, back, bracket) => write(double?.replaceAll('""', '"') ?? back?.replaceAll('``', '`') ?? bracket));
     return {

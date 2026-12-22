@@ -68,6 +68,8 @@ RSpec.describe 'Outline of the schema viewer' do
     expect_history_of_each(sql, :mysql)
     expect(labels('CREATE TABLE [Order items] (id int);')).to eq([['table', 'Order items']])
     expect_history_of_each('CREATE TABLE [Order items] (id int);', :sqlite)
+    expect(labels('CREATE TABLE [public].[orders] (id int);')).to eq([%w[table orders]])
+    expect_history_of_each('CREATE TABLE [public].orders (id int);', :sqlite)
   end
 
   it 'tells a name that begins with "public." from one in the schema public' do

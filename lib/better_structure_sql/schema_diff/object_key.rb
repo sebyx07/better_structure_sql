@@ -23,7 +23,7 @@ module BetterStructureSql
       SINGLE_QUOTED = /'(?:[^']++|'')*+'/
       QUOTED_IDENTIFIER = /"(?:[^"]++|"")*+"|`(?:[^`]++|``)*+`/
       DELIMITED_IDENTIFIER = /#{QUOTED_IDENTIFIER}|\[[^\]]+\]/
-      PUBLIC_SCHEMA = /\bpublic\.|"public"\.|`public`\./
+      PUBLIC_SCHEMA = /\bpublic\.|(?:"public"|`public`|\[public\])\./
       IDENTIFIER = /#{DELIMITED_IDENTIFIER}|[[:alpha:]_][[:word:]$]*/
       NAME = /#{IDENTIFIER}(?:\.#{IDENTIFIER})*/
       SQL_COMMENT = %r{--[^\n]*+|/\*.*?\*/}m

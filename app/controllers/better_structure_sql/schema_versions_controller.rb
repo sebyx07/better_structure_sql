@@ -271,14 +271,15 @@ module BetterStructureSql
       Enumerator.new do |yielder|
         position = 1
         bytes_left = version.content_size
-        loop do
-          yielder << chunk unless chunk.empty?
+        until chunk.to_s.empty?
+          yielder << chunk
           bytes_left -= chunk.bytesize
-          break if bytes_left <= 0 || chunk.length < MAX_MEMORY_SIZE
+          break if bytes_left.zero?
 
           position += MAX_MEMORY_SIZE
+          chunk = content_slice(version.id, position)
           # Deleted by retention meanwhile: a broken download, not a short file
-          chunk = content_slice(version.id, position) or raise ActiveRecord::RecordNotFound
+          raise ActiveRecord::RecordNotFound if chunk.nil? && bytes_left.positive?
         end
       end
     end
