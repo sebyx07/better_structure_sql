@@ -23,7 +23,7 @@ module BetterStructureSql
       SINGLE_QUOTED = /'(?:[^']++|'')*+'/
       QUOTED_IDENTIFIER = /"(?:[^"]++|"")*+"|`(?:[^`]++|``)*+`/
       DELIMITED_IDENTIFIER = /#{QUOTED_IDENTIFIER}|\[[^\]]+\]/
-      PUBLIC_SCHEMA = /\bpublic\.|(?:"public"|`public`|\[public\])\./
+      PUBLIC_SCHEMA = /(?<![[:word:]$.])(?:public|"public"|`public`|\[public\])\./
       IDENTIFIER = /#{DELIMITED_IDENTIFIER}|[[:alpha:]_][[:word:]$]*/
       NAME = /#{IDENTIFIER}(?:\.#{IDENTIFIER})*/
       SQL_COMMENT = %r{--[^\n]*+|/\*.*?\*/}m
@@ -98,10 +98,12 @@ module BetterStructureSql
       end
 
       # @param text [String] Name as a person types it: without the quotes it needs in SQL, the arguments of a
-      #   routine or the table of an index. A name with a dot in it needs its quotes: a.b is b in the schema a
+      #   routine or the table of an index. A name with a dot in it needs its quotes: a.b is b in the schema a.
+      #   With quotes around it, it is the name as {.of} writes it
       # @return [Boolean] Whether the text names this object
       def named?(text)
-        spellings = text.match?(/\A[^"]*\.[^"]*\z/) ? [text] : [text, %("#{text.gsub('"', '""')}")]
+        as_written = text.match?(/\A[^"]*\.[^"]*\z|\A"(?:[^"]|"")+"\z/)
+        spellings = as_written ? [text] : [text, %("#{text.gsub('"', '""')}")]
         spellings.any? { |written| name == written || name.start_with?("#{written}(", "#{written} on ") }
       end
 

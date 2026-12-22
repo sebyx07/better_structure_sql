@@ -166,6 +166,7 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
 
       [
         { '30_custom/a.sql' => one, '30_custom/b.sql' => two }, { '30_custom/a.sql' => "#{one}\n\n#{one}" },
+        { '30_custom/a.sql' => "#{one}\n\n-- a comment", '30_custom/b.sql' => two }, { '30_custom/a.sql' => one, '30_custom/b.sql' => "-- a comment\n\n#{two}" },
         table.split("\n\n").each_with_index.to_h { |part, index| ["30_custom/#{index}.sql", part] }
       ].each do |files|
         expect { BetterStructureSql::SchemaVersions.restore(store_as_before(files)) }

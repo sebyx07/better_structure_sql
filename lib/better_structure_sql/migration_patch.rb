@@ -19,10 +19,12 @@ module BetterStructureSql
       # @return [void]
       # @raise [ActiveRecord::ProtectedEnvironmentError, ActiveRecord::EnvironmentMismatchError]
       #   If the database was last used by another environment
+      # @raise [ConfigurationError] If the process is connected to an in-memory database other than the test database
       def maintain_test_schema!
         db_config = test_database if Rails.env.test? && ActiveRecord.maintain_test_schema && unmanaged_schema_directory?
         return super unless db_config
 
+        refuse_to_leave_memory(ActiveRecord::Base.connection_db_config, db_config)
         tasks = ActiveRecord::Tasks::DatabaseTasks
         load_schema_directory(tasks, db_config) unless tasks.schema_up_to_date?(db_config, :sql, schema_directory)
         check_pending_migrations
@@ -50,11 +52,22 @@ module BetterStructureSql
       def load_schema_directory(tasks, db_config)
         connected_db_config = ActiveRecord::Base.connection_db_config
         tasks.check_protected_environments!(Rails.env)
-        tasks.purge(db_config)
-        ActiveRecord::Base.establish_connection(db_config)
-        tasks.load_schema(db_config, :sql, schema_directory)
-      ensure
-        ActiveRecord::Base.establish_connection(connected_db_config)
+        begin
+          tasks.purge(db_config)
+          ActiveRecord::Base.establish_connection(db_config)
+          tasks.load_schema(db_config, :sql, schema_directory)
+        ensure
+          ActiveRecord::Base.establish_connection(connected_db_config)
+        end
+      end
+
+      # Rails looks at the test database over the connection of the application, even when its schema is current.
+      # A database in memory ends with its connection
+      def refuse_to_leave_memory(connected_db_config, db_config)
+        return if connected_db_config.database == db_config.database || !connected_db_config.database.to_s.match?(/:memory:|mode=memory/)
+
+        raise ConfigurationError, "maintain_test_schema! connects to the test database #{db_config.database}, which would discard the " \
+                                  'in-memory database this process is connected to. Call it before you connect to that one'
       end
     end
 

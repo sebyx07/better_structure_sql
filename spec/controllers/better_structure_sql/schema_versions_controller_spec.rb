@@ -870,7 +870,7 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       end
 
       it 'sends the whole text when the recorded size is too small, and ends when it is too large' do
-        [1_000, 90_000_000].each do |content_size|
+        [1_000, 8_000_000, 90_000_000].each do |content_size|
           version.update_columns(content_size:)
           stub_const("#{described_class}::MAX_MEMORY_SIZE", 4_000_000)
           chunks = controller.send(:content_chunks, version, controller.send(:content_slice, version.id, 1)).to_a

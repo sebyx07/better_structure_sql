@@ -273,9 +273,10 @@ module BetterStructureSql
         bytes_left = version.content_size
         until chunk.to_s.empty?
           yielder << chunk
-          bytes_left -= chunk.bytesize
-          break if bytes_left.zero?
+          # The last one is shorter. In bytes: a PostgreSQL database with SQL_ASCII counts those
+          break if chunk.bytesize < MAX_MEMORY_SIZE
 
+          bytes_left -= chunk.bytesize
           position += MAX_MEMORY_SIZE
           chunk = content_slice(version.id, position)
           # Deleted by retention meanwhile: a broken download, not a short file

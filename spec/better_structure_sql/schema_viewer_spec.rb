@@ -79,9 +79,14 @@ RSpec.describe 'Outline of the schema viewer' do
       CREATE TABLE "public"."public.items" (id bigint);
       CREATE TABLE "sales.orders" (id bigint);
       CREATE TABLE sales.orders (id bigint);
+      CREATE TABLE """sales.orders""" (id bigint);
+      CREATE TABLE foo$public.orders (id bigint);
     SQL
 
-    expect(labels(sql)).to eq([%w[table public.orders], %w[table orders], %w[table public.items], %w[table sales.orders], %w[table sales.orders]])
+    expect(labels(sql)).to eq([
+      %w[table public.orders], %w[table orders], %w[table public.items], %w[table sales.orders], %w[table sales.orders],
+      ['table', '"sales.orders"'], %w[table foo$public.orders]
+    ])
     expect_history_of_each(sql, :postgresql)
   end
 

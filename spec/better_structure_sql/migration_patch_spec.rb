@@ -155,6 +155,14 @@ RSpec.describe BetterStructureSql::MigrationPatch do
       expect(tables).to include('bss_patch_users')
     end
 
+    it 'does not discard an in-memory database the process is connected to' do
+      connect(sqlite_config(':memory:'))
+      ActiveRecord::Base.connection.create_table(:kept)
+
+      expect { migration.maintain_test_schema! }.to raise_error(BetterStructureSql::ConfigurationError, /in-memory database.*before you connect/)
+      expect(ActiveRecord::Base.connection.table_exists?(:kept)).to be true
+    end
+
     {
       'replace_default_load is on' => -> { config.replace_default_load = true },
       'replace_default_dump is on' => -> { config.replace_default_dump = true },
