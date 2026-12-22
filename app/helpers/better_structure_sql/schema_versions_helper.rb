@@ -4,34 +4,28 @@ module BetterStructureSql
   # View helper methods for schema versions display
   #
   # Provides formatting methods for rendering schema version attributes
-  # in the web UI, including badges and icons for output modes and format types.
+  # in the web UI.
   module SchemaVersionsHelper
-    # Badge label, colour class and icon class per output mode
-    OUTPUT_MODE_BADGES = {
-      'multi_file' => %w[Multi-File text-bg-info bi-folder],
-      'single_file' => ['Single File', 'text-bg-secondary', 'bi-file-earmark']
-    }.freeze
+    # Label per output mode
+    OUTPUT_MODES = { 'multi_file' => 'Multi-file', 'single_file' => 'Single file' }.freeze
 
-    # Badge label, colour class and icon class per format type
-    FORMAT_TYPE_BADGES = {
-      'sql' => %w[SQL text-bg-primary bi-filetype-sql],
-      'rb' => %w[RB text-bg-success bi-filetype-rb]
-    }.freeze
+    # Label per format type
+    FORMAT_TYPES = { 'sql' => 'SQL', 'rb' => 'Ruby' }.freeze
 
-    # Formats output mode as a Bootstrap badge with icon
+    # Formats output mode as a tag
     #
     # @param mode [String] the output mode ('multi_file' or 'single_file')
-    # @return [String] HTML-safe badge element
+    # @return [String] HTML-safe element
     def format_output_mode(mode)
-      schema_badge(OUTPUT_MODE_BADGES[mode])
+      schema_tag(OUTPUT_MODES[mode])
     end
 
-    # Formats format type as a Bootstrap badge with icon
+    # Formats format type as a tag
     #
     # @param format_type [String] the format type ('sql' or 'rb')
-    # @return [String] HTML-safe badge element
+    # @return [String] HTML-safe element
     def format_type_badge(format_type)
-      schema_badge(FORMAT_TYPE_BADGES[format_type])
+      schema_tag(FORMAT_TYPES[format_type])
     end
 
     # Renders the creation time as a machine-readable <time> element
@@ -39,7 +33,15 @@ module BetterStructureSql
     # @param version [SchemaVersion] the schema version
     # @return [String] HTML-safe time element
     def schema_version_timestamp(version)
-      time_tag(version.created_at, version.created_at.strftime('%Y-%m-%d %H:%M:%S %Z'))
+      time_tag(version.created_at, absolute_time(version))
+    end
+
+    # Renders how long ago a version was stored, with the exact time as its title
+    #
+    # @param version [SchemaVersion] the schema version
+    # @return [String] HTML-safe time element
+    def schema_version_age(version)
+      time_tag(version.created_at, "#{time_ago_in_words(version.created_at)} ago", title: absolute_time(version))
     end
 
     # Renders one previous/next entry of the index pagination
@@ -49,22 +51,20 @@ module BetterStructureSql
     # @param enabled [Boolean] false renders a disabled, non-link entry
     # @return [String] HTML-safe list item
     def pagination_item(label, page, enabled:)
-      return content_tag(:li, content_tag(:span, label, class: 'page-link'), class: 'page-item disabled') unless enabled
+      return content_tag(:li, label, class: 'disabled') unless enabled
 
-      link = link_to(label, schema_versions_path(page:), class: 'page-link')
-      content_tag(:li, link, class: 'page-item')
+      content_tag(:li, link_to(label, schema_versions_path(page:), class: 'button'))
     end
 
     private
 
-    # Stored values never reach the markup: unknown ones render as "Unknown"
-    def schema_badge(badge)
-      label, colour_class, icon_class = badge || %w[Unknown text-bg-warning bi-question-circle]
+    def absolute_time(version)
+      version.created_at.strftime('%Y-%m-%d %H:%M:%S %Z')
+    end
 
-      content_tag(:span, class: "badge #{colour_class}") do
-        concat content_tag(:i, '', class: "bi #{icon_class}", 'aria-hidden': true)
-        concat " #{label}"
-      end
+    # Stored values never reach the markup: unknown ones render as "Unknown"
+    def schema_tag(label)
+      content_tag(:span, label || 'Unknown', class: 'tag')
     end
   end
 end

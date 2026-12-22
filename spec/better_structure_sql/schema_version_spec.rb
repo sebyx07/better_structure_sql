@@ -1,76 +1,41 @@
 # frozen_string_literal: true
 
-require 'spec_helper'
+require 'rails_helper'
+require 'tmpdir'
 
+# Metadata: schema_version_metadata_spec.rb. Validations: spec/integration/schema_version_validations_spec.rb.
 RSpec.describe BetterStructureSql::SchemaVersion do
-  # Skip ActiveRecord tests if database not available
-  # These are tested in integration tests with real database
+  describe 'scopes' do
+    let!(:old)    { create(:schema_version, format_type: 'rb', created_at: Time.utc(2026, 1, 1)) }
+    let!(:first)  { create(:schema_version, :multi_file, created_at: Time.utc(2026, 1, 2)) }
+    let!(:second) { create(:schema_version, created_at: Time.utc(2026, 1, 2)) }
 
-  describe 'instance methods' do
-    let(:mock_version) do
-      double('SchemaVersion',
-             content: 'CREATE TABLE users (id serial);',
-             pg_version: '14.5',
-             format_type: 'sql',
-             output_mode: 'single_file',
-             created_at: Time.current)
+    it 'orders by age, and by insertion when timestamps tie' do
+      expect(described_class.latest_first).to eq([second, first, old])
+      expect(described_class.oldest_first).to eq([old, first, second])
+      expect(described_class.recent(2)).to eq([second, first])
+      expect(described_class.latest).to eq(second)
     end
 
-    describe '#size' do
-      it 'calculates byte size of content' do
-        # Test the logic of the size method
-        content = '12345'
-        expect(content.bytesize).to eq(5)
-      end
-    end
-
-    describe '#formatted_size' do
-      it 'formats bytes correctly' do
-        bytes = 500
-        result = "#{bytes} bytes" if bytes < 1024
-        expect(result).to eq('500 bytes')
-      end
-
-      it 'formats kilobytes correctly' do
-        bytes = 2048
-        result = "#{(bytes / 1024.0).round(2)} KB" if bytes >= 1024 && bytes < 1024 * 1024
-        expect(result).to eq('2.0 KB')
-      end
-
-      it 'formats megabytes correctly' do
-        bytes = 2 * 1024 * 1024
-        result = "#{(bytes / 1024.0 / 1024.0).round(2)} MB" if bytes >= 1024 * 1024
-        expect(result).to eq('2.0 MB')
-      end
+    it 'filters by format and output mode' do
+      expect(described_class.by_format('rb')).to eq([old])
+      expect(described_class.by_output_mode('multi_file')).to eq([first])
     end
   end
 
-  describe 'validations' do
-    # NOTE: validation logic is defined in the model
-    # Integration tests with real database verify these work correctly
-    it 'defines validations for required fields' do
-      expect(described_class).to respond_to(:validates)
-    end
-  end
+  describe '#extract_zip_to_directory' do
+    around { |example| Dir.mktmpdir { |directory| @directory = directory and example.run } }
 
-  describe '#hash_matches?' do
-    let(:version) do
-      double('SchemaVersion', content_hash: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6')
+    it 'writes the files of the archive and returns the directory' do
+      archive = BetterStructureSql::ZipGenerator.create_from_file_map('05_tables/000001.sql' => 'CREATE TABLE a ();')
+      version = create(:schema_version, :multi_file, zip_archive: archive).reload
+
+      expect(version.extract_zip_to_directory(@directory)).to eq(@directory)
+      expect(File.read(File.join(@directory, '05_tables/000001.sql'))).to eq('CREATE TABLE a ();')
     end
 
-    it 'returns true when hashes match' do
-      allow(version).to receive(:hash_matches?).with('a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6').and_return(true)
-      expect(version.hash_matches?('a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6')).to be true
-    end
-
-    it 'returns false when hashes differ' do
-      allow(version).to receive(:hash_matches?).with('different_hash').and_return(false)
-      expect(version.hash_matches?('different_hash')).to be false
-    end
-
-    it 'handles nil comparison' do
-      allow(version).to receive(:hash_matches?).with(nil).and_return(false)
-      expect(version.hash_matches?(nil)).to be false
+    it 'returns nil without an archive' do
+      expect(build(:schema_version).extract_zip_to_directory(@directory)).to be_nil
     end
   end
 end

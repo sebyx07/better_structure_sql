@@ -31,6 +31,13 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
     response.stream.enum_for(:each).to_a
   end
 
+  # Lets update_all store a format the real table refuses
+  def allow_any_format_type
+    ActiveRecord::Base.connection.remove_check_constraint(
+      :better_structure_sql_schema_versions, name: 'format_type_check', if_exists: true
+    )
+  end
+
   def stub_environment(name)
     allow(Rails).to receive(:env).and_return(ActiveSupport::StringInquirer.new(name))
   end
@@ -65,6 +72,22 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
           expect(response.body).not_to include('secrets')
         end
       end
+
+      it 'denies compare and history in production without reading a version' do
+        versions = Array.new(2) { |i| create(:schema_version, content: "CREATE TABLE secrets#{i} (id bigint);") }
+        stub_environment('production')
+
+        statements = select_statements do
+          get :compare, params: { from: versions.first.id, to: versions.last.id }
+          expect(response).to have_http_status(:forbidden)
+          expect(response.body).not_to include('secrets')
+
+          get :history, params: { name: 'secrets1' }
+          expect(response).to have_http_status(:forbidden)
+          expect(response.body).not_to include('secrets')
+        end
+        expect(statements).to be_empty
+      end
     end
 
     context 'when the routes handle authentication' do
@@ -81,8 +104,13 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
 
       it 'allows access when the block returns true' do
         BetterStructureSql::Engine.authenticate_with { |controller| controller.params[:token] == 'secret' }
-        get :index, params: { token: 'secret' }
-        expect(response).to have_http_status(:success)
+        2.times { create(:schema_version) }
+        [[:index, {}], [:compare, {}], [:history, { name: 'test' }]].each do |action, params|
+          get action, params: params.merge(token: 'secret')
+          expect(response).to have_http_status(:success)
+          get(action, params:)
+          expect(response).to have_http_status(:forbidden)
+        end
       end
 
       it 'responds 403 when the block returns false' do
@@ -115,8 +143,10 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
     end
 
     it 'forbids caching of responses' do
-      get :index
-      expect(response.headers['Cache-Control']).to eq('no-store')
+      %i[index compare].each do |action|
+        get action
+        expect(response.headers['Cache-Control']).to eq('no-store')
+      end
     end
   end
 
@@ -175,6 +205,7 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       end
 
       it 'escapes stored values' do
+        allow_any_format_type
         BetterStructureSql::SchemaVersion.where(id: @version2.id)
                                          .update_all(pg_version: '<script>alert(1)</script>', format_type: '"><img src=x>')
         get :index
@@ -323,8 +354,362 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
     end
   end
 
+  describe 'GET #compare' do
+    let!(:oldest) { create(:schema_version, content: 'CREATE TABLE a (id bigint);', created_at: Time.utc(2024, 1, 1)) }
+    let!(:middle) { create(:schema_version, content: "CREATE TABLE a (\n  id bigint,\n  email text\n);", created_at: Time.utc(2024, 1, 2)) }
+    let!(:latest) do
+      create(:schema_version, content: "CREATE TABLE a (\n  id bigint\n);\nCREATE VIEW v AS SELECT 1;", created_at: Time.utc(2024, 1, 3))
+    end
+
+    def compared
+      [assigns(:from)&.id, assigns(:to)&.id]
+    end
+
+    def changes
+      assigns(:changes).map { |change| [change.action, change.object_type, change.name] }
+    end
+
+    it 'compares the two latest versions by default' do
+      get :compare
+      expect(response).to have_http_status(:success)
+      expect(compared).to eq([middle.id, latest.id])
+      expect(changes).to eq([[:changed, 'table', 'a'], [:added, 'view', 'v']])
+    end
+
+    it 'compares the requested versions, in the requested direction' do
+      get :compare, params: { from: latest.id, to: oldest.id }
+      expect(compared).to eq([latest.id, oldest.id])
+      expect(changes).to include([:removed, 'view', 'v'])
+    end
+
+    it 'compares a version with the one stored before it' do
+      get :compare, params: { to: middle.id }
+      expect(compared).to eq([oldest.id, middle.id])
+    end
+
+    it 'orders versions stored at the same time by id' do
+      BetterStructureSql::SchemaVersion.update_all(created_at: Time.utc(2024, 1, 1))
+      get :compare
+      expect(compared).to eq([middle.id, latest.id])
+    end
+
+    it 'shows counts, labels and the line diff of every object' do
+      get :compare
+      expect(response.body).to include('<li class="destructive">1 destructive</li>', '<li class="added">1 added</li>')
+      expect(response.body).to include('drops column email')
+      expect(response.body).to include('<span class="line removed">-  email text</span>')
+      expect(response.body.index('1 destructive')).to be < response.body.index('1 added')
+    end
+
+    it 'has no inline event handlers or style attributes' do
+      get :compare
+      expect(response.body).not_to match(/\son[a-z]+=|\sstyle=/)
+    end
+
+    it 'escapes names, lines and reasons' do
+      hostile = '"<script>alert(1)</script>"'
+      from = create(:schema_version, content: "CREATE TABLE #{hostile} (\n  #{hostile} bigint,\n  id bigint\n);")
+      to = create(:schema_version, content: "CREATE TABLE #{hostile} (\n  id bigint\n);\nCREATE VIEW #{hostile} AS SELECT 1;")
+      get :compare, params: { from: from.id, to: to.id }
+      expect(response.body).not_to include('<script>alert')
+      expect(response.body.scan('&lt;script&gt;alert(1)').size).to be >= 4
+    end
+
+    it 'reads the content of both versions in one query and never the ZIP archive' do
+      statements = select_statements { get :compare }
+      expect(statements.grep(/"content"|`content`/).size).to eq(1)
+      expect(statements.join("\n")).not_to match(/\.\*|zip_archive/)
+    end
+
+    it 'does not read the content of versions with the same hash' do
+      BetterStructureSql::SchemaVersion.where(id: middle.id).update_all(content_hash: latest.content_hash)
+      statements = select_statements { get :compare }
+      expect(statements.join("\n")).not_to match(/"content"|`content`/)
+      expect(response.body).to include('No changes')
+    end
+
+    it 'says when only the text differs' do
+      create(:schema_version, content: "-- reordered\nCREATE VIEW v AS SELECT 1;\nCREATE TABLE a (\n  id bigint\n);")
+      get :compare
+      expect(response.body).to include('No object changed')
+    end
+
+    it 'explains itself when there is nothing to compare with' do
+      get :compare, params: { to: oldest.id }
+      expect(response).to have_http_status(:success)
+      expect(response.body).to include('no earlier version')
+
+      BetterStructureSql::SchemaVersion.delete_all
+      get :compare
+      expect(response).to have_http_status(:success)
+      expect(response.body).to include('no earlier version')
+    end
+
+    it 'treats blank ids as missing, as an incomplete form sends them' do
+      get :compare, params: { from: '', to: '' }
+      expect(compared).to eq([middle.id, latest.id])
+    end
+
+    ['abc', '1abc', '-1', "1' OR '1'='1", "1\n2", '99999999', '99999999999999999999999'].each do |id|
+      it "responds 404 for the id #{id.inspect}" do
+        get :compare, params: { from: id }
+        expect(response).to have_http_status(:not_found)
+        get :compare, params: { to: id }
+        expect(response).to have_http_status(:not_found)
+      end
+    end
+
+    it 'responds 404 for nested parameters' do
+      get :compare, params: { from: { id: 1 }, to: [2] }
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it 'uses the dialect of the database the versions are stored in' do
+      adapter = instance_double(BetterStructureSql::Adapters::BaseAdapter, dialect: :mysql)
+      allow(BetterStructureSql::Adapters::Registry).to receive(:adapter_for).and_return(adapter)
+      allow(BetterStructureSql::SchemaDiff).to receive(:new).and_call_original
+      get :compare
+      expect(BetterStructureSql::SchemaDiff).to have_received(:new).with(middle.content, latest.content, dialect: :mysql)
+    end
+
+    context 'with Ruby schemas' do
+      let(:ruby) { create(:schema_version, format_type: 'rb', content: "create_table \"a\" do |t|\n  t.text \"b\"\nend\n") }
+
+      it 'shows a plain line diff' do
+        from = create(:schema_version, format_type: 'rb', content: "create_table \"a\" do |t|\nend\n")
+        get :compare, params: { from: from.id, to: ruby.id }
+        expect(changes).to eq([[:changed, 'file', 'schema.rb']])
+        expect(response.body).to include('<span class="line added">+  t.text &quot;b&quot;</span>')
+      end
+
+      it 'says that Ruby and SQL cannot be compared, without reading them' do
+        statements = select_statements { get :compare, params: { from: latest.id, to: ruby.id } }
+        expect(response.body).to include('cannot be compared')
+        expect(statements.join("\n")).not_to match(/"content"|`content`/)
+      end
+    end
+
+    context 'when the schemas are large' do
+      it 'does not read versions above the size limit' do
+        BetterStructureSql::SchemaVersion.where(id: latest.id).update_all(content_size: described_class::MAX_COMPARE_SIZE)
+        statements = select_statements { get :compare }
+        expect(statements.join("\n")).not_to match(/"content"|`content`/)
+        expect(response).to have_http_status(:success)
+        expect(response.body).to include('too large to compare', "/schema_versions/#{latest.id}/download")
+      end
+
+      it 'lists objects without a line diff once the page is full' do
+        long = ->(value) { "CREATE FUNCTION f() RETURNS integer LANGUAGE sql AS $$\n#{"SELECT #{value};\n" * 6000}$$;" }
+        from = create(:schema_version, content: long.call(1))
+        to = create(:schema_version, content: "#{long.call(2)}\nCREATE VIEW v AS SELECT 1;")
+        get :compare, params: { from: from.id, to: to.id }
+        expect(response.body).to include('<code>f()</code>', 'Line diff left out', '+CREATE VIEW v AS SELECT 1;')
+      end
+
+      it 'lists a bounded number of objects per type and says how many there are' do
+        stub_const('BetterStructureSql::CompareHelper::MAX_CHANGES_PER_TYPE', 3)
+        to = create(:schema_version, content: (1..5).map { |i| "CREATE VIEW v#{i} AS SELECT 1;" }.join("\n"))
+        from = create(:schema_version, content: (1..5).map { |i| "CREATE TABLE t#{i} (id bigint);" }.join("\n"))
+        get :compare, params: { from: from.id, to: to.id }
+        expect(response.body.scan('<details').size).to eq(6)
+        expect(response.body).to include('Only the first 3 of 5 are listed', 'Only the first 3 of 5 objects are listed')
+        expect(response.body).to include('5 destructive', '5 removed', '5 added')
+      end
+
+      it 'stays small when one table loses thousands of columns, on both pages' do
+        from = create(:schema_version, content: "CREATE TABLE wide (\n#{(1..20_000).map { |number| "  c#{number} text,\n" }.join}  id bigint\n);")
+        to = create(:schema_version, content: "CREATE TABLE wide (\n  id bigint\n);")
+
+        get :compare, params: { from: from.id, to: to.id }
+        expect(response.body).to include('drops column c1', '19,990 more')
+        expect(response.body.bytesize).to be < 100.kilobytes
+
+        get :history, params: { object_type: 'table', name: 'wide' }
+        expect(response.body).to include('drops column c1', '19,990 more')
+        expect(response.body.bytesize).to be < 100.kilobytes
+      end
+
+      # The worst the size limit lets through: every object of two schemas differs
+      it 'bounds the work and the page in the worst case' do
+        # The real limit takes 5 times as long; the work grows linearly
+        stub_const("#{described_class}::MAX_COMPARE_SIZE", 2.megabytes)
+        schema = lambda do |type|
+          table = ->(i) { "CREATE TABLE t#{i} (\n#{Array.new(20) { |c| "  column_#{c} #{type}" }.join(",\n")}\n);\n" }
+          (1..).lazy.map(&table).each_with_object(+'') do |sql, text|
+            break text if text.bytesize + sql.bytesize > described_class::MAX_COMPARE_SIZE / 2
+
+            text << sql
+          end
+        end
+        from = create(:schema_version, content: schema.call('bigint'))
+        to = create(:schema_version, content: schema.call('text  '))
+
+        started = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
+        get :compare, params: { from: from.id, to: to.id }
+        seconds = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - started
+
+        expect(assigns(:changes).size).to be > 1_000
+        expect(response.body.bytesize).to be < 2.megabytes
+        # Takes about 1s: this catches quadratic work, not a slow machine
+        expect(seconds).to be < 20
+      end
+    end
+  end
+
+  describe 'GET #history' do
+    before do
+      [
+        'CREATE TABLE other (id bigint);',
+        'CREATE TABLE users (id bigint);',
+        "CREATE TABLE users (\n  id bigint,\n  email text\n);",
+        "CREATE TABLE users (\n  id bigint,\n  email text\n);\nCREATE VIEW v AS SELECT 1;",
+        'CREATE VIEW v AS SELECT 1;'
+      ].each_with_index { |content, day| create(:schema_version, content:, created_at: Time.utc(2024, 1, 1) + day.days) }
+    end
+
+    let(:ids) { BetterStructureSql::SchemaVersion.order(:created_at).ids }
+
+    def entries
+      assigns(:history).entries.map { |entry| [entry.version_id, entry.change.action] }
+    end
+
+    it 'lists the versions that added, changed or removed the object, newest first' do
+      get :history, params: { object_type: 'table', name: 'users' }
+      expect(response).to have_http_status(:success)
+      expect(entries).to eq([[ids[4], :removed], [ids[2], :changed], [ids[1], :added]])
+    end
+
+    it 'links every entry to the changes of that version' do
+      get :history, params: { object_type: 'table', name: 'users' }
+      links = response.body.scan(%r{/schema_versions/compare\?to=(\d+)}).flatten.map(&:to_i)
+      expect(links).to eq([ids[4], ids[2], ids[1]])
+
+      get :compare, params: { to: ids[2] }
+      expect(assigns(:from).id).to eq(ids[1])
+      expect(response.body).to include('/schema_versions/history?name=users&amp;object_type=table')
+    end
+
+    it 'labels destructive steps and shows the line diff' do
+      get :history, params: { object_type: 'table', name: 'users' }
+      expect(response.body).to include('<span class="tag destructive">destructive</span>', '<span class="line added">+  email text</span>')
+    end
+
+    it 'says when the object is older than the versions searched' do
+      get :history, params: { object_type: 'table', name: 'other' }
+      expect(response.body).to include('already in the oldest version')
+    end
+
+    it 'says when no version holds the object' do
+      get :history, params: { object_type: 'table', name: 'missing' }
+      expect(response).to have_http_status(:success)
+      expect(response.body).to include('No version searched holds an object with this name')
+    end
+
+    it 'searches every type without an object type' do
+      get :history, params: { name: 'v' }
+      expect(entries).to eq([[ids[3], :added]])
+    end
+
+    it 'escapes the requested name and type' do
+      get :history, params: { object_type: '<img src=x>', name: '<script>alert(1)</script>' }
+      expect(response.body).not_to match(/<img|<script>alert/)
+      expect(response.body).to include('&lt;script&gt;alert(1)&lt;/script&gt;')
+    end
+
+    it 'requires a name' do
+      expect { get :history }.to raise_error(ActionController::ParameterMissing)
+    end
+
+    it 'never reads a ZIP archive' do
+      statements = select_statements { get :history, params: { name: 'users' } }
+      expect(statements.join("\n")).not_to match(/\.\*|zip_archive/)
+    end
+
+    it 'reads only the newest versions that fit into the size limit, and says so' do
+      BetterStructureSql::SchemaVersion.where(id: ids[2]).update_all(content_size: described_class::MAX_COMPARE_SIZE)
+      statements = select_statements { get :history, params: { object_type: 'table', name: 'users' } }
+      expect(statements.grep(/"content"|`content`/).size).to eq(2)
+      expect(entries).to eq([[ids[4], :removed]])
+      expect(response.body).to include('Searched only the newest 2 of 5 SQL versions')
+    end
+
+    it 'reads no more versions than the list shows on a page' do
+      stub_const("#{described_class}::PER_PAGE", 3)
+      get :history, params: { object_type: 'table', name: 'users' }
+      expect(entries).to eq([[ids[4], :removed]])
+      expect(response.body).to include('Searched only the newest 3 of 5 SQL versions', 'already in the oldest version searched')
+    end
+  end
+
+  describe 'comparisons at the same time' do
+    let(:lock) { described_class.const_get(:PARSING) }
+
+    it 'answers 429 while another one runs, without reading a version' do
+      Array.new(2) { |i| create(:schema_version, content: "CREATE TABLE t#{i} (id bigint);") }
+      lock.synchronize do
+        statements = select_statements do
+          [[:compare, {}], [:history, { name: 't1' }]].each do |action, params|
+            get(action, params:)
+            expect(response).to have_http_status(:too_many_requests)
+          end
+        end
+        expect(statements).to be_empty
+        get :index
+        expect(response).to have_http_status(:success)
+      end
+    end
+
+    it 'checks access first' do
+      stub_environment('production')
+      lock.synchronize { get :compare }
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it 'lets the next one in after an error' do
+      expect { get :history }.to raise_error(ActionController::ParameterMissing)
+      get :compare
+      expect(response).to have_http_status(:success)
+    end
+  end
+
+  describe 'without the schema versions table' do
+    let(:connection) { BetterStructureSql::SchemaVersion.connection }
+
+    before do
+      # Leave the transaction of the example, if any: PostgreSQL refuses every query after a failed one in it
+      DatabaseCleaner.clean
+      connection.rename_table(:better_structure_sql_schema_versions, :bss_hidden)
+    end
+
+    after { connection.rename_table(:bss_hidden, :better_structure_sql_schema_versions) }
+
+    it 'explains how to create it' do
+      [[:index, {}], [:show, { id: 1 }], [:raw, { id: 1 }], [:download, { id: 1 }], [:compare, {}], [:history, { name: 'a' }]].each do |action, params|
+        get(action, params:)
+        expect(response).to have_http_status(:service_unavailable)
+        expect(response.media_type).to eq('text/plain')
+        expect(response.body).to include('rails generate better_structure_sql:migration', 'rails db:migrate')
+      end
+    end
+  end
+
+  it 'does not hide other database errors' do
+    allow(BetterStructureSql::SchemaVersion).to receive(:count).and_raise(ActiveRecord::StatementInvalid, 'disk full')
+    expect { get :index }.to raise_error(ActiveRecord::StatementInvalid, 'disk full')
+  end
+
+  it 'responds 404, not with an empty file, when retention deletes a version before its content is read' do
+    allow(controller).to(receive(:find_metadata).and_wrap_original { |find, *arguments| find.call(*arguments).tap(&:delete) })
+
+    %i[raw download].product([[], [:multi_file]]).each do |action, traits|
+      get action, params: { id: create(:schema_version, *traits).id }
+      expect(response).to have_http_status(:not_found)
+      expect(response.headers).not_to include('Content-Disposition')
+    end
+  end
+
   describe 'GET #raw' do
-    context 'with small file (< 2MB)' do
+    context 'with small file (< 8MB)' do
       let(:version) { create_schema_version(content_size: 1000) }
 
       it 'returns success' do
@@ -353,10 +738,11 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       let(:version) { create_schema_version(content_size:) }
 
       before do
+        allow_any_format_type
         BetterStructureSql::SchemaVersion.where(id: version.id).update_all(format_type: "sql\"\r\nSet-Cookie: a=b")
       end
 
-      [1000, 3_000_000].each do |size|
+      [1000, 9_000_000].each do |size|
         context "with #{size} bytes of content" do
           let(:content_size) { size }
 
@@ -370,8 +756,8 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       end
     end
 
-    context 'with large file (> 2MB)' do
-      let(:version) { create_schema_version(content_size: 3_000_000) }
+    context 'with large file (> 8MB)' do
+      let(:version) { create_schema_version(content_size: 9_000_000) }
 
       it 'returns success' do
         get :raw, params: { id: version.id }
@@ -389,20 +775,32 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       it 'streams correct content' do
         get :raw, params: { id: version.id }
         expect(controller.response_body).to be_a(Enumerator)
-        expect(streamed_chunks.sum(&:bytesize)).to eq(3_000_000)
+        expect(streamed_chunks.sum(&:bytesize)).to eq(9_000_000)
       end
 
       it 'reads the content from the database in bounded slices' do
         get :raw, params: { id: version.id }
         chunks = streamed_chunks
-        expect(chunks.size).to be > 1
-        expect(chunks.map(&:length).max).to eq(described_class::STREAM_CHUNK_CHARS)
+        expect(chunks.map(&:length)).to eq([described_class::MAX_MEMORY_SIZE, 9_000_000 - described_class::MAX_MEMORY_SIZE])
+      end
+
+      # The database scans the content from its start for every slice
+      it 'needs no more queries than there are slices' do
+        get :raw, params: { id: version.id }
+        expect(select_statements { streamed_chunks }.size).to eq(2)
+      end
+
+      it 'breaks the download off when the version is deleted meanwhile' do
+        get :raw, params: { id: version.id }
+        version.delete
+        expect { streamed_chunks }.to raise_error(ActiveRecord::RecordNotFound)
       end
     end
 
     context 'with large multibyte and whitespace-only content' do
       it 'streams it back unchanged' do
-        content = "#{"-- h\u00E9llo \u4E16\u754C\n" * 150_000}#{' ' * 600_000}END"
+        stub_const("#{described_class}::MAX_MEMORY_SIZE", 1000)
+        content = "#{"-- h\u00E9llo \u4E16\u754C\n" * 150}#{' ' * 2500}END"
         version = create(:schema_version, content:)
         get :raw, params: { id: version.id }
         expect(streamed_chunks.join).to eq(content)
@@ -426,10 +824,10 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
     context 'with a single-file SQL version' do
       let(:version) { create(:schema_version) }
 
-      it 'sends structure.sql as a text attachment' do
+      it 'sends an .sql file as a text attachment' do
         get :download, params: { id: version.id }
         expect(response.headers['Content-Type']).to eq('text/plain; charset=utf-8')
-        expect(response.headers['Content-Disposition']).to include('attachment; filename="structure.sql"')
+        expect(response.headers['Content-Disposition']).to include("attachment; filename=\"schema_version_#{version.id}.sql\"")
         expect(response.body).to eq(version.content)
       end
 
@@ -441,25 +839,25 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
     end
 
     context 'with a single-file Ruby version' do
-      it 'sends structure.rb' do
+      it 'sends an .rb file' do
         version = create(:schema_version, format_type: 'rb')
         get :download, params: { id: version.id }
-        expect(response.headers['Content-Disposition']).to include('filename="structure.rb"')
+        expect(response.headers['Content-Disposition']).to include("filename=\"schema_version_#{version.id}.rb\"")
       end
     end
 
     context 'with a large single-file version' do
       it 'streams the content' do
-        version = create_schema_version(content_size: 3_000_000)
+        version = create_schema_version(content_size: 9_000_000)
         get :download, params: { id: version.id }
-        expect(response.headers['Content-Disposition']).to include('attachment; filename="structure.sql"')
-        expect(streamed_chunks.sum(&:bytesize)).to eq(3_000_000)
+        expect(response.headers['Content-Disposition']).to include("attachment; filename=\"schema_version_#{version.id}.sql\"")
+        expect(streamed_chunks.sum(&:bytesize)).to eq(9_000_000)
       end
     end
 
     context 'with a multi-file version' do
       let(:zip_archive) { BetterStructureSql::ZipGenerator.create_from_file_map('4_tables/000001.sql' => 'CREATE TABLE a ();') }
-      let(:version) { create(:schema_version, :multi_file, zip_archive:) }
+      let(:version)     { create(:schema_version, :multi_file, zip_archive:) }
 
       it 'sends the ZIP archive' do
         get :download, params: { id: version.id }
@@ -489,7 +887,7 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       it 'falls back to the combined content' do
         version = create(:schema_version, :multi_file, zip_archive: nil)
         get :download, params: { id: version.id }
-        expect(response.headers['Content-Disposition']).to include('filename="structure.sql"')
+        expect(response.headers['Content-Disposition']).to include("filename=\"schema_version_#{version.id}.sql\"")
         expect(response.body).to eq(version.content)
       end
     end
@@ -509,12 +907,10 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       response.body
     end
 
-    it 'pins every CDN asset to an exact version with an SRI hash' do
-      assets = html.scan(/<(?:link|script)[^>]+cdn\.jsdelivr\.net[^>]+>/)
-      expect(assets.size).to eq(3)
-      expect(assets).to all(match(%r{/npm/[a-z-]+@\d+\.\d+\.\d+/}))
-      expect(assets).to all(match(%r{integrity="sha384-[A-Za-z0-9+/]{64}"}))
-      expect(assets).to all(include('crossorigin="anonymous"'))
+    it 'loads nothing from another host' do
+      create(:schema_version)
+      get :show, params: { id: BetterStructureSql::SchemaVersion.last.id }
+      expect(html + response.body).not_to match(%r{(?:src|href|url\()\s*=?\s*["']?(?:https?:)?//})
     end
 
     it 'has no inline event handlers or style attributes' do
@@ -523,10 +919,8 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       expect(html + response.body).not_to match(/\son[a-z]+=|\sstyle=/)
     end
 
-    it 'labels icon-only and interactive controls for assistive technology' do
-      expect(html).to include('aria-label="Toggle navigation"')
-      expect(html).to include('href="#main-content"')
-      expect(html.scan(/<i class="bi [^>]*>/)).to all(include('aria-hidden="true"'))
+    it 'offers a way past the navigation' do
+      expect(html).to include('href="#main-content"', 'id="main-content"')
     end
 
     it 'asks search engines not to index the schema' do
@@ -536,13 +930,13 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
     it 'titles each page' do
       version = create(:schema_version)
       get :show, params: { id: version.id }
-      expect(response.body).to include("<title>Schema Version ##{version.id} - BetterStructureSql</title>")
+      expect(response.body).to include("<title>Schema version ##{version.id} - BetterStructureSql</title>")
     end
   end
 
   describe 'size constants' do
     it 'has correct MAX_MEMORY_SIZE' do
-      expect(described_class::MAX_MEMORY_SIZE).to eq(2.megabytes)
+      expect(described_class::MAX_MEMORY_SIZE).to eq(8.megabytes)
     end
 
     it 'has correct MAX_DISPLAY_SIZE' do

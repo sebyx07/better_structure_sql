@@ -11,17 +11,29 @@ module BetterStructureSql
     # config.output_path is loaded here, through the same Rails calls.
     module MaintainTestSchemaPatch
       # Reloads the test database when the schema directory changed, then fails on pending migrations
+      #
+      # Reloading erases the database, so this is limited to what db:test:prepare would erase:
+      # the primary database of the test environment, once Rails has checked that it is no other
+      # environment's. A test helper loaded with RAILS_ENV=development gets Rails' own behavior.
+      #
       # @return [void]
+      # @raise [ActiveRecord::ProtectedEnvironmentError, ActiveRecord::EnvironmentMismatchError]
+      #   If the database was last used by another environment
       def maintain_test_schema!
-        return super unless ActiveRecord.maintain_test_schema && unmanaged_schema_directory?
+        db_config = test_database if Rails.env.test? && ActiveRecord.maintain_test_schema && unmanaged_schema_directory?
+        return super unless db_config
 
-        db_config = ActiveRecord::Base.connection_db_config
         tasks = ActiveRecord::Tasks::DatabaseTasks
         load_schema_directory(tasks, db_config) unless tasks.schema_up_to_date?(db_config, :sql, schema_directory)
         check_pending_migrations
       end
 
       private
+
+      # Not the connected database, which can be any. nil with database_tasks: false: Rails never erases that one.
+      def test_database
+        ActiveRecord::Base.configurations.configs_for(env_name: Rails.env).find(&:primary?)
+      end
 
       def unmanaged_schema_directory?
         config = BetterStructureSql.configuration
@@ -36,60 +48,56 @@ module BetterStructureSql
 
       # load_schema records the environment and the schema checksum in ar_internal_metadata
       def load_schema_directory(tasks, db_config)
+        tasks.check_protected_environments!(Rails.env)
         tasks.purge(db_config)
         ActiveRecord::Base.establish_connection(db_config)
         tasks.load_schema(db_config, :sql, schema_directory)
       end
     end
 
-    # Patch for DatabaseTasks to handle directory schemas in development
+    # Lets the schema tasks of Rails work on a directory
     module DatabaseTasksPatch
-      # Override check_schema_file to handle directories
-      # @param filename [String] Path to schema file or directory
+      # A directory needs SQL files in it to count as a schema
+      # @param filename [String, Pathname] Path to schema file or directory
       # @return [void]
       def check_schema_file(filename)
-        # For directory mode, check if directory exists
-        if File.directory?(filename)
-          return if Dir.glob(File.join(filename, '**', '*.sql')).any?
+        return super unless File.directory?(filename)
+        return if Dir.glob(File.join(filename, '**', '*.sql')).any?
 
-          message = "#{filename} exists but contains no SQL files. Run `bin/rails db:migrate` to create schema files."
-          Kernel.abort message
-        end
-
-        # For file mode, use default Rails behavior
-        super
+        # db:migrate loads whatever exists at the schema path into an empty database, so the directory has to go first
+        Kernel.abort "#{filename} contains no SQL files. If it is empty, delete it and run `bin/rails db:migrate` to create it again. " \
+                     'If it holds anything else, set config.output_path to a directory of its own.'
       end
 
       # Loads a schema directory with SchemaLoader: the database's command line client only loads a file
-      # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database configuration
+      # @param configuration [ActiveRecord::DatabaseConfigurations::DatabaseConfig, Symbol, Hash, String] Database to load into
       # @param filename [String, Pathname] Schema file or directory
       # @return [void]
-      def structure_load(db_config, filename, *)
+      def structure_load(configuration, filename, *)
         return super unless File.directory?(filename)
 
-        BetterStructureSql::SchemaLoader.new.load(filename)
+        load_sql_schema(configuration, filename)
       end
 
-      # Override schema_sha1 to handle directories
-      # @param file [String] Path to schema file or directory
-      # @return [String] SHA1 checksum
+      private
+
+      # SchemaLoader loads into the connected database, which need not be the one Rails names
+      def load_sql_schema(configuration, path)
+        with_temporary_connection(resolve_configuration(configuration)) { SchemaLoader.new.load(path) }
+      end
+
+      # The checksum Rails records to tell whether a database matches its schema
       def schema_sha1(file)
         return super unless File.directory?(file)
 
-        BetterStructureSql::SchemaLoader.schema_sha1(file)
+        SchemaLoader.schema_sha1(file)
       end
     end
 
-    # Apply patches when loaded
+    # Applies the patches; applying them again changes nothing
+    # @return [void]
     def self.apply!
-      return unless defined?(ActiveRecord::Migration)
-
-      # Patch maintain_test_schema! if it exists
-      ActiveRecord::Migration.singleton_class.prepend(MaintainTestSchemaPatch) if ActiveRecord::Migration.respond_to?(:maintain_test_schema!)
-
-      # Patch DatabaseTasks for development/production use
-      return unless defined?(ActiveRecord::Tasks::DatabaseTasks)
-
+      ActiveRecord::Migration.singleton_class.prepend(MaintainTestSchemaPatch)
       ActiveRecord::Tasks::DatabaseTasks.singleton_class.prepend(DatabaseTasksPatch)
     end
   end

@@ -27,85 +27,148 @@ RSpec.describe BetterStructureSql::MigrationPatch do
     File.write(File.join(schema_dir, '05_tables/000001.sql'), 'CREATE TABLE bss_patch_users (id bigint);')
   end
 
+  # On a real database, because what goes wrong here is lost data
   describe 'maintain_test_schema!' do
-    # Stands in for ActiveRecord::Migration without patching the real singleton
-    let(:rails_migration) do
-      Module.new do
-        def calls
-          @calls ||= []
-        end
+    # Rails' own class methods, on a class of its own so the real one stays as Rails made it
+    let(:migration)     { Class.new(ActiveRecord::Migration[7.1]).extend(described_class::MaintainTestSchemaPatch) }
+    let(:database)      { temp_dir.join('app.sqlite3').to_s }
+    let(:configuration) { sqlite_config(database) }
+    let(:rails_env)     { 'test' }
 
-        def maintain_test_schema!
-          calls << :rails_maintain_test_schema
-        end
+    # A connection handler of its own: the suite's connection would not survive a purge
+    around do |example|
+      handler = ActiveRecord::Base.connection_handler
+      configurations = ActiveRecord::Base.configurations
+      ActiveRecord::Base.connection_handler = ActiveRecord::ConnectionAdapters::ConnectionHandler.new
+      ActiveRecord::Base.establish_connection(adapter: 'sqlite3', database: ':memory:') # for DatabaseCleaner
+      example.run
+    ensure
+      ActiveRecord::Base.connection_handler.clear_all_connections!(:all)
+      ActiveRecord::Base.connection_handler = handler
+      ActiveRecord::Base.configurations = configurations
+    end
 
-        def check_pending_migrations
-          calls << :check_pending_migrations
+    before do
+      allow(Rails).to receive(:env).and_return(ActiveSupport::EnvironmentInquirer.new(rails_env))
+      tasks = Object.new.extend(ActiveRecord::Tasks::DatabaseTasks).extend(described_class::DatabaseTasksPatch)
+      tasks.register_task(/sqlite/, 'ActiveRecord::Tasks::SQLiteDatabaseTasks')
+      tasks.db_dir = temp_dir.join('db').to_s
+      stub_const('ActiveRecord::Tasks::DatabaseTasks', tasks)
+
+      sql(database, 'CREATE TABLE users (id integer)', 'INSERT INTO users VALUES (1)')
+      connect(configuration)
+    end
+
+    def sqlite_config(path)
+      ActiveRecord::DatabaseConfigurations::HashConfig.new(rails_env, 'primary', { adapter: 'sqlite3', database: path })
+    end
+
+    def connect(db_config)
+      ActiveRecord::Base.configurations = [configuration]
+      ActiveRecord::Base.establish_connection(db_config)
+    end
+
+    # Reads and writes past ActiveRecord, so neither its pools nor its transactions matter
+    def sql(path, *statements)
+      SQLite3::Database.new(path).then do |connection|
+        statements.map { |statement| connection.execute(statement) }.last
+      ensure
+        connection.close
+      end
+    end
+
+    def tables
+      sql(database, "SELECT name FROM sqlite_master WHERE type = 'table'").flatten
+    end
+
+    def users
+      sql(database, 'SELECT count(*) FROM users').flatten.first
+    end
+
+    # What Rails records when it migrates a database
+    def recorded_environment(environment)
+      sql(database,
+          'CREATE TABLE schema_migrations (version varchar PRIMARY KEY)', "INSERT INTO schema_migrations VALUES ('1')",
+          'CREATE TABLE ar_internal_metadata (key varchar PRIMARY KEY, value varchar, created_at datetime, updated_at datetime)',
+          "INSERT INTO ar_internal_metadata VALUES ('environment', '#{environment}', '2026-01-01', '2026-01-01')")
+    end
+
+    it 'reloads a test database that does not match the schema directory, and records environment and checksum' do
+      migration.maintain_test_schema!
+
+      expect(tables).to include('bss_patch_users')
+      expect(tables).not_to include('users')
+      expect(sql(database, 'SELECT key, value FROM ar_internal_metadata ORDER BY key'))
+        .to eq([%w[environment test], ['schema_sha1', BetterStructureSql::SchemaLoader.schema_sha1(schema_dir)]])
+    end
+
+    it 'keeps a test database that matches the schema directory' do
+      migration.maintain_test_schema!
+      sql(database, 'INSERT INTO bss_patch_users VALUES (1)')
+      migration.maintain_test_schema!
+
+      expect(sql(database, 'SELECT count(*) FROM bss_patch_users')).to eq([[1]])
+    end
+
+    it 'fails on pending migrations' do
+      temp_dir.join('migrate').mkpath
+      temp_dir.join('migrate/20260101000000_create_cats.rb').write("class CreateCats < ActiveRecord::Migration[7.1]; end\n")
+      allow(ActiveRecord::Migrator).to receive(:migrations_paths).and_return([temp_dir.join('migrate').to_s])
+
+      expect { migration.maintain_test_schema! }.to raise_error(ActiveRecord::PendingMigrationError)
+    end
+
+    %w[development production staging].each do |environment|
+      context "when Rails runs in #{environment}" do
+        let(:rails_env) { environment }
+
+        it 'touches no data' do
+          migration.maintain_test_schema!
+
+          expect(users).to eq(1)
         end
       end
     end
-    let(:migration) { Object.new.extend(rails_migration).extend(described_class::MaintainTestSchemaPatch) }
-    let(:tasks)     { ActiveRecord::Tasks::DatabaseTasks }
-    let(:db_config) { ActiveRecord::Base.connection_db_config }
 
-    before do
-      allow(tasks).to receive(:purge)
-      allow(tasks).to receive(:load_schema)
-      allow(tasks).to receive(:schema_up_to_date?).and_return(false)
-      allow(ActiveRecord::Base).to receive(:establish_connection)
+    it 'refuses a test database that belongs to production, as db:test:prepare does' do
+      recorded_environment('production')
+
+      expect { migration.maintain_test_schema! }.to raise_error(ActiveRecord::ProtectedEnvironmentError)
+      expect(users).to eq(1)
     end
 
-    it 'leaves the refresh to Rails when replace_default_load is on' do
-      config.replace_default_load = true
+    it 'refuses a test database that belongs to another environment' do
+      recorded_environment('development')
 
-      migration.maintain_test_schema!
-
-      expect(migration.calls).to eq([:rails_maintain_test_schema])
-      expect(tasks).not_to have_received(:purge)
+      expect { migration.maintain_test_schema! }.to raise_error(ActiveRecord::EnvironmentMismatchError)
+      expect(users).to eq(1)
     end
 
-    it 'leaves the refresh to Rails when replace_default_dump points Rails at the directory' do
-      config.replace_default_dump = true
-
+    it 'reloads the configured test database, not one the process happens to be connected to' do
+      other = temp_dir.join('other.sqlite3').to_s
+      sql(other, 'CREATE TABLE users (id integer)', 'INSERT INTO users VALUES (1)')
+      connect(sqlite_config(other))
       migration.maintain_test_schema!
 
-      expect(migration.calls).to eq([:rails_maintain_test_schema])
+      expect(sql(other, 'SELECT count(*) FROM users')).to eq([[1]])
+      expect(tables).to include('bss_patch_users')
     end
 
-    it 'leaves a single-file schema to Rails' do
-      config.output_path = 'db/structure.sql'
+    {
+      'replace_default_load is on' => -> { config.replace_default_load = true },
+      'replace_default_dump is on' => -> { config.replace_default_dump = true },
+      'the schema is a single file' => -> { config.output_path = 'db/structure.sql' },
+      'maintain_test_schema is off' => -> { allow(ActiveRecord).to receive(:maintain_test_schema).and_return(false) },
+      'Rails has no tasks for the database' => lambda {
+        ActiveRecord::Base.configurations = [configuration.class.new('test', 'primary', configuration.configuration_hash.merge(database_tasks: false))]
+      }
+    }.each do |situation, prepare|
+      it "leaves the database to Rails when #{situation}" do
+        instance_exec(&prepare)
+        migration.maintain_test_schema!
 
-      migration.maintain_test_schema!
-
-      expect(migration.calls).to eq([:rails_maintain_test_schema])
-    end
-
-    it 'reloads a stale directory schema through Rails, which records the environment and checksum' do
-      migration.maintain_test_schema!
-
-      expect(tasks).to have_received(:schema_up_to_date?).with(db_config, :sql, schema_dir).ordered
-      expect(tasks).to have_received(:purge).with(db_config).ordered
-      expect(ActiveRecord::Base).to have_received(:establish_connection).with(db_config).ordered
-      expect(tasks).to have_received(:load_schema).with(db_config, :sql, schema_dir).ordered
-      expect(migration.calls).to eq([:check_pending_migrations])
-    end
-
-    it 'keeps an up-to-date test database but still checks for pending migrations' do
-      allow(tasks).to receive(:schema_up_to_date?).and_return(true)
-
-      migration.maintain_test_schema!
-
-      expect(tasks).not_to have_received(:purge)
-      expect(migration.calls).to eq([:check_pending_migrations])
-    end
-
-    it 'does nothing when maintain_test_schema is off' do
-      allow(ActiveRecord).to receive(:maintain_test_schema).and_return(false)
-
-      migration.maintain_test_schema!
-
-      expect(tasks).not_to have_received(:purge)
-      expect(migration.calls).to eq([:rails_maintain_test_schema])
+        expect(users).to eq(1)
+      end
     end
   end
 
@@ -117,12 +180,20 @@ RSpec.describe BetterStructureSql::MigrationPatch do
           "rails loaded #{filename}"
         end
 
+        def check_schema_file(filename)
+          "rails checked #{filename}"
+        end
+
+        private
+
         def schema_sha1(file)
           "rails sha1 of #{file}"
         end
       end
     end
-    let(:tasks) { Object.new.extend(rails_tasks).extend(described_class::DatabaseTasksPatch) }
+    let(:tasks) do
+      Object.new.extend(ActiveRecord::Tasks::DatabaseTasks).extend(rails_tasks).extend(described_class::DatabaseTasksPatch)
+    end
 
     after { ActiveRecord::Base.connection.drop_table(:bss_patch_users, if_exists: true) }
 
@@ -137,15 +208,30 @@ RSpec.describe BetterStructureSql::MigrationPatch do
     end
 
     it 'checksums every SQL file of a directory' do
-      checksum = tasks.schema_sha1(schema_dir)
+      checksum = tasks.send(:schema_sha1, schema_dir)
       File.write(File.join(schema_dir, '_header.sql'), 'SET check_function_bodies = false;')
 
       expect(checksum).to match(/\A\h{40}\z/)
-      expect(tasks.schema_sha1(schema_dir)).not_to eq(checksum)
+      expect(tasks.send(:schema_sha1, schema_dir)).not_to eq(checksum)
     end
 
     it 'leaves the checksum of a file to Rails' do
-      expect(tasks.schema_sha1('db/structure.sql')).to eq('rails sha1 of db/structure.sql')
+      expect(tasks.send(:schema_sha1, 'db/structure.sql')).to eq('rails sha1 of db/structure.sql')
+    end
+
+    it 'accepts a directory with SQL files as the schema file' do
+      expect(tasks.check_schema_file(schema_dir)).to be_nil
+    end
+
+    it 'says how to get out of a directory without SQL files, which db:migrate would stop at' do
+      empty = temp_dir.join('db/empty').tap(&:mkpath)
+
+      expect { tasks.check_schema_file(empty) }
+        .to raise_error(SystemExit).and output(%r{db/empty contains no SQL files\. If it is empty, delete it and run `bin/rails db:migrate`}).to_stderr
+    end
+
+    it 'leaves the check of a file to Rails' do
+      expect(tasks.check_schema_file('db/structure.sql')).to eq('rails checked db/structure.sql')
     end
   end
 end

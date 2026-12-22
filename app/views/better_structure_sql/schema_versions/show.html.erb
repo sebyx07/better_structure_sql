@@ -1,152 +1,65 @@
-<% content_for :title, "Schema Version ##{@schema_version.id}" %>
-<div class="row">
-  <div class="col-12">
-    <!-- Header with Back Button -->
-    <div class="d-flex justify-content-between align-items-center mb-4">
-      <h1 class="h2">
-        <i class="bi bi-file-earmark-code text-primary" aria-hidden="true"></i>
-        Schema Version #<%= @schema_version.id %>
-      </h1>
-      <a href="<%= schema_versions_path %>" class="btn btn-outline-secondary">
-        <i class="bi bi-arrow-left" aria-hidden="true"></i>
-        Back to List
-      </a>
-    </div>
+<% content_for :title, "Schema version ##{@schema_version.id}" %>
+<% content_for :page, 'viewer' %>
 
-    <!-- Metadata Card -->
-    <div class="card metadata-card shadow-sm mb-4">
-      <div class="card-body">
-        <h2 class="visually-hidden">Details</h2>
-        <dl class="row mb-0">
-          <div class="col-md-3 mb-3">
-            <dt><i class="bi bi-hash" aria-hidden="true"></i> Version ID</dt>
-            <dd class="mb-0 fw-bold">#<%= @schema_version.id %></dd>
-          </div>
-          <div class="col-md-3 mb-3">
-            <dt><i class="bi bi-filetype-sql" aria-hidden="true"></i> Format</dt>
-            <dd class="mb-0"><%= format_type_badge(@schema_version.format_type) %></dd>
-          </div>
-          <div class="col-md-3 mb-3">
-            <dt><i class="bi bi-folder" aria-hidden="true"></i> Output Mode</dt>
-            <dd class="mb-0"><%= format_output_mode(@schema_version.output_mode) %></dd>
-          </div>
-          <div class="col-md-3 mb-3">
-            <dt><i class="bi bi-server" aria-hidden="true"></i> Database Version</dt>
-            <dd class="mb-0"><%= @schema_version.pg_version %></dd>
-          </div>
-          <div class="col-md-3 mb-3">
-            <dt><i class="bi bi-calendar-event" aria-hidden="true"></i> Created</dt>
-            <dd class="mb-0">
-              <%= schema_version_timestamp(@schema_version) %>
-              <small class="text-body-secondary d-block">
-                <%= time_ago_in_words(@schema_version.created_at) %> ago
-              </small>
-            </dd>
-          </div>
-          <div class="col-md-3 mb-3">
-            <dt><i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i> Size</dt>
-            <dd class="mb-0"><%= @schema_version.formatted_size %></dd>
-          </div>
-          <div class="col-md-3 mb-3">
-            <dt><i class="bi bi-info-circle" aria-hidden="true"></i> Lines</dt>
-            <dd class="mb-0"><%= number_with_delimiter(@schema_version.line_count) %> lines</dd>
-          </div>
-          <div class="col-md-3 mb-3">
-            <dt><i class="bi bi-files" aria-hidden="true"></i> Files</dt>
-            <dd class="mb-0"><%= pluralize(@schema_version.file_count || 1, 'file') %></dd>
-          </div>
-          <div class="col-md-12">
-            <dt><i class="bi bi-fingerprint" aria-hidden="true"></i> Content Hash (MD5)</dt>
-            <dd class="mb-0"><code class="text-body-secondary"><%= @schema_version.content_hash %></code></dd>
-          </div>
-        </dl>
-      </div>
-    </div>
-
-    <!-- Actions -->
-    <div class="mb-3">
-      <a href="<%= download_schema_version_path(@schema_version) %>"
-         class="btn btn-primary btn-lg"
-         data-turbo="false">
-        <% if @schema_version.multi_file? %>
-          <i class="bi bi-file-zip" aria-hidden="true"></i>
-          Download ZIP Archive
-        <% else %>
-          <i class="bi bi-download" aria-hidden="true"></i>
-          Download File
-        <% end %>
-      </a>
-      <% if @schema_version.content.present? %>
-        <button type="button" class="btn btn-outline-secondary btn-lg" data-copy-target="schema-content">
-          <i class="bi bi-clipboard" aria-hidden="true"></i>
-          Copy to Clipboard
-        </button>
-        <span class="visually-hidden" role="status" id="copy-status"></span>
-      <% end %>
-    </div>
-
-    <!-- Multi-file Info -->
-    <% if @schema_version.multi_file? %>
-      <div class="alert alert-info mb-4">
-        <h2 class="alert-heading h6">
-          <i class="bi bi-info-circle" aria-hidden="true"></i>
-          Multi-File Schema
-        </h2>
-        <p class="mb-0">
-          This schema was generated in multi-file format with <%= pluralize(@schema_version.file_count || 0, 'file') %> across organized directories.
-          Download the ZIP archive to explore the directory structure and individual files.
-        </p>
-      </div>
-    <% end %>
-
-    <!-- Schema Content -->
-    <div class="card shadow-sm">
-      <div class="card-header bg-light">
-        <h2 class="card-title h5 mb-0" id="schema-content-heading">
-          <i class="bi bi-code-square" aria-hidden="true"></i>
-          Schema Content
-          <% if @schema_version.multi_file? %>
-            <small class="text-body-secondary">(combined from all files)</small>
-          <% end %>
-        </h2>
-      </div>
-      <div class="card-body p-0">
-        <% if @schema_version.content.present? %>
-          <pre class="code-block m-0" id="schema-content" tabindex="0" role="region" aria-labelledby="schema-content-heading"><%= @schema_version.content %></pre>
-        <% else %>
-          <div class="alert alert-warning m-3">
-            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-            <strong>Content not loaded</strong>
-            <p class="mb-0 mt-2">
-              This schema file is too large to display in the browser
-              (limit: <%= number_to_human_size(BetterStructureSql::SchemaVersionsController::MAX_DISPLAY_SIZE) %>,
-              actual size: <%= number_to_human_size(@schema_version.content_size) %>).
-              Please use the "Download" button above to download and view it locally.
-            </p>
-          </div>
-        <% end %>
-      </div>
-    </div>
-  </div>
+<div class="toolbar">
+  <h1>Schema version #<%= @schema_version.id %></h1>
+  <a class="button primary" href="<%= download_schema_version_path(@schema_version) %>">
+    <%= @schema_version.multi_file? ? 'Download ZIP Archive' : 'Download File' %>
+  </a>
+  <a class="button" href="<%= raw_schema_version_path(@schema_version) %>">Raw text</a>
+  <a class="button" href="<%= compare_schema_versions_path(to: @schema_version.id) %>">What changed</a>
 </div>
 
-<% if @schema_version.content.present? %>
-  <%= javascript_tag nonce: true do %>
-    document.querySelector('[data-copy-target]').addEventListener('click', function (event) {
-      const button = event.currentTarget;
-      const status = document.getElementById('copy-status');
-      const content = document.getElementById(button.dataset.copyTarget).textContent;
+<dl class="facts">
+  <div>
+    <dt>Stored</dt>
+    <dd><%= schema_version_timestamp(@schema_version) %> <span class="muted">(<%= schema_version_age(@schema_version) %>)</span></dd>
+  </div>
+  <div><dt>Database version</dt><dd><%= @schema_version.pg_version %></dd></div>
+  <div><dt>Format</dt><dd><%= format_type_badge(@schema_version.format_type) %></dd></div>
+  <div><dt>Mode</dt><dd><%= format_output_mode(@schema_version.output_mode) %></dd></div>
+  <div><dt>Files</dt><dd><%= pluralize(@schema_version.file_count || 1, 'file') %></dd></div>
+  <div><dt>Size</dt><dd><%= @schema_version.formatted_size %></dd></div>
+  <div><dt>Lines</dt><dd><%= number_with_delimiter(@schema_version.line_count) %></dd></div>
+  <div><dt>MD5</dt><dd class="mono"><%= @schema_version.content_hash %></dd></div>
+</dl>
 
-      navigator.clipboard.writeText(content).then(function () {
-        status.textContent = 'Schema copied to clipboard';
-        button.classList.replace('btn-outline-secondary', 'btn-success');
-        setTimeout(function () {
-          status.textContent = '';
-          button.classList.replace('btn-success', 'btn-outline-secondary');
-        }, 2000);
-      }, function (error) {
-        status.textContent = 'Failed to copy to clipboard: ' + error;
-      });
-    });
+<% if @schema_version.content.present? %>
+  <%# Only SQL versions can be compared, so only they have a history %>
+  <%= content_tag :div, class: 'schema', data: { schema: true, history_url: (history_schema_versions_path if @schema_version.format_type == 'sql') } do %>
+    <details class="outline" hidden>
+      <summary>Objects</summary>
+      <div class="filter">
+        <input type="search" placeholder="Filter: table user" aria-label="Filter objects by kind or name" autocomplete="off" spellcheck="false">
+        <p class="muted" role="status"></p>
+      </div>
+      <ul></ul>
+    </details>
+
+    <section aria-labelledby="schema-content-heading">
+      <div class="toolbar">
+        <h2 id="schema-content-heading">
+          Schema
+          <% if @schema_version.multi_file? %>
+            <span class="muted">(all files combined; the ZIP archive has them separately)</span>
+          <% end %>
+        </h2>
+        <div class="toolbar" data-tools hidden>
+          <span class="muted" role="status" data-copy-status></span>
+          <button type="button" class="button" data-wrap aria-pressed="false">Wrap lines</button>
+          <button type="button" class="button" data-copy>Copy</button>
+        </div>
+      </div>
+      <pre class="code" id="schema-content" data-format="<%= @schema_version.format_type %>" tabindex="0" role="region" aria-labelledby="schema-content-heading"><code><%= @schema_version.content %></code></pre>
+    </section>
   <% end %>
+
+  <%= javascript_tag render(partial: 'layouts/better_structure_sql/schema_viewer', formats: [:js]), nonce: true %>
+<% else %>
+  <p class="notice warning">
+    This schema is too large to display in the browser
+    (<%= number_to_human_size(@schema_version.content_size) %>, the limit is
+    <%= number_to_human_size(BetterStructureSql::SchemaVersionsController::MAX_DISPLAY_SIZE) %>).
+    Download it to read it in your editor.
+  </p>
 <% end %>

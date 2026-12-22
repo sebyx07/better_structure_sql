@@ -22,16 +22,16 @@ module BetterStructureSql
     validates :output_mode, presence: true, inclusion: { in: %w[single_file multi_file] }
 
     # Scopes
-    scope :latest_first, -> { order(created_at: :desc) }
+    # Ties on created_at (second-precision columns) resolve to the most recently inserted row
+    scope :latest_first, -> { order(created_at: :desc, id: :desc) }
     scope :by_format, ->(type) { where(format_type: type) }
     scope :by_output_mode, ->(mode) { where(output_mode: mode) }
-    scope :recent, ->(limit) { order(created_at: :desc).limit(limit) }
+    scope :recent, ->(limit) { latest_first.limit(limit) }
     scope :oldest_first, -> { order(created_at: :asc, id: :asc) }
 
     # Class method to get latest version
-    # Ties on created_at (second-precision columns) resolve to the most recently inserted row
     def self.latest
-      order(created_at: :desc, id: :desc).first
+      latest_first.first
     end
 
     # Instance methods
@@ -93,11 +93,13 @@ module BetterStructureSql
 
     private
 
+    # The only place that computes size and line count: values given for them are overwritten
     def set_metadata
       return unless content_changed?
 
       self.content_size = content.bytesize
-      self.line_count = content.lines.count
+      # A last line without a newline counts too
+      self.line_count = content.count("\n") + (content.end_with?("\n") ? 0 : 1)
     end
   end
 end

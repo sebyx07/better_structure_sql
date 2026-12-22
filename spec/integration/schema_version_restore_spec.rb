@@ -29,6 +29,7 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
     Rake.application = original_rake
     BetterStructureSql.configuration = original_config
     ActiveRecord::Base.establish_connection(original_db_config)
+    BetterStructureSql::SchemaVersion.reset_column_information
     connection.drop_database(restore_db_config.database)
     FileUtils.rm_rf(temp_dir)
   end
@@ -37,6 +38,7 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
     allow(Rails).to receive(:root).and_return(temp_dir)
     stub_const('ENV', ENV.to_h.merge('CONFIRM' => '1'))
     config.enable_schema_versions = true
+    DatabaseCleaner.clean # Ends its transaction: a restore reconnects, which would roll back what follows
     create_schema
   end
 
@@ -46,7 +48,7 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
 
   def restore_database_config(db_config)
     ActiveRecord::DatabaseConfigurations::HashConfig.new(
-      db_config.env_name, 'primary', db_config.configuration_hash.merge(database: "#{db_config.database}_restore")
+      db_config.env_name, 'primary', db_config.configuration_hash.merge(database: "bss_restore_#{SecureRandom.hex(6)}") # the task purges it
     )
   end
 
@@ -58,19 +60,7 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
   end
 
   def create_schema
-    connection.create_table(:better_structure_sql_schema_versions) do |t|
-      t.text :content, null: false
-      t.string :content_hash, limit: 32, null: false
-      t.binary :zip_archive
-      t.string :pg_version, null: false
-      t.string :format_type, null: false
-      t.string :output_mode, null: false
-      t.bigint :content_size, null: false
-      t.integer :line_count, null: false
-      t.integer :file_count
-      t.timestamps
-    end
-    connection.add_index(:better_structure_sql_schema_versions, :content_hash)
+    ActiveRecord::Migration.suppress_messages { CreateBetterStructureSqlSchemaVersions.migrate(:up) }
     connection.create_table(:bss_restore_posts) { |t| t.string :title, null: false }
     BetterStructureSql::SchemaVersion.reset_column_information
   end
@@ -116,12 +106,107 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
     it_behaves_like 'a schema replacement', 'db/schema'
   end
 
+  it 'refuses a version whose content was cut off, and leaves the database alone' do
+    version = dump_and_store('db/structure.sql')
+    version.update_columns(content: version.content[0, 100])
+    connection.execute("INSERT INTO bss_restore_posts (title) VALUES ('kept')")
+
+    expect { BetterStructureSql::SchemaVersions.restore(version) }
+      .to raise_error(BetterStructureSql::SchemaVersionError, /version #{version.id} is damaged.*The database was not changed/)
+    expect(connection.select_values('SELECT title FROM bss_restore_posts')).to eq(['kept'])
+    expect(BetterStructureSql::SchemaVersion.exists?(version.id)).to be true
+  end
+
+  it 'restores hand-written files of a numbered directory' do
+    FileUtils.mkdir_p(temp_dir.join('db/schema/30_custom'))
+    temp_dir.join('db/schema/30_custom/audit.sql').write("CREATE TABLE bss_restore_custom (id bigint);\n")
+
+    restore(dump_and_store('db/schema'))
+
+    expect(connection.tables).to include('bss_restore_posts', 'bss_restore_custom')
+  end
+
+  it 'restores hand-written files that do not end their last statement' do
+    FileUtils.mkdir_p(temp_dir.join('db/schema/30_custom'))
+    temp_dir.join('db/schema/30_custom/a.sql').write('CREATE VIEW bss_restore_one AS SELECT 1 AS n')
+    temp_dir.join('db/schema/30_custom/b.sql').write("CREATE VIEW bss_restore_two AS SELECT 2 AS n\n-- the last one;")
+
+    restore(dump_and_store('db/schema'))
+
+    expect(connection.views).to include('bss_restore_one', 'bss_restore_two')
+  end
+
+  it 'restores a multi-file version whose archive is damaged' do
+    version = dump_and_store('db/schema')
+    version.update_columns(zip_archive: version.zip_archive[0, 200])
+    drift_from_stored_schema
+
+    restore(version)
+
+    expect(connection.tables).to include('bss_restore_posts')
+    expect(connection.tables).not_to include('bss_restore_drift')
+  end
+
+  describe 'into another database' do
+    let(:other_db_config) do
+      application = connection_db_config
+      ActiveRecord::DatabaseConfigurations::HashConfig.new(
+        application.env_name, 'other', application.configuration_hash.merge(database: "#{application.database}_other")
+      )
+    end
+
+    delegate :connection_db_config, to: 'ActiveRecord::Base'
+
+    after { connection.drop_database(other_db_config.database) }
+
+    def tables_of_other_database
+      ActiveRecord::Tasks::DatabaseTasks.with_temporary_connection(other_db_config, &:tables)
+    end
+
+    it 'leaves the application connected to its own database' do
+      version = dump_and_store('db/structure.sql')
+      application = connection_db_config
+
+      BetterStructureSql::SchemaVersions.restore(version, db_config: other_db_config)
+
+      expect(connection_db_config).to eq(application)
+      expect(connection.current_database).to eq(application.database)
+      expect(BetterStructureSql::SchemaVersion.exists?(version.id)).to be true
+      expect(tables_of_other_database).to include('bss_restore_posts')
+    end
+
+    it 'does so when the load fails' do
+      application = connection_db_config
+      content = 'THIS IS NOT SQL;'
+      version = BetterStructureSql::SchemaVersions.store(content:, content_hash: Digest::MD5.hexdigest(content), format_type: 'sql', pg_version: '17.0')
+
+      expect { BetterStructureSql::SchemaVersions.restore(version, db_config: other_db_config) }
+        .to raise_error(BetterStructureSql::SchemaLoader::LoadError)
+      expect(connection.current_database).to eq(application.database)
+    end
+
+    it 'does so when the purge fails, which Rails runs from a maintenance database' do
+      version = dump_and_store('db/structure.sql')
+      application = connection_db_config
+      connection.create_database(other_db_config.database)
+      settings = application.configuration_hash
+      user = PG.connect(**settings.slice(:host, :port, :password), user: settings[:username], dbname: other_db_config.database)
+
+      expect { BetterStructureSql::SchemaVersions.restore(version, db_config: other_db_config) }
+        .to raise_error(ActiveRecord::StatementInvalid, /being accessed by other users/)
+      expect(connection.current_database).to eq(application.database)
+    ensure
+      user&.close
+    end
+  end
+
   it 'leaves the database purged, not half restored, when the stored schema does not load' do
+    content = "CREATE TABLE bss_restore_first ();\nTHIS IS NOT SQL;\n"
     version = BetterStructureSql::SchemaVersions.store(
-      content: 'THIS IS NOT SQL;', content_hash: Digest::MD5.hexdigest('THIS IS NOT SQL;'), format_type: 'sql', pg_version: '17.0'
+      content:, content_hash: Digest::MD5.hexdigest(content), format_type: 'sql', pg_version: '17.0'
     )
 
-    expect { Rake::Task['db:schema:restore'].invoke(version.id) }.to raise_error(SystemExit)
+    expect { BetterStructureSql::SchemaVersions.restore(version) }.to raise_error(BetterStructureSql::SchemaLoader::LoadError, /THIS IS NOT SQL/)
     expect(connection.tables).to be_empty
   end
 end

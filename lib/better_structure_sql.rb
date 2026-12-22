@@ -2,7 +2,6 @@
 
 require 'active_record'
 require 'active_support/core_ext/string/filters' # squish, used by every adapter
-require 'active_support/core_ext/numeric/bytes'
 require_relative 'better_structure_sql/version'
 require_relative 'better_structure_sql/errors'
 require_relative 'better_structure_sql/adapters/base_adapter'
@@ -35,7 +34,6 @@ require_relative 'better_structure_sql/generators/rule_generator'
 require_relative 'better_structure_sql/generators/policy_generator'
 require_relative 'better_structure_sql/generators/event_generator'
 require_relative 'better_structure_sql/database_version'
-require_relative 'better_structure_sql/pg_version'
 require_relative 'better_structure_sql/store_result'
 require_relative 'better_structure_sql/schema_versions'
 require_relative 'better_structure_sql/file_writer'

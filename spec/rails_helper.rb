@@ -11,6 +11,7 @@ require 'rspec/rails'
 require 'rails-controller-testing'
 require 'database_cleaner/active_record'
 require 'factory_bot_rails'
+require_relative 'support/prepared_database'
 
 # Minimal Rails app for testing
 module Dummy
@@ -25,6 +26,8 @@ module Dummy
     config.load_defaults Rails::VERSION::STRING.to_f
     config.eager_load = false
     config.secret_key_base = 'test'
+    # Nobody reads log/test.log, and writing every query to it costs time and hundreds of megabytes
+    config.logger = ActiveSupport::Logger.new(nil)
     config.hosts.clear if config.respond_to?(:hosts)
     config.active_record.check_schema_cache_dump_version = false
   end
@@ -35,9 +38,6 @@ end
 # unconfigured instance (no secret_key_base, so any request made while Rails.env is
 # stubbed to production raised, depending on spec order).
 Dummy::Application.initialize!
-
-# Establish connection
-ActiveRecord::Base.establish_connection(:test)
 
 # Load engine
 require_relative '../lib/better_structure_sql/engine'
@@ -50,24 +50,19 @@ Dir[File.expand_path('../app/controllers/**/*.rb', __dir__)].each { |f| require 
 Dir[File.expand_path('../app/models/**/*.rb', __dir__)].each { |f| require f }
 require_relative '../config/routes'
 
-# Create schema_versions table
-ActiveRecord::Schema.define do
-  create_table :better_structure_sql_schema_versions, force: true do |t|
-    t.text :content, null: false
-    t.string :content_hash, limit: 32, null: false
-    t.binary :zip_archive, null: true
-    t.string :pg_version, null: false
-    t.string :format_type, null: false
-    t.string :output_mode, null: false
-    t.bigint :content_size, null: false
-    t.integer :line_count, null: false
-    t.integer :file_count, null: true
-    t.timestamps
-  end
+# The migration of the schema versions table, as the generator installs it: CreateBetterStructureSqlSchemaVersions
+migration_template = File.expand_path('../lib/generators/better_structure_sql/templates/migration.rb.erb', __dir__)
+migration_source = ERB.new(File.read(migration_template)).result_with_hash(migration_version: "[#{ActiveRecord::Migration.current_version}]")
+Object.class_eval(migration_source, migration_template)
 
-  add_index :better_structure_sql_schema_versions, :created_at, order: { created_at: :desc }
-  add_index :better_structure_sql_schema_versions, :output_mode
-  add_index :better_structure_sql_schema_versions, :content_hash
+# The tables Rails keeps in every database, and the schema versions table
+def create_suite_tables(database)
+  ActiveRecord::Base.establish_connection(database)
+  ActiveRecord::Migration.verbose = false
+  ActiveRecord::Schema.define do
+    drop_table :better_structure_sql_schema_versions, if_exists: true
+    CreateBetterStructureSqlSchemaVersions.migrate(:up)
+  end
 end
 
 RSpec.configure do |config|
@@ -78,18 +73,36 @@ RSpec.configure do |config|
   config.infer_spec_type_from_file_location!
   config.filter_rails_from_backtrace!
 
-  # Database Cleaner configuration
+  # The first connection of the process. bin/parallel-rspec loads the specs once and forks its workers from
+  # there, each with a DATABASE_URL of its own: nothing may connect while the specs are loaded.
   config.before(:suite) do
-    DatabaseCleaner.clean_with(:truncation)
+    # Read again, with the DATABASE_URL of this process
+    ActiveRecord::Base.configurations = Rails.application.config.database_configuration
+    settings = ActiveRecord::Base.configurations.find_db_config('test').configuration_hash
+    if ENV['BSS_TEST_WORKER']
+      PreparedDatabase.create(settings, settings[:database], name: 'worker', version: migration_source + File.read(__FILE__)) do |template|
+        create_suite_tables(template)
+        ActiveRecord::Base.remove_connection
+      end
+      ActiveRecord::Base.establish_connection(:test)
+    else
+      # DATABASE_URL may name the database of an application. Rails recorded there which environment it belongs to
+      ActiveRecord::Tasks::DatabaseTasks.check_protected_environments!('test')
+      create_suite_tables(:test)
+    end
   end
 
-  config.before do |example|
-    # Use truncation for controller specs, transaction for others
-    DatabaseCleaner.strategy = example.metadata[:type] == :controller ? :truncation : :transaction
-    DatabaseCleaner.start
+  config.after(:suite) do
+    next unless ENV['BSS_TEST_WORKER']
+
+    settings = ActiveRecord::Base.connection_db_config.configuration_hash
+    ActiveRecord::Base.remove_connection
+    PreparedDatabase.drop(settings, settings[:database])
   end
 
-  config.after do
-    DatabaseCleaner.clean
-  end
+  # Every example runs in a transaction that is rolled back, controller specs included:
+  # they call the controller in this thread, on this connection.
+  DatabaseCleaner.strategy = :transaction
+  config.before { DatabaseCleaner.start }
+  config.after { DatabaseCleaner.clean }
 end

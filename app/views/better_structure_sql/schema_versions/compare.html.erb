@@ -1,0 +1,71 @@
+<% content_for :title, @from ? "Changes from ##{@from.id} to ##{@to.id}" : 'Changes' %>
+<% content_for :page, 'wide' %>
+
+<div class="toolbar">
+  <h1><%= content_for :title %></h1>
+  <% if @from %>
+    <a class="button" href="<%= compare_schema_versions_path(from: @to.id, to: @from.id) %>">Swap</a>
+  <% end %>
+  <a class="button" href="<%= schema_versions_path %>">All versions</a>
+</div>
+
+<% if @from %>
+  <dl class="facts">
+    <% { 'From' => @from, 'To' => @to }.each do |label, version| %>
+      <div>
+        <dt><%= label %></dt>
+        <dd>
+          <a href="<%= schema_version_path(version) %>">#<%= version.id %></a>,
+          <%= schema_version_timestamp(version) %>, <%= version.pg_version %>, <%= version.formatted_size %>
+          (<a href="<%= download_schema_version_path(version) %>">download<span class="visually-hidden"> version <%= version.id %></span></a>)
+        </dd>
+      </div>
+    <% end %>
+  </dl>
+<% end %>
+
+<% if @obstacle %>
+  <p class="notice"><%= @obstacle %></p>
+<% elsif @from.content_hash == @to.content_hash %>
+  <p class="notice">No changes: both versions are the same.</p>
+<% elsif @changes.empty? %>
+  <p class="notice">No object changed: the versions differ only in order, SQL comments or blank lines.</p>
+<% else %>
+  <% limit = BetterStructureSql::CompareHelper::MAX_CHANGES_PER_TYPE %>
+  <% room = diff_room %>
+  <% items = change_items(@changes) %>
+  <% risky, others = items.partition { |item| item.risks.any? } %>
+  <%= change_counts(items) %>
+
+  <% if risky.any? %>
+    <section aria-labelledby="risks-heading">
+      <h2 id="risks-heading">Check these first</h2>
+      <%= risk_list(risky.first(limit)) %>
+      <% if risky.size > limit %>
+        <p class="muted">Only the first <%= limit %> of <%= number_with_delimiter(risky.size) %> objects are listed.</p>
+      <% end %>
+    </section>
+  <% end %>
+
+  <% (risky + others).group_by { |item| item.change.object_type }.sort.each_with_index do |(object_type, group), index| %>
+    <section aria-labelledby="type-<%= index %>">
+      <div class="toolbar">
+        <h2 id="type-<%= index %>"><%= object_type.upcase_first %></h2>
+        <%= change_counts(group) %>
+      </div>
+      <% group.first(limit).each do |item| %>
+        <% change = item.change %>
+        <%= content_tag :details, class: 'change', id: item.id, open: items.size <= BetterStructureSql::CompareHelper::MAX_UNFOLDED do %>
+          <summary><%= change_tags(item) %> <%= change_name(change) %></summary>
+          <%= line_diff(change, room) %>
+          <% if change_has_history?(change) %>
+            <a class="button" href="<%= history_schema_versions_path(object_type: change.object_type, name: change.name) %>">History<span class="visually-hidden"> of <%= change.name %></span></a>
+          <% end %>
+        <% end %>
+      <% end %>
+      <% if group.size > limit %>
+        <p class="muted">Only the first <%= limit %> of <%= number_with_delimiter(group.size) %> are listed.</p>
+      <% end %>
+    </section>
+  <% end %>
+<% end %>

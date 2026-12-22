@@ -1,0 +1,38 @@
+<% content_for :title, "History of #{[@object_type, @name].compact.join(' ')}" %>
+<% content_for :page, 'wide' %>
+<% entries = @history.entries %>
+<% limit = BetterStructureSql::CompareHelper::MAX_CHANGES_PER_TYPE %>
+<% room = diff_room %>
+
+<div class="toolbar">
+  <h1>History of <%= @object_type %> <code><%= @name %></code></h1>
+  <a class="button" href="<%= schema_versions_path %>">All versions</a>
+</div>
+
+<% if @searched_count < @total_count %>
+  <p class="notice">
+    Searched only the newest <%= @searched_count %> of <%= number_with_delimiter(@total_count) %> SQL versions, to keep this page fast.
+  </p>
+<% end %>
+
+<% entries.zip(change_items(entries.map(&:change))).first(limit).each do |entry, item| %>
+  <%= content_tag :details, class: 'change', id: item.id, open: entries.size <= BetterStructureSql::CompareHelper::MAX_UNFOLDED do %>
+    <summary>
+      <%= change_tags(item) %>
+      in version #<%= entry.version_id %>, <%= schema_version_timestamp(entry) %>:
+      <%= item.change.object_type %> <%= change_name(item.change) %>
+    </summary>
+    <%= risk_list([item]) if item.risks.any? %>
+    <%= line_diff(item.change, room) %>
+    <a class="button" href="<%= compare_schema_versions_path(to: entry.version_id) %>">All changes in version #<%= entry.version_id %></a>
+  <% end %>
+<% end %>
+<% if entries.size > limit %>
+  <p class="muted">Only the newest <%= limit %> of <%= number_with_delimiter(entries.size) %> changes are listed.</p>
+<% end %>
+
+<% if @history.in_oldest_version? %>
+  <p class="notice">It is already in the oldest version searched, so it was added in that version or before.</p>
+<% elsif entries.empty? %>
+  <p class="notice">No version searched holds an object with this name.</p>
+<% end %>
