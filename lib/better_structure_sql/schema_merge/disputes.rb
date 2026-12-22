@@ -23,15 +23,14 @@ module BetterStructureSql
 
       # Types that matter to the other tables of an inheritance tree
       INHERITED = %w[table partition constraint index].freeze
-      # What two indexes on the same columns can differ in
-      INDEX_OPTIONS = / (?:(?:ASC|DESC|NULLS (?:FIRST|LAST))\b|INCLUDE \([^)]*\))/
+      INDEX_COLUMNS = /\((?:[^()]++|\((?:[^()]++|\([^()]*\))*\))*\)/
+      INDEX_ORDER = / (?:ASC|DESC|NULLS (?:FIRST|LAST))\b/
       # Types that a policy can use, and that show other rows with another text
       QUERIES = [*Names::ROUTINES, 'view', 'materialized view'].freeze
       # Stands among the words of a policy that may use whole rows. No name is a word with a space
       WHOLE_ROWS = Set['whole rows'].freeze
-      GENERATED = /\bGENERATED ALWAYS AS \(/
-      # The same for what gives a policy the values it compares
-      VALUES = %w[type domain sequence collation].freeze
+      # The same, and what gives a policy the values it compares
+      USED_BY_POLICIES = [*QUERIES, 'type', 'domain', 'sequence', 'collation'].freeze
       # Types that decide together who sees which rows of a table
       ROW_SECURITY = ['policy', 'row level security', 'forced row level security'].freeze
       INHERITANCE = /\b(?:PARTITION OF|INHERITS \()\s*(#{SchemaDiff::ObjectKey::NAME}(?:, #{SchemaDiff::ObjectKey::NAME})*)/
@@ -262,24 +261,20 @@ module BetterStructureSql
         end
       end
 
-      # The tables whose rows a statement can show or hide: a policy also does what the functions and views
-      # in it do, and those they use, and it sees of another table what the policies there let through
+      # The tables whose rows a statement can show or hide: a policy also depends on the functions, views and types it
+      # uses, on those they use, and on the columns and policies of the tables it reads. A function with EXECUTE may
+      # use anything
       def secured_tables(side, entry)
-        case entry.object.object_type
-        when *ROW_SECURITY then [table_of(entry), *tables_secured_with(table_of(entry))].uniq
-        # A function may put together the name it calls, for EXECUTE
-        when *QUERIES then [Names.words_of(entry.object), Set['execute']].flat_map { |name| tables_secured_with(name) }.uniq
-        when *VALUES then tables_secured_with(Names.words_of(entry.object))
-        when 'table' then side.new?(entry) ? [] : tables_secured_with_columns(side, entry)
-        else []
-        end
-      end
+        table = table_of(entry)
+        names = case entry.object.object_type
+                when *ROW_SECURITY then [table]
+                when *USED_BY_POLICIES then [Names.words_of(entry.object)]
+                when 'table' then side.new?(entry) ? [] : [table | WHOLE_ROWS, *side.changed_columns(entry).map { |column| table | Names.words(column.name) }]
+                else []
+                end
+        return [] if names.empty?
 
-      # The tables with a policy that uses a column of the table that is not what it was, or whole rows of it: then
-      # new columns count, too
-      def tables_secured_with_columns(side, table)
-        names = side.changed_columns(table).map { |column| Names.words(column.name) }
-        [WHOLE_ROWS, *names].flat_map { |words| tables_secured_with(table_of(table) | words) }.uniq
+        [*(table if ROW_SECURITY.include?(entry.object.object_type)), *[*names, Set['execute']].flat_map { |name| tables_secured_with(name) }].uniq
       end
 
       # The tables with a policy that uses the name
@@ -296,8 +291,8 @@ module BetterStructureSql
         end
       end
 
-      # The words, and those of all functions and views with these names, of the policies and generated columns of
-      # these tables, and so on
+      # The words, and those of all functions and views with these names, of the columns and policies of these
+      # tables, and so on
       def with_used(words)
         queue = words.to_a
         queue.each do |word|
@@ -307,7 +302,7 @@ module BetterStructureSql
       end
 
       # @return [Hash<String, Array<Array(Set, Set, Boolean)>>] Word => name and words of the functions and views with that
-      #   word in their name, and of policies and generated columns, which go by the name of their table
+      #   word in their name, and of tables and their policies, which go by the name of the table
       def queries
         @queries ||= [@lists.base, @lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, queries|
           query = query_of(entry) or next
@@ -318,7 +313,7 @@ module BetterStructureSql
       def query_of(entry)
         case entry.object.object_type
         when 'policy' then [table_of(entry), words_and_rows(entry), true]
-        when 'table' then [table_of(entry), generated_words(entry), false] if entry.text.match?(GENERATED)
+        when 'table' then [table_of(entry), Names.words(entry.text), false]
         when *QUERIES then [Names.words_of(entry.object), words_and_rows(entry), false]
         end
       end
@@ -330,20 +325,14 @@ module BetterStructureSql
         Names::ROUTINES.include?(entry.object.object_type) || entry.text.include?('.*') ? words | WHOLE_ROWS : words
       end
 
-      def generated_words(table)
-        elements = @sides.first.elements(table) or return Names.words(table.text)
-
-        elements.map(&:text).grep(GENERATED).map { |text| Names.words(text) }.reduce(Set[], :|)
-      end
-
       def table_of(entry) = Names.words(entry.object.name.split(' on ').last)
 
       # 7. Each side dropped another one of two indexes on the same columns, and may count on the one it kept, as a
       # foreign key does. MySQL only needs one that starts with its columns
       def equal_indexes
-        columns = @dialect == :mysql ? /\([^,)]*/ : /\(.*/m # those of a foreign key may stand in another order
+        columns = @dialect == :mysql ? /\([^,)]*/ : INDEX_COLUMNS # those of a foreign key may stand in another order
         ours, theirs = @own.map do |side|
-          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [table_of(entry), Names.words(entry.text[columns].to_s.gsub(INDEX_OPTIONS, ''))] }
+          side.removed.select { |entry| entry.object.object_type == 'index' }.group_by { |entry| [table_of(entry), Names.words(entry.text[columns].to_s.gsub(INDEX_ORDER, ''))] }
         end
         (ours.keys & theirs.keys).each do |index|
           [*ours[index], *theirs[index]].each { |entry| dispute(entry, 'the other side dropped an equal one') }

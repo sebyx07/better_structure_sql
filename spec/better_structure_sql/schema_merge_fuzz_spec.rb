@@ -233,7 +233,7 @@ RSpec.describe BetterStructureSql::SchemaMerge do
   def changes(database, dialect, body)
     loop do
       list = Array.new(random.rand(1..3)).reduce([]) { |changes, _| changes << possible_change(database.after(*changes), dialect, body) }
-      return list unless changed_twice?(list) || replaced_by_equal?(database, list)
+      return list unless changed_twice?(list) || replaced_by_equal?(database, list) || hidden_by_new_table?(list)
     end
   end
 
@@ -242,6 +242,14 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       new = left_by(*earlier)
       new << [:table, earlier[1]] if later.first == :drop && earlier.first.end_with?('_column')
       new.intersect?([taken_by(*later), ([:table, later[1]] if earlier.first == :add && later.first.end_with?('_column'))])
+    end
+  end
+
+  # A table that was changed and renamed, and a new one with its old name: the dump looks as if the old one was
+  # changed, and the other one is new
+  def hidden_by_new_table?(changes)
+    changes.select { |method, *| method == :rename_table }.any? do |_, *names|
+      changes.any? { |change| change.first(3) == [:add, :table, names.first] } && changes.any? { |method, table| method.end_with?('_column') && names.include?(table) }
     end
   end
 

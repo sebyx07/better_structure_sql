@@ -482,9 +482,24 @@ RSpec.describe BetterStructureSql::SchemaMerge do
         expect_conflict(schema(policies: [policy, reading], types: old), schema(policies: [policy, reading], types: new), schema(policies: [reading], types: old),
                         'type mood', 'policy a on users')
 
-        functions['gate'] = "public.run(current_setting('app.check')"
-        functions['run'] = 'EXECUTE name'
-        expect_conflict(schema(policies: [policy, reading]), schema(policies: [policy, reading], one: 'false'), schema(policies: [policy]), 'function one()', 'policy b on users')
+        # The type of a column the policy reads
+        users = [table('users', '"tenant" integer', '"state" mood')]
+        reading = %(CREATE POLICY "b" ON "public"."users"\n  AS RESTRICTIVE\n  USING (((cardinality(enum_range(state)) > 2) OR (tenant = 1)));)
+        expect_conflict(schema(policies: [policy, reading], types: old, tables: users), schema(policies: [policy, reading], types: new, tables: users),
+                        schema(policies: [reading], types: old, tables: users), 'type mood', 'policy a on users')
+      end
+
+      it 'takes a function with EXECUTE for one that uses everything' do
+        run = "CREATE OR REPLACE FUNCTION public.run()\n RETURNS boolean\n LANGUAGE plpgsql\nAS $function$\nDECLARE result boolean;\n" \
+              "BEGIN\n  EXECUTE format('SELECT public.%I()', current_setting('app.check')) INTO result;\n  RETURN result;\nEND\n$function$;"
+        reading = %(CREATE POLICY "b" ON "public"."users"\n  AS RESTRICTIVE\n  USING ((SELECT public.run()));)
+        with_run = lambda do |policies, label: 'ok', **changed|
+          schema(policies:, types: ["CREATE TYPE \"mood\" AS ENUM ('#{label}');"], **changed).sub("\n\n-- Tables", "\n\n#{run}\n\n-- Tables")
+        end
+        both = [policy, reading]
+
+        expect_conflict(with_run[both], with_run[both, one: 'false'], with_run[[reading]], 'function one()', 'policy a on users')
+        expect_conflict(with_run[both], with_run[both, label: 'fine'], with_run[[reading]], 'type mood', 'policy a on users')
       end
 
       it 'is a conflict when one side adds a column to a table whose whole rows a policy reads, and the other one drops another policy' do
@@ -511,7 +526,7 @@ RSpec.describe BetterStructureSql::SchemaMerge do
   end
 
   it 'is a conflict when each side dropped another one of two equal indexes: a foreign key may need one of them' do
-    indexes = [index('a', 'users', 'id', 'UNIQUE INDEX'), index('b', 'users', 'id', 'UNIQUE INDEX').sub('(id)', '(id) INCLUDE (email)')]
+    indexes = [index('a', 'users', 'id', 'UNIQUE INDEX'), index('b', 'users', 'id', 'UNIQUE INDEX').sub('(id)', '(id) INCLUDE (email) NULLS NOT DISTINCT')]
 
     expect_conflict(dump(indexes:), dump(indexes: indexes.first(1)), dump(indexes: indexes.last(1)), 'index a on users', 'index b on users')
     expect(merge(dump(indexes:), dump(indexes: indexes.first(1)), dump(indexes: indexes.first(1))).to_s).to eq(dump(indexes: indexes.first(1)))
