@@ -535,9 +535,11 @@ RSpec.describe BetterStructureSql::SchemaMerge do
         expect_conflict(*[[], %w[teams], %w[users]].map { |names| schema(policies: [both], tables: tables[*names]) }, 'table teams', 'table users')
 
         # The same in the text of a function
-        ['NOT EXISTS (SELECT 1 FROM teams NATURAL JOIN users)', '(SELECT count(teams . *) FROM teams, users) = 0', 'EXISTS (SELECT * FROM teams EXCEPT SELECT * FROM users)'].each do |body|
+        bodies = ['NOT EXISTS (SELECT 1 FROM teams NATURAL JOIN users)', '(SELECT count(teams . *) FROM teams, users) = 0', 'EXISTS (SELECT * FROM teams EXCEPT SELECT * FROM users)']
+        branches = [[], %w[teams], %w[users]]
+        bodies.each do |body|
           functions['gate'] = body
-          expect_conflict(*[[], %w[teams], %w[users]].map { |names| schema(tables: tables[*names]) }, 'table teams', 'table users')
+          expect_conflict(*branches.map { |names| schema(tables: tables[*names]) }, 'table teams', 'table users')
         end
       end
     end
