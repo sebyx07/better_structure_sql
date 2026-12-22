@@ -191,4 +191,17 @@ RSpec.describe BetterStructureSql::Generators::InstallGenerator do
     expect(install(behavior: :revoke)).to include('keep', described_class::INITIALIZER)
     expect(initializer.read).to eq("# written by hand\n")
   end
+
+  it 'keeps a migration that was edited on rails destroy, but not one of another Rails version' do
+    install('--schema-versions')
+    path = app.join('db/migrate', migrations.first)
+    path.write(path.read.sub(/Migration\[[\d.]+\]/, 'Migration[7.0]').sub('def change', "def change\n    # ours"))
+
+    expect(install('--schema-versions', behavior: :revoke)).to match(/keep.*create_better_structure_sql_schema_versions\.rb \(edited\)/)
+    expect(path).to exist
+
+    path.write(path.read.sub("\n    # ours", ''))
+    install('--schema-versions', behavior: :revoke)
+    expect(migrations).to be_empty
+  end
 end

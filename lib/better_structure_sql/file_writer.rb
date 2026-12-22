@@ -149,6 +149,8 @@ module BetterStructureSql
       full_base_path = Rails.root.join(base_path).to_s
       exclusively(full_base_path) do
         paths = Dir.glob('**/*', base: full_base_path).select { |path| File.file?(File.join(full_base_path, path)) }
+        # "**" does not follow a link to a directory, a load does
+        paths |= SchemaLoader.sql_files(full_base_path)
         paths.index_with { |path| File.read(File.join(full_base_path, path)) }
       end
     end

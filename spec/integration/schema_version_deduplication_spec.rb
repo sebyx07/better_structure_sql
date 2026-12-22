@@ -252,6 +252,17 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       expect(BetterStructureSql::SchemaVersion.count).to eq(0)
     end
 
+    it 'stores the files behind a link to a directory, as a load reads them' do
+      temp_dir.join('shared').mkpath
+      temp_dir.join('shared/view.sql').write('CREATE VIEW v AS SELECT 1;')
+      multi_file_path.join('30_custom').make_symlink(temp_dir.join('shared'))
+
+      version = BetterStructureSql::SchemaVersions.store_current(connection).version
+
+      expect(version.content).to end_with('CREATE VIEW v AS SELECT 1;')
+      expect(BetterStructureSql::ZipGenerator.read(version.zip_archive)).to include('30_custom/view.sql' => 'CREATE VIEW v AS SELECT 1;')
+    end
+
     it 'waits for a dump that is writing the directory' do
       reader = File.open(multi_file_path) do |dump|
         dump.flock(File::LOCK_EX)
@@ -579,18 +590,15 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     end
   end
 
-  # Threads would not show it: they share the one connection of an in-memory database. Rails asks for the table
-  # and its columns before, in a query of its own
+  # Threads would not show it: they share the one connection of an in-memory database
   it 'takes the write lock of SQLite first, because a transaction that has read cannot wait for it' do
     skip 'SQLite only' unless connection.adapter_name.match?(/sqlite/i)
     statements = []
-    subscriber = ActiveSupport::Notifications.subscribe('sql.active_record') do |event|
-      statements << event.payload[:sql] unless event.payload[:name] == 'SCHEMA'
-    end
+    subscriber = ActiveSupport::Notifications.subscribe('sql.active_record') { |event| statements << event.payload[:sql] }
 
     BetterStructureSql::SchemaVersions.store_current(connection)
 
-    expect(statements.grep(/schema_versions/).first).to start_with('UPDATE')
+    expect(statements.grep_v(/\A(?:BEGIN|SAVEPOINT|SELECT sqlite_version)/i).first).to start_with('UPDATE "better_structure_sql_schema_versions"')
   ensure
     ActiveSupport::Notifications.unsubscribe(subscriber)
   end

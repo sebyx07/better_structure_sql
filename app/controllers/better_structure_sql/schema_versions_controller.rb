@@ -69,7 +69,7 @@ module BetterStructureSql
     # +to+ defaults to the latest version, and +from+ to the one stored before
     # +to+ in the same format. Versions that cannot be compared leave +@obstacle+,
     # the reason, and their content is not read. The ZIP archives never are.
-    # +@damaged+ lists the versions whose content does not match its hash.
+    # +@damaged_ids+ lists the versions whose content does not match its hash.
     #
     # @return [void]
     # GET /better_structure_sql/schema_versions/compare?from=1&to=2
@@ -82,7 +82,9 @@ module BetterStructureSql
       return if @obstacle
 
       old_content, new_content = contents_of(@from, @to)
-      @damaged = { @from => old_content, @to => new_content }.reject { |version, content| version.hash_matches?(SchemaVersions.calculate_hash(content)) }.keys
+      @damaged_ids = { @from => old_content, @to => new_content }.filter_map do |version, content|
+        version.id unless version.hash_matches?(SchemaVersions.calculate_hash(content))
+      end
       @identical = old_content == new_content
       @changes = @identical ? [] : changes_between(old_content, new_content)
     end
@@ -285,7 +287,7 @@ module BetterStructureSql
     def content_slice(version_id, position)
       SchemaVersion.uncached do
         SchemaVersion.where(id: version_id)
-                     .pick(Arel.sql("SUBSTR(content, #{position.to_i}, #{MAX_MEMORY_SIZE.to_i})"))
+                     .pick(Arel.sql("SUBSTR(content, #{position.to_i}, #{MAX_MEMORY_SIZE.to_i})"))&.encode(Encoding::UTF_8)
       end
     end
   end

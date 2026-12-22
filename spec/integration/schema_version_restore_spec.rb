@@ -136,25 +136,43 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
     expect(connection.views).to include('bss_restore_one', 'bss_restore_two')
   end
 
-  # Up to 0.3.1 the text was the files as they are, joined by an empty line: here two views that make one invalid statement
-  it 'restores a version of an earlier release whose files do not end their last statement' do
-    FileUtils.mkdir_p(temp_dir.join('db/schema/30_custom'))
-    temp_dir.join('db/schema/30_custom/a.sql').write('CREATE VIEW bss_restore_one AS SELECT 1 AS n')
-    temp_dir.join('db/schema/30_custom/b.sql').write('CREATE VIEW bss_restore_two AS SELECT 2 AS n')
-    version = dump_and_store('db/schema')
-    content = BetterStructureSql::SchemaLoader.sql_files(temp_dir.join('db/schema')).map { |file| temp_dir.join('db/schema', file).read }.join("\n\n")
-    version.update!(content:, content_hash: Digest::MD5.hexdigest(content))
+  # Up to 0.3.1 the text was the files as they are, joined by an empty line
+  describe 'a version of an earlier release' do
+    def store_as_before(files)
+      content = BetterStructureSql::SchemaLoader.in_load_order(files.keys).map { |name| files.fetch(name) }.join("\n\n")
+      BetterStructureSql::SchemaVersions.store(
+        content:, content_hash: Digest::MD5.hexdigest(content), format_type: 'sql', pg_version: '17.0', output_mode: 'multi_file',
+        zip_archive: BetterStructureSql::ZipGenerator.create_from_file_map(files)
+      )
+    end
 
-    BetterStructureSql::SchemaVersions.restore(version)
+    it 'is restored when every file ends its last statement' do
+      version = store_as_before(
+        '_header.sql' => "SET client_encoding = 'UTF8';\n",
+        '05_tables/a.sql' => "CREATE TABLE bss_restore_a (id bigint);\n-- the last one\n",
+        '30_custom/b.sql' => "COMMENT ON TABLE bss_restore_a IS '#1; -- not the end';"
+      )
 
-    expect(connection.views).to include('bss_restore_one', 'bss_restore_two')
-    connection.drop_table(:bss_restore_posts)
+      BetterStructureSql::SchemaVersions.restore(version)
 
-    # The same text, but one file and one invalid statement
-    files = BetterStructureSql::ZipGenerator.read(version.zip_archive)
-    views = files.keys.grep(/30_custom/).sort.map { |name| files.delete(name) }
-    version.zip_archive = BetterStructureSql::ZipGenerator.create_from_file_map(**files, '30_custom/a.sql' => views.join("\n\n"))
-    expect { BetterStructureSql::SchemaVersions.restore(version) }.to raise_error(BetterStructureSql::SchemaVersionError, /holds other files than its text/)
+      expect(connection.tables).to include('bss_restore_a')
+    end
+
+    # The text does not tell where such a file ended: archives with other files have the same one
+    it 'is refused before the purge when one does not' do
+      one = 'CREATE VIEW bss_restore_one AS SELECT 1 AS n'
+      two = 'CREATE VIEW bss_restore_two AS SELECT 2 AS n;'
+      table = "CREATE TABLE bss_restore_a (\n\n  id bigint\n);"
+
+      [
+        { '30_custom/a.sql' => one, '30_custom/b.sql' => two }, { '30_custom/a.sql' => "#{one}\n\n#{one}" },
+        table.split("\n\n").each_with_index.to_h { |part, index| ["30_custom/#{index}.sql", part] }
+      ].each do |files|
+        expect { BetterStructureSql::SchemaVersions.restore(store_as_before(files)) }
+          .to raise_error(BetterStructureSql::SchemaVersionError, /one of them has no ";" after its last statement.*The database was not changed/)
+      end
+      expect(connection.tables).to include('bss_restore_posts')
+    end
   end
 
   it 'refuses a multi-file version whose archive is not its text before the purge, and says what to do with the text' do
@@ -168,8 +186,8 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
     )
 
     {
-      version.zip_archive[0, 200] => /Invalid ZIP archive/, other_table => /holds other files than its text/,
-      without_sql => /holds other files than its text/, not_loaded => /holds other files than its text/, nil => /it has no ZIP archive/
+      version.zip_archive[0, 200] => /Invalid ZIP archive/, other_table => /does not hold the files of its text/,
+      without_sql => /does not hold the files of its text/, not_loaded => /does not hold the files of its text/, nil => /it has no ZIP archive/
     }.each do |zip_archive, reason|
       version.update!(zip_archive:)
 
@@ -231,6 +249,22 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
       expect(connection.current_database).to eq(application.database)
       expect(BetterStructureSql::SchemaVersion.exists?(version.id)).to be true
       expect(tables_of_other_database).to include('bss_restore_posts')
+    end
+
+    it 'refuses a role that may drop the database but not create it again' do
+      version = dump_and_store('db/structure.sql')
+      role = "bss_restore_#{SecureRandom.hex(4)}"
+      connection.execute("CREATE ROLE #{role} LOGIN PASSWORD 'secret'")
+      connection.create_database(other_db_config.database, owner: role)
+      owner = other_db_config.configuration_hash.merge(username: role, password: 'secret')
+      db_config = ActiveRecord::DatabaseConfigurations::HashConfig.new('test', 'other', owner)
+
+      expect { BetterStructureSql::SchemaVersions.restore(version, db_config:) }
+        .to raise_error(BetterStructureSql::SchemaVersionError, /needs CREATEDB. The database was not changed/)
+      expect(connection.select_value("SELECT count(*) FROM pg_database WHERE datname = '#{other_db_config.database}'")).to eq(1)
+    ensure
+      connection.drop_database(other_db_config.database)
+      connection.execute("DROP ROLE IF EXISTS #{role}")
     end
 
     it 'does so when the load fails' do

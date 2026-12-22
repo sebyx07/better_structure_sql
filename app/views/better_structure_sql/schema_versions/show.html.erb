@@ -24,6 +24,10 @@
   <div><dt>MD5</dt><dd class="mono"><%= @schema_version.content_hash %></dd></div>
 </dl>
 
+<% if @schema_version.content && !@schema_version.intact? %>
+  <%= damaged_version_notice(@schema_version.id) %>
+<% end %>
+
 <% if @schema_version.content.present? %>
   <%# Only SQL versions can be compared, so only they have a history %>
   <%= content_tag :div, class: 'schema', data: { schema: true, history_url: (history_schema_versions_path if @schema_version.format_type == 'sql') } do %>

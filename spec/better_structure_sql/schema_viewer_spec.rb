@@ -50,6 +50,17 @@ RSpec.describe 'Outline of the schema viewer' do
     expect_history_of_each(sql, :mysql)
   end
 
+  it 'names the kind of a foreign table and a materialized view as the history does' do
+    sql = <<~SQL
+      CREATE FOREIGN TABLE remote_users (id bigint) SERVER other;
+      CREATE MATERIALIZED VIEW totals AS SELECT 1;
+      CREATE UNLOGGED TABLE queue (id bigint);
+    SQL
+
+    expect(labels(sql)).to eq([['foreign table', 'remote_users'], ['materialized view', 'totals'], %w[table queue]])
+    expect_history_of_each(sql, :postgresql)
+  end
+
   it 'tells a name that begins with "public." from one in the schema public' do
     sql = <<~SQL
       CREATE TABLE "public.orders" (id bigint);

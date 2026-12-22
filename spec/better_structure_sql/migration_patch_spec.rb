@@ -150,6 +150,7 @@ RSpec.describe BetterStructureSql::MigrationPatch do
       connect(sqlite_config(other))
       migration.maintain_test_schema!
 
+      expect(ActiveRecord::Base.connection_db_config.database).to eq(other)
       expect(sql(other, 'SELECT count(*) FROM users')).to eq([[1]])
       expect(tables).to include('bss_patch_users')
     end

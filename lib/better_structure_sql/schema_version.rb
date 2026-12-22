@@ -7,7 +7,18 @@ module BetterStructureSql
   # and restoration. Supports both single-file and multi-file formats
   # with optional ZIP archive storage.
   class SchemaVersion < ActiveRecord::Base
+    # Text in UTF-8, as every dump is written and hashed: a connection with encoding: latin1 returns it in that one
+    class Utf8Text < ActiveRecord::Type::Text
+      # @param value [String, nil] What the database returned
+      # @return [String, nil]
+      def deserialize(value)
+        super&.encode(Encoding::UTF_8)
+      end
+    end
+
     self.table_name = 'better_structure_sql_schema_versions'
+
+    attribute :content, Utf8Text.new
 
     # Callbacks
     before_save :set_metadata
@@ -78,6 +89,13 @@ module BetterStructureSql
     # @return [Boolean] True if hashes match
     def hash_matches?(other_hash)
       content_hash == other_hash
+    end
+
+    # Compares the content with its hash: MySQL without strict mode cut a schema larger than its column
+    #
+    # @return [Boolean] True if the content is what was stored
+    def intact?
+      hash_matches?(Digest::MD5.hexdigest(content))
     end
 
     # Extracts ZIP archive to target directory

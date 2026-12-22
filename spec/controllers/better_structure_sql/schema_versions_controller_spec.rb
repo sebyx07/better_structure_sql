@@ -335,6 +335,16 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       end
     end
 
+    it 'says when the content is not what was stored' do
+      version = create(:schema_version, content: 'CREATE TABLE a (id bigint);')
+      get :show, params: { id: version.id }
+      expect(response.body).not_to include('damaged')
+
+      version.update_columns(content: 'CREATE TABLE a')
+      get :show, params: { id: version.id }
+      expect(response.body).to include("Version ##{version.id} is damaged")
+    end
+
     context 'with a multi-file version' do
       let(:version) { create(:schema_version, :multi_file) }
 
@@ -627,6 +637,13 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       expect(response.body).to include('<span class="tag destructive">destructive</span>', '<span class="line added">+  email text</span>')
     end
 
+    it 'leaves out a damaged version, and says so' do
+      BetterStructureSql::SchemaVersion.where(id: ids[2]).update_all(content: 'CREATE TABLE cut')
+      get :history, params: { object_type: 'table', name: 'users' }
+      expect(entries).to eq([[ids[4], :removed], [ids[3], :changed], [ids[1], :added]])
+      expect(response.body).to include("Version ##{ids[2]} is damaged", 'It was left out here.')
+    end
+
     it 'says when the object is older than the versions searched' do
       get :history, params: { object_type: 'table', name: 'other' }
       expect(response.body).to include('already in the oldest version')
@@ -682,9 +699,10 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       BetterStructureSql::SchemaVersion.where(id: [ids[4], ids[2]]).update_all(content_size: described_class::MAX_COMPARE_SIZE + 1)
       get :history, params: { object_type: 'table', name: 'users' }
       expect(entries).to eq([[ids[3], :changed], [ids[1], :added]])
-      expect(response.body.squish).to include('Skipped 2 versions larger than 10 MB. What changed in them is listed under the next newer version, unless that one changed it back.')
+      expect(response.body.squish).to include('Skipped 2 versions larger than 10 MB. What happened in them is unknown here: a change between the versions before and after them may be theirs')
       expect(response.body).not_to include('Searched only')
       expect(response.body).to include("/schema_versions/compare?from=#{ids[1]}&amp;to=#{ids[3]}")
+      expect(response.body.squish).to include("from version ##{ids[1]} to ##{ids[3]}")
     end
   end
 
@@ -740,12 +758,13 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
     end
   end
 
-  it 'explains it in a transaction of the host as well, in which PostgreSQL answers nothing after an error' do
+  it 'explains it in a transaction of the host as well, which goes on after the error' do
     connection = BetterStructureSql::SchemaVersion.connection
     connection.transaction(requires_new: true) do
       connection.rename_table(:better_structure_sql_schema_versions, :bss_hidden)
       get :index
       expect(response).to have_http_status(:service_unavailable)
+      expect(connection.table_exists?(:bss_hidden)).to be true
       raise ActiveRecord::Rollback
     end
   end

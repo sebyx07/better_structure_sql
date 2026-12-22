@@ -24,8 +24,8 @@
   </dl>
 <% end %>
 
-<% @damaged&.each do |version| %>
-  <p class="notice">Version #<%= version.id %> is damaged: its content does not match its hash. It may have been cut off.</p>
+<% @damaged_ids&.each do |id| %>
+  <%= damaged_version_notice(id) %>
 <% end %>
 
 <% if @obstacle %>

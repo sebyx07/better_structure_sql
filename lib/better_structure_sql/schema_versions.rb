@@ -66,7 +66,8 @@ module BetterStructureSql
       # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database to replace
       # @return [void]
       # @raise [SchemaVersionError] If the content does not match its hash, or the ZIP archive does not hold
-      #   the files of the content, or if a transaction is open, which would be lost; the database is unchanged
+      #   the files of the content, if a transaction is open, which would be lost, or if the role may not create
+      #   databases, which PostgreSQL needs for the purge; the database is unchanged
       # @raise [SchemaLoader::LoadError] If a statement fails
       def restore(version, db_config: ActiveRecord::Base.connection_db_config)
         raise SchemaVersionError, 'A restore reconnects, which would roll back the open transaction' if BetterStructureSql.connection.transaction_open?
@@ -77,6 +78,7 @@ module BetterStructureSql
           damage = damage_of(version) || extraction_damage_of(version, path)
           raise SchemaVersionError, damaged_version_message(version, damage) if damage
 
+          refuse_drop_without_create(db_config)
           ActiveRecord::Tasks::DatabaseTasks.purge(db_config)
           ActiveRecord::Base.establish_connection(db_config)
           SchemaLoader.new.load_and_record(path)
@@ -157,7 +159,6 @@ module BetterStructureSql
         raise SchemaVersionError, missing_schema_message(config.output_path) if content.blank?
 
         attributes = { content:, content_hash: calculate_hash(content), pg_version: DatabaseVersion.detect(connection), **format_of(path, files) }
-        ensure_table_exists!
 
         one_at_a_time do |versions|
           latest = versions.latest_first.select(:id, :content_hash, :format_type, :output_mode, :created_at).first
@@ -204,6 +205,7 @@ module BetterStructureSql
       end
 
       def one_at_a_time_on_postgresql
+        ensure_table_exists!
         connection = BetterStructureSql.connection(SchemaVersion)
         isolation = connection.select_value('SHOW transaction_isolation') if connection.transaction_open?
         if isolation&.match?(/repeatable|serializable/)
@@ -220,15 +222,24 @@ module BetterStructureSql
 
       def one_at_a_time_on_sqlite
         SchemaVersion.transaction(requires_new: true) do
-          # Changes nothing, but takes the write lock. A transaction that begins with reading fails if it has to wait for it
-          SchemaVersion.where('1 = 0').update_all('id = id')
+          take_write_lock_of_sqlite
           yield SchemaVersion.all
         end
+      end
+
+      # The first statement: a transaction that has read anything, even whether the table exists, fails if it has to
+      # wait for the lock. It changes nothing
+      def take_write_lock_of_sqlite
+        BetterStructureSql.connection(SchemaVersion).execute("UPDATE #{SchemaVersion.quoted_table_name} SET id = id WHERE 1 = 0")
+      rescue ActiveRecord::StatementInvalid
+        ensure_table_exists!
+        raise
       end
 
       # Everything is read with locks. Other reads see what was there when the transaction began, and MariaDB
       # refuses to lock what changed since. LOCK TABLES would commit the transaction of the caller.
       def one_at_a_time_on_mysql
+        ensure_table_exists!
         # Without a version there is nothing to lock: two processes that try, and then store, end in a deadlock
         versions = SchemaVersion.lock.order(:id).pick(:id) ? SchemaVersion.lock : SchemaVersion.all
 
@@ -248,25 +259,32 @@ module BetterStructureSql
       #
       # @return [String, nil] nil if nothing does
       def damage_of(version)
-        # MySQL may have cut the content that was hashed
-        return 'its content does not match its hash' unless version.hash_matches?(calculate_hash(version.content))
+        return 'its content does not match its hash' unless version.intact?
         return unless version.multi_file?
         return 'it has no ZIP archive' unless version.zip_archive?
 
-        'its ZIP archive holds other files than its text' unless text_of?(ZipGenerator.read(version.zip_archive), version)
+        'its ZIP archive does not hold the files of its text, or one of them has no ";" after its last statement' unless text_of?(ZipGenerator.read(version.zip_archive), version)
       rescue ZipGenerator::ZipError => e
         e.message
       end
 
       # Whether a load of the files executes the text of a version
       #
-      # Up to 0.3.1 the text was the files as they are, joined by an empty line, and file_count included files
-      # that a load does not read. The number tells whether a statement was divided at such a line.
+      # Up to 0.3.1 the text was the files as they are, joined by an empty line. Then every file has to end its
+      # last statement: otherwise the text does not tell where a file ended, and nothing could vouch for the archive.
       def text_of?(files, version)
-        loaded = SchemaLoader.in_load_order(files.keys)
-        return false if version.file_count && [loaded.size, files.keys.grep(/\.sql\z/).size].exclude?(version.file_count)
+        text = version.content.b
+        return true if SchemaLoader.join(files).b == text
 
-        [SchemaLoader.join(files), files.values_at(*loaded).join("\n\n")].any? { |text| text.b == version.content.b }
+        loaded = files.values_at(*SchemaLoader.in_load_order(files.keys))
+        loaded.join("\n\n").b == text && loaded.all? { |sql| ends_last_statement?(sql) }
+      end
+
+      def ends_last_statement?(sql)
+        connection = BetterStructureSql.connection(SchemaVersion)
+        dialect = Adapters::Registry.adapter_for(connection, adapter_override: BetterStructureSql.configuration.adapter).dialect
+        last_statement = SqlLexer.new(sql, dialect:).statements.last
+        last_statement.nil? || last_statement.text.end_with?(';')
       end
 
       # Writes what a restore loads, the file or the directory a multi-file version was stored from, and reads it back
@@ -281,13 +299,26 @@ module BetterStructureSql
         'its files overwrite each other on this file system, which may not tell upper from lower case'
       end
 
+      # Rails purges a PostgreSQL database by dropping and creating it. Its owner may drop it without being allowed
+      # to create one
+      def refuse_drop_without_create(db_config)
+        return unless db_config.adapter.match?(/postg/i)
+
+        maintenance = db_config.configuration_hash.merge(database: 'postgres', schema_search_path: 'public')
+        server = ActiveRecord::DatabaseConfigurations::HashConfig.new(db_config.env_name, db_config.name, maintenance)
+        role = 'SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user'
+        return if ActiveRecord::Tasks::DatabaseTasks.with_temporary_connection(server) { |connection| connection.select_value(role) }
+
+        raise SchemaVersionError, 'A restore drops the database and creates it again, which this role may not do: it needs CREATEDB. ' \
+                                  'The database was not changed'
+      end
+
       def damaged_version_message(version, damage)
         message = "Schema version #{version.id} is damaged: #{damage}. The database was not changed"
         return message unless version.multi_file?
 
-        "#{message}. In its text, a file whose last statement has no \";\" runs into the next one. To use it all the same, " \
-          "save it with File.write('structure.sql', BetterStructureSql::SchemaVersion.find(#{version.id}).content), " \
-          'add what is missing, and load it into an empty database'
+        "#{message}. To use its text all the same, save it with File.write('structure.sql', " \
+          "BetterStructureSql::SchemaVersion.find(#{version.id}).content), add the missing \";\", and load it into an empty database"
       end
 
       # Versions are ranked by time everywhere. A server whose clock is behind must not file its version below

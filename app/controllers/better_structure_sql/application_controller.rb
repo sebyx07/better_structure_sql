@@ -70,6 +70,7 @@ module BetterStructureSql
     # Schema dumps are sensitive: keep them out of browser and proxy caches
     before_action :no_store
     before_action :send_own_security_policy
+    around_action :spare_transaction_of_host
 
     rescue_from ActiveRecord::RecordNotFound, with: :render_not_found
     rescue_from ActiveRecord::StatementInvalid, with: :explain_missing_table
@@ -124,21 +125,22 @@ module BetterStructureSql
         "form-action 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'"
     end
 
+    # A failing query ends a transaction on PostgreSQL. One that the host has open around the request, with
+    # work of its own in it, goes on
+    def spare_transaction_of_host(&)
+      return yield unless BetterStructureSql.connection(SchemaVersion).transaction_open?
+
+      SchemaVersion.transaction(requires_new: true, &)
+    end
+
     def render_not_found
       render plain: 'Schema version not found', status: :not_found
     end
 
     def explain_missing_table(error)
-      raise error unless missing_table?(error)
+      raise error if BetterStructureSql.connection(SchemaVersion).table_exists?(SchemaVersion.table_name)
 
       render plain: MISSING_TABLE_MESSAGE, status: :service_unavailable
-    end
-
-    # PostgreSQL says what failed. It cannot be asked: in a transaction of the host it refuses everything after an error
-    def missing_table?(error)
-      return error.cause.is_a?(PG::UndefinedTable) if defined?(PG::Error) && error.cause.is_a?(PG::Error)
-
-      !BetterStructureSql.connection(SchemaVersion).table_exists?(SchemaVersion.table_name)
     end
   end
 end

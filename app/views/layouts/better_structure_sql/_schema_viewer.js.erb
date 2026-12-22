@@ -66,9 +66,9 @@
 
   const BACKSLASH_STRING = /'(?:[^'\\]+|\\[^])*'?/;
   const NAME = /(?:"[^"]*"|`[^`]*`|[^\s"`(;]+)+/;
-  const CREATE = new RegExp('CREATE (?:OR REPLACE |UNLOGGED |FOREIGN |VIRTUAL |CONSTRAINT |' +
+  const CREATE = new RegExp('CREATE (?:OR REPLACE |UNLOGGED |VIRTUAL |CONSTRAINT |' +
     'ALGORITHM ?= ?\\w+ |DEFINER ?= ?(?:`[^`]*`|\'[^\']*\'|[^\\s`\'])+ |SQL SECURITY \\w+ )*' +
-    '(TABLE|VIEW|MATERIALIZED VIEW|FUNCTION|PROCEDURE|TYPE|DOMAIN|TRIGGER) (?:IF NOT EXISTS )?' +
+    '((?:FOREIGN )?TABLE|(?:MATERIALIZED )?VIEW|FUNCTION|PROCEDURE|TYPE|DOMAIN|TRIGGER) (?:IF NOT EXISTS )?' +
     `(${NAME.source})`, 'y');
   // Generated SQL writes keywords in capitals; the rest are for function bodies
   const SQL_KEYWORD = new RegExp('^(?:[A-Z][A-Z_]+|select|from|where|join|left|inner|on|and|or|not|null|insert|into|' +

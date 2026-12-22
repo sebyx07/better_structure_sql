@@ -48,10 +48,13 @@ module BetterStructureSql
 
       # load_schema records the environment and the schema checksum in ar_internal_metadata
       def load_schema_directory(tasks, db_config)
+        connected_db_config = ActiveRecord::Base.connection_db_config
         tasks.check_protected_environments!(Rails.env)
         tasks.purge(db_config)
         ActiveRecord::Base.establish_connection(db_config)
         tasks.load_schema(db_config, :sql, schema_directory)
+      ensure
+        ActiveRecord::Base.establish_connection(connected_db_config)
       end
     end
 

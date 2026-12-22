@@ -38,6 +38,15 @@ RSpec.describe BetterStructureSql::SchemaHistory do
     expect(history).not_to be_in_oldest_version
   end
 
+  it 'leaves out a damaged version, which would look as if it had removed what was cut off' do
+    versions = store("#{posts}\n#{users}", "#{posts}\n#{users}\n-- more", "#{posts}\n#{users}")
+    versions[1].update_columns(content: posts)
+    history = described_class.new('users')
+
+    expect(history.entries).to eq([])
+    expect(history.damaged_version_ids).to eq([versions[1].id])
+  end
+
   it 'does not claim that the oldest stored version added what it holds' do
     store(users, "#{users}\n#{posts}")
     history = described_class.new('users')
@@ -97,9 +106,10 @@ RSpec.describe BetterStructureSql::SchemaHistory do
     BetterStructureSql.connection(elsewhere).create_table(elsewhere.table_name) do |t|
       t.string(:format_type)
       t.text(:content)
+      t.string(:content_hash)
       t.timestamps
     end
-    elsewhere.insert_all!([posts, users].map { |content| { format_type: 'sql', content: } })
+    elsewhere.insert_all!([posts, users].map { |content| { format_type: 'sql', content:, content_hash: Digest::MD5.hexdigest(content) } })
 
     expect(BetterStructureSql::SchemaVersion.count).to eq(0)
     expect(summary(described_class.new('users', versions: elsewhere.all))).to eq([[2, :added, 'table', 'users']])

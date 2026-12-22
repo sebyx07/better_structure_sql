@@ -95,7 +95,7 @@ Other:
 - MySQL: a dump loads the same whatever the connection's `sql_mode`, `encoding` and `collation` are
 - A file that ends within a comment is refused, because it may be cut off
 - Web UI: a large download was held in memory as a whole, and a version deleted while it was read was sent as an empty file
-- `db:schema:restore` emptied the database and then failed for multi-file versions of earlier releases whose files lack a final `;`. It loads the archive now, and refuses one that is damaged, missing or not the stored text before the database is touched
+- `db:schema:restore` emptied the database and then failed for multi-file versions of earlier releases whose files lack a final `;`. It loads the archive now. One that is damaged, missing or not certainly the stored text is refused before the database is touched, and so is a PostgreSQL role that may drop the database but not create it again
 - `db:schema:store` skipped when the latest version had the right hash but damaged content or a damaged archive, and servers that stored at the same time could store one schema twice. A dump during the store could leave a version whose text and archive differ. A version that a restore would refuse is not stored, and the ones before it are kept
 - `rails destroy better_structure_sql:install` deleted an initializer that was edited or written by hand
 - MySQL: a dump with many `CHECK` constraints took minutes

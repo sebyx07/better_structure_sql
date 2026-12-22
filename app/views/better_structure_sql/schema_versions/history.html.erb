@@ -19,15 +19,19 @@
   <p class="notice">
     Skipped <%= pluralize(number_with_delimiter(@too_large_count), 'version') %> larger than
     <%= number_to_human_size(BetterStructureSql::SchemaVersionsController::MAX_COMPARE_SIZE) %>.
-    What changed in them is listed under the next newer version, unless that one changed it back.
+    What happened in them is unknown here: a change between the versions before and after them may be theirs, and one that was taken back is not listed.
   </p>
+<% end %>
+
+<% @history.damaged_version_ids.each do |id| %>
+  <%= damaged_version_notice(id, 'It was left out here.') %>
 <% end %>
 
 <% entries.zip(change_items(entries.map(&:change))).first(limit).each do |entry, item| %>
   <%= content_tag :details, class: 'change', id: item.id, open: entries.size <= BetterStructureSql::CompareHelper::MAX_UNFOLDED do %>
     <summary>
       <%= change_tags(item) %>
-      in version #<%= entry.version_id %>, <%= schema_version_timestamp(entry) %>:
+      from version #<%= entry.previous_version_id %> to #<%= entry.version_id %>, <%= schema_version_timestamp(entry) %>:
       <%= item.change.object_type %> <%= change_name(item.change) %>
     </summary>
     <%= risk_list([item]) if item.risks.any? %>

@@ -28,6 +28,16 @@ module BetterStructureSql
       schema_tag(FORMAT_TYPES[format_type])
     end
 
+    # Warns that what a page shows of a version is not what was stored
+    #
+    # @param id [Integer] ID of the version
+    # @param consequence [String, nil] What the page did about it
+    # @return [String] HTML-safe element
+    def damaged_version_notice(id, consequence = nil)
+      text = "Version ##{id} is damaged: its content does not match its hash. It may have been cut off."
+      content_tag(:p, [text, consequence].compact.join(' '), class: 'notice')
+    end
+
     # Renders the creation time as a machine-readable <time> element
     #
     # @param version [SchemaVersion] the schema version

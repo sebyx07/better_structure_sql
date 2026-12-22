@@ -39,16 +39,27 @@ module BetterStructureSql
       @oldest_objects.any?
     end
 
+    # @return [Array<Integer>] Versions left out because their content does not match its hash: what a cut off
+    #   one lacks was not removed
+    def damaged_version_ids
+      walk unless @entries
+      @damaged_version_ids
+    end
+
     private
 
     # Holds the content of one version at a time, and the SQL of the object in two
     def walk
       entries = []
+      @damaged_version_ids = []
       newer = nil
 
       versions.each do |id, created_at|
-        objects = objects_in(id)
-        older = { id:, created_at:, objects: }
+        version = @versions.klass.select(:id, :content, :content_hash).find_by(id:)
+        next if version.nil? # deleted by retention meanwhile
+        next @damaged_version_ids << id unless version.intact?
+
+        older = { id:, created_at:, objects: objects_in(version.content) }
         entries.concat(entries_between(older, newer)) if newer
         newer = older
       end
@@ -61,8 +72,7 @@ module BetterStructureSql
       @versions.by_format('sql').order(created_at: :desc, id: :desc).pluck(:id, :created_at)
     end
 
-    def objects_in(version_id)
-      content = @versions.klass.where(id: version_id).pick(:content)
+    def objects_in(content)
       SchemaDiff.objects(mentioning_name(SchemaDiff.statements(content, @dialect)), @dialect).select { |key, _| wanted?(key) }
     end
 
