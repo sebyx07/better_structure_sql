@@ -90,21 +90,38 @@ RSpec.describe 'better_structure_sql merge-driver' do
     end
   end
 
-  it 'takes the three files alone, whatever their names are, and leaves ours alone when the result cannot be written' do
-    files = { 'BASE' => structure('users', [1]), 'OURS' => structure('accounts', 'users', [1, 2]), 'THEIRS' => structure('orders', 'users', [1, 3]) }
-    files.each { |name, content| File.write(File.join(repository, name), content) }
-    command = "#{documented_driver[/\A.+merge-driver /]}BASE OURS THEIRS"
-    Dir.mkdir(File.join(repository, 'OURS.merged'))
+  describe 'with three files and no path' do
+    let(:files) do
+      { 'BASE' => structure('users', [1]), 'OURS' => structure('accounts', 'users', [1, 2]), 'THEIRS' => structure('orders', 'users', [1, 3]) }
+    end
 
-    output, status = Open3.capture2e(command, chdir: repository)
-    expect(output).to include('OURS: Errno::EISDIR')
-    expect([status.exitstatus, File.read(File.join(repository, 'OURS'))]).to eq([129, files['OURS']])
+    before { files.each { |name, content| File.write(File.join(repository, name), content) } }
 
-    Dir.rmdir(File.join(repository, 'OURS.merged'))
-    output, status = Open3.capture2e(command, chdir: repository)
-    expect(status).to be_success, output
-    expect(File.read(File.join(repository, 'OURS'))).to eq(structure('accounts', 'orders', 'users', [1, 2, 3]))
-    expect(Dir.children(repository)).not_to include('OURS.merged')
+    def merge_files
+      Open3.capture2e("#{documented_driver[/\A.+merge-driver /]}BASE OURS THEIRS", chdir: repository)
+    end
+
+    it 'takes them for versions of a single file, and changes nothing but ours' do
+      File.chmod(0o640, File.join(repository, 'OURS'))
+      output, status = merge_files
+
+      expect(status).to be_success, output
+      expect(File.read(File.join(repository, 'OURS'))).to eq(structure('accounts', 'orders', 'users', [1, 2, 3]))
+      expect(File.stat(File.join(repository, 'OURS')).mode & 0o777).to eq(0o640)
+      expect(Dir.children(repository)).to match_array(%w[.git .gitattributes structure.sql BASE OURS THEIRS])
+    end
+
+    it 'leaves ours alone when the result cannot be written' do
+      skip 'root may write everywhere' if Process.uid.zero?
+
+      File.chmod(0o500, repository)
+      output, status = merge_files
+
+      expect(output).to include('OURS: Errno::EACCES')
+      expect([status.exitstatus, File.read(File.join(repository, 'OURS'))]).to eq([129, files['OURS']])
+    ensure
+      File.chmod(0o700, repository)
+    end
   end
 
   it 'reads UTF-8 whatever the locale is' do

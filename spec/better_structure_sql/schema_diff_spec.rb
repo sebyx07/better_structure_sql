@@ -460,9 +460,10 @@ RSpec.describe BetterStructureSql::SchemaDiff do
 
     it 'flags row level security that a statement switches off' do
       expect(risks('ALTER TABLE t ENABLE ROW LEVEL SECURITY;', 'ALTER TABLE t DISABLE ROW LEVEL SECURITY;')).to eq(['security: switches row level security off'])
-      expect(risks('ALTER TABLE t FORCE ROW LEVEL SECURITY;', "ALTER TABLE t\n  NO FORCE ROW LEVEL SECURITY;"))
+      expect(risks('ALTER TABLE t FORCE ROW LEVEL SECURITY;', "ALTER TABLE t\nNO\tFORCE ROW LEVEL SECURITY;"))
         .to eq(['security: exempts the table owner from row level security'])
       expect(risks('ALTER TABLE t DISABLE ROW LEVEL SECURITY;', 'ALTER TABLE t ENABLE ROW LEVEL SECURITY;')).to be_empty
+      expect(risks('ALTER TABLE "x DISABLE ROW y" DISABLE ROW LEVEL SECURITY;', 'ALTER TABLE "x DISABLE ROW y" ENABLE ROW LEVEL SECURITY;')).to be_empty
     end
 
     it 'flags a changed policy: its text does not tell whether it lets more rows through' do

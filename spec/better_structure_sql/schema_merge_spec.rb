@@ -391,6 +391,15 @@ RSpec.describe BetterStructureSql::SchemaMerge do
                       'policy a on users', 'policy b on users')
     end
 
+    it 'counts the switches of the table, too' do
+      %w[ENABLE FORCE].each do |switch|
+        policies = ["ALTER TABLE \"public\".\"users\" #{switch} ROW LEVEL SECURITY;"]
+
+        expect_conflict(dump(tables: users), dump(tables: users, policies:), dump(tables: users, policies: self.policies.first(1)),
+                        "#{'forced ' if switch == 'FORCE'}row level security users", 'policy a on users')
+      end
+    end
+
     it 'is not one when both changed it alike, or for different tables' do
       other = policies.first.sub('users', 'accounts')
 
@@ -426,6 +435,14 @@ RSpec.describe BetterStructureSql::SchemaMerge do
 
       expect_conflict(dump(tables: [table('a', old)]), renamed, dump(tables: [table('a', old, '"y" text')]), 'table a')
       expect_conflict(dump(tables: [table('a', old)]), renamed, dump(tables: [table('a', old)], views: [view('v', 'id FROM a')]), 'view v')
+    end
+
+    it 'does not take a default for a second primary key' do
+      key = 'PRIMARY KEY ("id")'
+      columns = ['"id" bigint', %("kind" text DEFAULT 'primary key')]
+      sides = ['"a" text', %("b" text DEFAULT 'PRIMARY KEY')].map { |column| dump(tables: [table('t', *columns, column, key)]) }
+
+      expect(merge(dump(tables: [table('t', *columns, key)]), *sides).to_s).to eq(dump(tables: [table('t', *columns, '"a" text', %("b" text DEFAULT 'PRIMARY KEY'), key)]))
     end
 
     it 'does not bring back an index the other side dropped from a renamed table' do

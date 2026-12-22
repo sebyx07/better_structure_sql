@@ -287,10 +287,11 @@ RSpec.describe BetterStructureSql::SchemaMerge do
   def without_same_by_other_means(base, ours, theirs)
     after = [ours, theirs].map { |changes| base.after(*changes).objects }
     both = [ours, theirs].map { |changes| changes.flat_map { |change| subjects(*change) } }.reduce(:&)
-    return [] unless both.any? && both.all? { |key| after.first[key] == after.last[key] }
+    alike, rest = [ours, theirs].map { |changes| changes.partition { |change| subjects(*change).intersect?(both) } }.transpose
+    # A table one of them renamed and the other one dropped is gone on both sides, but the new one is not
+    return [] unless both.any? && alike.flatten(1).flat_map { |change| subjects(*change) }.all? { |key| after.first[key] == after.last[key] }
 
-    rest = ->(changes) { changes.reject { |change| subjects(*change).intersect?(both) } }
-    [[ours, rest[theirs]], [rest[ours], theirs]]
+    [[ours, rest.last], [rest.first, theirs]]
   end
 
   # The objects a change is about

@@ -58,7 +58,8 @@ module BetterStructureSql
         elements = order.filter_map { |key| merge_element(*@lists.versions(key)) }
         return if elements.include?(:conflict) || !columns.map(&:key).intersect?(elements.map(&:key))
 
-        elements if ONCE.none? { |pattern| elements.many? { |element| element.text.match?(pattern) } }
+        texts = elements.map { |element| @tables.first.unquoted(element.text) }
+        elements if ONCE.none? { |pattern| texts.many? { |text| text.match?(pattern) } }
       end
 
       # SQLite keeps the text of a table as it was written, and adds a column after the line break at its end.

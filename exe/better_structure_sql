@@ -23,9 +23,9 @@ usage = <<~TEXT
     # .gitattributes
     db/structure.sql merge=schema
 
-  Not for a schema directory without a check in CI: git merges each of its files alone, so nobody sees that
-  a column dropped in one file has a new index in another. rails db:schema:verify does, see
-  https://github.com/sebyx07/better_structure_sql/blob/main/docs/guides/large-schemas.md
+  Not for a schema directory, unless CI loads it into an empty database and compares it with a migrated one:
+  git merges each of its files alone, so nobody sees that a column dropped in one has a new index in another.
+  See https://github.com/sebyx07/better_structure_sql/blob/main/docs/guides/large-schemas.md
 TEXT
 
 command, base, ours, theirs, path = ARGV
@@ -39,18 +39,17 @@ abort usage unless command == 'merge-driver' && theirs
 report = ->(message) { $stderr.write("#{message}\n") }
 
 begin
-  require 'fileutils'
+  require 'tempfile'
   require 'better_structure_sql/schema_merge'
 
   versions = [base, ours, theirs].map { |file| File.binread(file).force_encoding(Encoding::UTF_8) }
   merge = BetterStructureSql::SchemaMerge.for(path || 'structure.sql', *versions)
   # In two steps: a disk that is full must not cost what is in OURS
-  result = "#{ours}.merged"
-  begin
-    File.binwrite(result, merge.to_s)
-    File.rename(result, ours)
-  ensure
-    FileUtils.rm_f(result)
+  Tempfile.create('merged', File.dirname(ours), binmode: true) do |result|
+    result.write(merge.to_s)
+    result.close
+    File.chmod(File.stat(ours).mode, result.path)
+    File.rename(result.path, ours)
   end
 rescue StandardError, LoadError => e
   report.call("better_structure_sql merge-driver: #{path || ours}: #{e.class}: #{e.message}")

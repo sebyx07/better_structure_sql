@@ -117,7 +117,7 @@ module BetterStructureSql
         routines = @changes.side.values.select { |entry| Names::ROUTINES.include?(entry.object.object_type) }
         new, known = routines.partition { |entry| @changes.new?(entry) }
         names = known.to_set { |entry| Names.bare(entry.object) }
-        new.select { |entry| names.include?(Names.bare(entry.object)) }.map { |entry| named(entry) }
+        new.select { |entry| names.include?(Names.bare(entry.object)) }.map { |entry| named(entry) }.uniq(&:words)
       end
 
       # And MySQL makes or drops the index of a foreign key depending on the others

@@ -108,8 +108,11 @@ module BetterStructureSql
     end
 
     def relation(table, columns, foreign_table, enforced:)
-      nullable = table[:columns].any? { |column| column[:nullable] && columns.include?(column[:name]) }
-      Relation.new(table: table[:name], columns:, foreign_table:, enforced:, required: !nullable, unique: unique?(table, columns))
+      Relation.new(table: table[:name], columns:, foreign_table:, enforced:, required: !nullable_columns[table[:name]].intersect?(columns), unique: unique?(table, columns))
+    end
+
+    def nullable_columns
+      @nullable_columns ||= all_tables.to_h { |table| [table[:name], table[:columns].select { |column| column[:nullable] }.to_set { |column| column[:name] }] }
     end
 
     # The table Rails' naming gives a column: account_id belongs to accounts
@@ -162,24 +165,24 @@ module BetterStructureSql
 
     def table_line(table)
       timestamps, columns = table[:columns].partition { |column| TIMESTAMPS.include?(column[:name]) }
-      parts = columns.map { |column| column_text(table, column) }
+      single, composite = relations_by_table[table[:name]].partition { |relation| relation.columns.one? }
+      relations = single.group_by { |relation| relation.columns.first }
+      parts = columns.map { |column| column_text(table, column, relations[column[:name]]) }
       parts << 'timestamps' if timestamps.size == TIMESTAMPS.size
-      parts.concat(timestamps.map { |column| column_text(table, column) }) if timestamps.one?
-      parts.concat(relations_by_table[table[:name]].reject { |relation| relation.columns.one? }.map { |relation| composite_text(relation) })
+      parts.concat(timestamps.map { |column| column_text(table, column, relations[column[:name]]) }) if timestamps.one?
+      parts.concat(composite.map { |relation| composite_text(relation) })
       comment = table_comment(table[:name])
 
       "**#{text(table[:name])}**#{" (#{text(comment)})" if comment}: #{parts.join(', ')}"
     end
 
-    def column_text(table, column)
+    def column_text(table, column, relations)
       name = column[:name]
       primary = Array(table[:primary_key]).include?(name)
       marks = [('*' if primary), ('!' unless column[:nullable] || primary), ('=' if !primary && unique?(table, [name]))].join
-      relations = relations_by_table[table[:name]].select { |relation| relation.columns == [name] }
-      targets = relations.map { |relation| text(relation.foreign_table) }.join(' and ')
-      return "#{text(name)}#{marks} #{relations.first.enforced ? '->' : '~>'} #{targets}" if relations.any?
+      return "#{text(name)}#{marks} #{text(column[:type])}" unless relations
 
-      "#{text(name)}#{marks} #{text(column[:type])}"
+      "#{text(name)}#{marks} #{relations.first.enforced ? '->' : '~>'} #{relations.map { |relation| text(relation.foreign_table) }.join(' and ')}"
     end
 
     def composite_text(relation)

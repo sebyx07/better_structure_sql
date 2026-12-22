@@ -59,10 +59,16 @@ module BetterStructureSql
         elements.reject { |element| texts[element.key] == element.text }
       end
 
+      # @param sql [String]
+      # @return [String] The text without strings and quoted names
+      def unquoted(sql)
+        sql.gsub(/#{@patterns.string}|#{SchemaDiff::ObjectKey::QUOTED_IDENTIFIER}/, '')
+      end
+
       private
 
       def comment?(sql)
-        sql.gsub(/#{@patterns.string}|#{SchemaDiff::ObjectKey::QUOTED_IDENTIFIER}/, '').match?(%r{--|/\*})
+        unquoted(sql).match?(%r{--|/\*})
       end
 
       def read(scanner)

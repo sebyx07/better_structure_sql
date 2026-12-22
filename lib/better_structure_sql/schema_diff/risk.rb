@@ -31,6 +31,7 @@ module BetterStructureSql
       CHANGED_POLICY = new(:security, 'changes who can see or write which rows')
 
       # The list of values of a PostgreSQL enum
+      SWITCHES_OFF = /\A[^"]*(?:#{ObjectKey::QUOTED_IDENTIFIER}[^"]*)*\b(?:DISABLE|NO\s+FORCE)\s+ROW\s/i
       ENUM = /\ACREATE\s+TYPE\s[^(]*\sAS\s+ENUM\s*\(.*\)/im
 
       class << self
@@ -51,7 +52,7 @@ module BetterStructureSql
           when 'table' then column_risks(change)
           when 'type' then enum_risks(change)
           when 'policy' then [CHANGED_POLICY]
-          when 'row level security', 'forced row level security' then [*(REMOVED[change.object_type] if change.new_sql.match?(/\s(?:DISABLE|NO\s+FORCE)\s+ROW\s/i))]
+          when 'row level security', 'forced row level security' then [*(REMOVED[change.object_type] if change.new_sql.match?(SWITCHES_OFF))]
           else []
           end
         end
