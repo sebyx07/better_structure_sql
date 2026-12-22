@@ -69,13 +69,13 @@ module BetterStructureSql
       #   the files of the content, or if a transaction is open, which would be lost; the database is unchanged
       # @raise [SchemaLoader::LoadError] If a statement fails
       def restore(version, db_config: ActiveRecord::Base.connection_db_config)
-        damage = damage_of(version)
-        raise SchemaVersionError, damaged_version_message(version, damage) if damage
         raise SchemaVersionError, 'A restore reconnects, which would roll back the open transaction' if BetterStructureSql.connection.transaction_open?
 
         application_db_config = ActiveRecord::Base.connection_db_config
         Dir.mktmpdir('schema_restore') do |directory|
-          path = write_version(version, directory)
+          path = File.join(directory, version.multi_file? ? 'schema' : "schema.#{version.format_type}")
+          damage = damage_of(version) || extraction_damage_of(version, path)
+          raise SchemaVersionError, damaged_version_message(version, damage) if damage
 
           ActiveRecord::Tasks::DatabaseTasks.purge(db_config)
           ActiveRecord::Base.establish_connection(db_config)
@@ -152,7 +152,7 @@ module BetterStructureSql
       def store_if_changed(connection, config)
         path = Rails.root.join(config.output_path)
         # Read once: a dump at this moment must not leave a version whose text and archive are two schemas
-        files = read_files(path) if path.directory?
+        files = FileWriter.new.read_directory(path) if path.directory?
         content = files ? SchemaLoader.join(files) : (path.read if path.exist?)
         raise SchemaVersionError, missing_schema_message(config.output_path) if content.blank?
 
@@ -161,21 +161,25 @@ module BetterStructureSql
 
         one_at_a_time do |versions|
           latest = versions.latest_first.select(:id, :content_hash, :format_type, :output_mode, :created_at).first
-          next skip_result(latest) if latest && same_schema?(latest, attributes) && damage_of(versions.find(latest.id)).nil?
+          unchanged = latest && same_schema?(latest, attributes) && damage_of(versions.find(latest.id)).nil?
+          next StoreResult.new(skipped: true, version_id: latest.id, hash: latest.content_hash, total_count: versions.count) if unchanged
 
           version = store(created_at: created_after(latest&.created_at), **attributes, **archive_of(files))
-          # Read back, before the cleanup deletes what could be restored: the database may have cut a value
-          damage = damage_of(versions.find(version.id))
-          raise SchemaVersionError, "The schema was not stored, because it could not be restored: #{damage}" if damage
-
+          refuse_unrestorable(versions.find(version.id))
           delete_excess(versions, config.schema_versions_limit)
-          StoreResult.new(skipped: false, version:, total_count: versions.ids.size)
+          StoreResult.new(skipped: false, version:, total_count: versions.count)
         end
       end
 
       # The text of a directory can equal that of a file, which has no archive
       def same_schema?(version, attributes)
         %i[content_hash format_type output_mode].all? { |name| version[name] == attributes[name] }
+      end
+
+      # Before the cleanup deletes what could be restored. The version is the one read back: the database may have cut it
+      def refuse_unrestorable(version)
+        damage = damage_of(version) || Dir.mktmpdir('schema_version') { |directory| extraction_damage_of(version, File.join(directory, 'schema')) }
+        raise SchemaVersionError, "The schema was not stored, because it could not be restored: #{damage}" if damage
       end
 
       # Ranked from the newest: whatever another process stores or deletes meanwhile, a version
@@ -188,53 +192,52 @@ module BetterStructureSql
       # one of the caller that it is part of
       #
       # @yieldparam versions [ActiveRecord::Relation<SchemaVersion>] The versions stored so far
-      def one_at_a_time
-        ensure_current_reads!
+      def one_at_a_time(&)
         # A job or a request may have cached what was stored before
         SchemaVersion.uncached do
-          # Reads that lock see every committed version. Others see what was there when the transaction began, on
-          # MySQL, and MariaDB refuses to lock what changed since. Without a version there is nothing to lock:
-          # two processes that try, and then store, end in a deadlock.
-          versions = SchemaVersion.lock.order(:id).pick(:id) ? SchemaVersion.lock : SchemaVersion.all
-
-          SchemaVersion.transaction(requires_new: true) do
-            wait_for_other_processes(versions)
-            yield versions
+          case BetterStructureSql.connection(SchemaVersion).adapter_name
+          when /postg/i then one_at_a_time_on_postgresql(&)
+          when /sqlite/i then one_at_a_time_on_sqlite(&)
+          else one_at_a_time_on_mysql(&)
           end
         end
       end
 
-      # MySQL has locking reads for it, SQLite refuses to write in such a transaction
-      def ensure_current_reads!
+      def one_at_a_time_on_postgresql
         connection = BetterStructureSql.connection(SchemaVersion)
-        return unless connection.adapter_name.match?(/postg/i) && connection.transaction_open?
+        isolation = connection.select_value('SHOW transaction_isolation') if connection.transaction_open?
+        if isolation&.match?(/repeatable|serializable/)
+          raise SchemaVersionError, "A #{isolation} transaction does not see the versions that others stored since it began. " \
+                                    'Store the schema outside of it'
+        end
 
-        isolation = connection.select_value('SHOW transaction_isolation')
-        return if isolation.start_with?('read')
-
-        raise SchemaVersionError, "A #{isolation} transaction does not see the versions that others stored since it began. " \
-                                  'Store the schema outside of it'
-      end
-
-      def wait_for_other_processes(versions)
-        connection = BetterStructureSql.connection(SchemaVersion)
-
-        case connection.adapter_name
-        when /postg/i
+        SchemaVersion.transaction(requires_new: true) do
           # Reading the versions goes on
           connection.execute("LOCK TABLE #{SchemaVersion.quoted_table_name} IN SHARE ROW EXCLUSIVE MODE")
-        when /sqlite/i
-          # Changes nothing, but takes the write lock. A transaction that begins with reading fails if it has to wait for it
-          SchemaVersion.where('1 = 0').update_all('id = id')
-        else
-          # LOCK TABLES would commit the transaction of the caller. The oldest version, not the latest: locking that
-          # one locks the end of the table with it, where the process that is storing inserts
-          versions.order(:id).pick(:id)
+          yield SchemaVersion.all
         end
       end
 
-      def skip_result(version)
-        StoreResult.new(skipped: true, version_id: version.id, hash: version.content_hash, total_count: count)
+      def one_at_a_time_on_sqlite
+        SchemaVersion.transaction(requires_new: true) do
+          # Changes nothing, but takes the write lock. A transaction that begins with reading fails if it has to wait for it
+          SchemaVersion.where('1 = 0').update_all('id = id')
+          yield SchemaVersion.all
+        end
+      end
+
+      # Everything is read with locks. Other reads see what was there when the transaction began, and MariaDB
+      # refuses to lock what changed since. LOCK TABLES would commit the transaction of the caller.
+      def one_at_a_time_on_mysql
+        # Without a version there is nothing to lock: two processes that try, and then store, end in a deadlock
+        versions = SchemaVersion.lock.order(:id).pick(:id) ? SchemaVersion.lock : SchemaVersion.all
+
+        SchemaVersion.transaction(requires_new: true) do
+          # The oldest version, not the latest: locking that one locks the end of the table with it, where the
+          # process that is storing inserts
+          versions.order(:id).pick(:id)
+          yield versions
+        end
       end
 
       def missing_schema_message(output_path)
@@ -257,10 +260,25 @@ module BetterStructureSql
 
       # Whether a load of the files executes the text of a version
       #
-      # Up to 0.3.1 the text was the files as they are, joined by an empty line.
+      # Up to 0.3.1 the text was the files as they are, joined by an empty line, and file_count included files
+      # that a load does not read. The number tells whether a statement was divided at such a line.
       def text_of?(files, version)
-        as_they_are = files.values_at(*SchemaLoader.in_load_order(files.keys)).join("\n\n")
-        [SchemaLoader.join(files), as_they_are].any? { |text| text.b == version.content.b }
+        loaded = SchemaLoader.in_load_order(files.keys)
+        return false if version.file_count && [loaded.size, files.keys.grep(/\.sql\z/).size].exclude?(version.file_count)
+
+        [SchemaLoader.join(files), files.values_at(*loaded).join("\n\n")].any? { |text| text.b == version.content.b }
+      end
+
+      # Writes what a restore loads, the file or the directory a multi-file version was stored from, and reads it back
+      #
+      # @return [String, nil] What went wrong
+      def extraction_damage_of(version, path)
+        return File.binwrite(path, version.content) && nil unless version.multi_file?
+
+        version.extract_zip_to_directory(path)
+        return if text_of?(FileWriter.new.read_directory(path), version)
+
+        'its files overwrite each other on this file system, which may not tell upper from lower case'
       end
 
       def damaged_version_message(version, damage)
@@ -298,25 +316,6 @@ module BetterStructureSql
           "Widen the columns in a migration:\n  " \
           "change_column :#{table}, :content, :text, limit: 16.megabytes, null: false\n  " \
           "change_column :#{table}, :zip_archive, :binary, limit: 16.megabytes"
-      end
-
-      # @return [Hash<String, String>] Contents of all files of a directory by their relative paths
-      def read_files(directory)
-        names = Dir.glob('**/*', base: directory).select { |name| directory.join(name).file? }
-        names.index_with { |name| directory.join(name).read }
-      end
-
-      # Writes what a restore loads: the file, or the directory a multi-file version was stored from
-      #
-      # @return [String] Path of the file or directory
-      def write_version(version, directory)
-        return File.join(directory, "schema.#{version.format_type}").tap { |path| File.binwrite(path, version.content) } unless version.multi_file?
-
-        path = version.extract_zip_to_directory(File.join(directory, 'schema'))
-        return path if text_of?(read_files(Pathname(path)), version)
-
-        raise SchemaVersionError, "The files of schema version #{version.id} overwrite each other on this file system, " \
-                                  'which may not tell upper from lower case. The database was not changed'
       end
 
       # @param files [Hash, nil] Contents of the files, if the schema is a directory

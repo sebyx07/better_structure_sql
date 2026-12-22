@@ -241,6 +241,29 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       expect(BetterStructureSql::SchemaVersion.ids).to eq([before.id])
     end
 
+    it 'stores nothing that this server could not extract, as a.sql and A.sql on a disk that takes them for one' do
+      allow(BetterStructureSql::ZipGenerator).to receive(:extract_to_directory).and_wrap_original do |original, zip, directory|
+        original.call(zip, directory)
+        File.delete(File.join(directory, '01_tables/000001.sql'))
+      end
+
+      expect { BetterStructureSql::SchemaVersions.store_current(connection) }
+        .to raise_error(BetterStructureSql::SchemaVersionError, /not stored.*overwrite each other on this file system/)
+      expect(BetterStructureSql::SchemaVersion.count).to eq(0)
+    end
+
+    it 'waits for a dump that is writing the directory' do
+      reader = File.open(multi_file_path) do |dump|
+        dump.flock(File::LOCK_EX)
+        thread = Thread.new { BetterStructureSql::FileWriter.new.read_directory(multi_file_path) }
+        expect(thread.join(0.3)).to be_nil
+
+        File.write(multi_file_path.join('_header.sql'), 'SET a.b = 2;')
+        thread
+      end
+      expect(reader.value).to include('_header.sql' => 'SET a.b = 2;')
+    end
+
     it 'takes text and archive from one read of the files, also when a dump rewrites them meanwhile' do
       table_file = multi_file_path.join('01_tables', '000001.sql')
       allow(BetterStructureSql::SchemaLoader).to receive(:join).and_wrap_original do |original, files|
@@ -450,6 +473,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
   shared_examples 'one version for all processes' do
     # Joined first: a thread still waiting could commit a version after the table is emptied
     after do
+      @resume&.push(true)
       @other_process&.join
     ensure
       BetterStructureSql::SchemaVersion.delete_all
@@ -470,9 +494,9 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     def store_in_another_process_and_pause
       this_process = Thread.current
       paused = Queue.new
-      resume = Queue.new
+      @resume = resume = Queue.new
       subscriber = ActiveSupport::Notifications.subscribe('sql.active_record') do |event|
-        next if Thread.current == this_process || !event.payload[:sql].match?(/\ASELECT .*schema_versions.* FOR UPDATE/)
+        next if Thread.current == this_process || !event.payload[:sql].match?(pause_before)
 
         ActiveSupport::Notifications.unsubscribe(subscriber)
         paused << true
@@ -555,7 +579,8 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     end
   end
 
-  # Threads would not show it: they share the one connection of an in-memory database
+  # Threads would not show it: they share the one connection of an in-memory database. Rails asks for the table
+  # and its columns before, in a query of its own
   it 'takes the write lock of SQLite first, because a transaction that has read cannot wait for it' do
     skip 'SQLite only' unless connection.adapter_name.match?(/sqlite/i)
     statements = []
@@ -565,8 +590,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
     BetterStructureSql::SchemaVersions.store_current(connection)
 
-    # A savepoint, as the example runs in a transaction
-    expect(statements.drop_while { |sql| !sql.start_with?('SAVEPOINT') }.grep(/schema_versions/).first).to start_with('UPDATE')
+    expect(statements.grep(/schema_versions/).first).to start_with('UPDATE')
   ensure
     ActiveSupport::Notifications.unsubscribe(subscriber)
   end
@@ -574,6 +598,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
   describe 'several processes storing at once on PostgreSQL' do
     let(:version_connection) { connection }
     # Not pg_stat_activity: a transaction sees one snapshot of it
+    let(:pause_before)        { /\ASELECT .*relname.*schema_versions/m } # Whether the table exists, the last question before the lock
     let(:waiting_connections) { 'SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))' }
 
     before do
@@ -595,6 +620,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
   # BSS_MYSQL_URL=mysql2://root:root@127.0.0.1:3306, with DB_ADAPTER=mysql2 and BUNDLE_GEMFILE=gemfiles/matrix.gemfile
   describe 'several processes storing at once on MySQL' do
     let(:version_connection) { BetterStructureSql.connection(BetterStructureSql::SchemaVersion) }
+    let(:pause_before)        { /\ASELECT .*schema_versions.* FOR UPDATE/ }
     let(:waiting_connections) { "SELECT count(*) FROM information_schema.innodb_trx WHERE trx_state = 'LOCK WAIT'" }
     let(:database)            { "bss_store_#{SecureRandom.hex(6)}" }
 

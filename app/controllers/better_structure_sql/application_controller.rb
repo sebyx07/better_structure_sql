@@ -129,9 +129,16 @@ module BetterStructureSql
     end
 
     def explain_missing_table(error)
-      raise error if BetterStructureSql.connection(SchemaVersion).table_exists?(SchemaVersion.table_name)
+      raise error unless missing_table?(error)
 
       render plain: MISSING_TABLE_MESSAGE, status: :service_unavailable
+    end
+
+    # PostgreSQL says what failed. It cannot be asked: in a transaction of the host it refuses everything after an error
+    def missing_table?(error)
+      return error.cause.is_a?(PG::UndefinedTable) if defined?(PG::Error) && error.cause.is_a?(PG::Error)
+
+      !BetterStructureSql.connection(SchemaVersion).table_exists?(SchemaVersion.table_name)
     end
   end
 end

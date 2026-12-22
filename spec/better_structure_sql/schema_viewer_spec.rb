@@ -10,25 +10,29 @@ RSpec.describe 'Outline of the schema viewer' do
 
   before { skip 'needs Node.js' unless system('node', '--version', out: File::NULL) }
 
-  # @return [Array<Array(String, String)>] Kind and name of every entry
+  # @return [Array<Array(String, String, String)>] Kind and name of every entry, and the name for the history page
   def outline(sql)
     output, status = Open3.capture2('node', stdin_data: <<~JS)
       const text = #{JSON.generate(sql)};
       const pane = { dataset: { format: 'sql' } };
       const lineAt = () => 1;
       #{lexer}
-      console.log(JSON.stringify(objects.map(({ kind, name }) => [kind, name])));
+      console.log(JSON.stringify(objects.map(({ kind, name, key }) => [kind, name, key])));
     JS
     raise "node: #{status}" unless status.success?
 
     JSON.parse(output)
   end
 
-  # The history link of an entry passes its kind and name on
+  def labels(sql)
+    outline(sql).map { |kind, name, _| [kind, name] }
+  end
+
+  # The history link of an entry passes its kind and key on
   def expect_history_of_each(sql, dialect)
     keys = BetterStructureSql::SchemaDiff.objects(BetterStructureSql::SchemaDiff.statements(sql, dialect), dialect).keys
     entries = outline(sql)
-    found = entries.map { |kind, name| keys.select { |key| key.object_type == kind && key.named?(name) } }
+    found = entries.map { |kind, _, name| keys.select { |key| key.object_type == kind && key.named?(name) } }
 
     expect(found).to eq(keys.zip)
   end
@@ -42,7 +46,7 @@ RSpec.describe 'Outline of the schema viewer' do
       CREATE DEFINER = 'report user'@'%' VIEW `quoted` AS SELECT 1;
     SQL
 
-    expect(outline(sql)).to eq([%w[view plain], %w[view merged], %w[view defined], %w[view reported], %w[view quoted]])
+    expect(labels(sql)).to eq([%w[view plain], %w[view merged], %w[view defined], %w[view reported], %w[view quoted]])
     expect_history_of_each(sql, :mysql)
   end
 
@@ -51,9 +55,11 @@ RSpec.describe 'Outline of the schema viewer' do
       CREATE TABLE "public.orders" (id bigint);
       CREATE TABLE public.orders (id bigint);
       CREATE TABLE "public"."public.items" (id bigint);
+      CREATE TABLE "sales.orders" (id bigint);
+      CREATE TABLE sales.orders (id bigint);
     SQL
 
-    expect(outline(sql)).to eq([%w[table public.orders], %w[table orders], %w[table public.items]])
+    expect(labels(sql)).to eq([%w[table public.orders], %w[table orders], %w[table public.items], %w[table sales.orders], %w[table sales.orders]])
     expect_history_of_each(sql, :postgresql)
   end
 
@@ -65,8 +71,8 @@ RSpec.describe 'Outline of the schema viewer' do
       CREATE FUNCTION "public"."total"(id bigint) RETURNS bigint LANGUAGE sql AS $$ SELECT 1 $$;
     SQL
 
-    expect(outline(sql)).to eq([%w[table a"b], %w[table ab], ['table', 'Order items'], %w[function total]])
+    expect(labels(sql)).to eq([%w[table a"b], %w[table ab], ['table', 'Order items'], %w[function total]])
     expect_history_of_each(sql, :postgresql)
-    expect(outline("CREATE TABLE `a``b` (id int);\n")).to eq([%w[table a`b]])
+    expect(labels("CREATE TABLE `a``b` (id int);\n")).to eq([%w[table a`b]])
   end
 end

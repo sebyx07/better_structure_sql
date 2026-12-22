@@ -141,6 +141,18 @@ module BetterStructureSql
       file_map
     end
 
+    # Read every file of a schema directory, while no dump writes to it
+    #
+    # @param base_path [Pathname, String] The base directory path
+    # @return [Hash<String, String>] Map of relative file path => content
+    def read_directory(base_path)
+      full_base_path = Rails.root.join(base_path).to_s
+      exclusively(full_base_path) do
+        paths = Dir.glob('**/*', base: full_base_path).select { |path| File.file?(File.join(full_base_path, path)) }
+        paths.index_with { |path| File.read(File.join(full_base_path, path)) }
+      end
+    end
+
     # Write the manifest file, or remove a leftover one when content is nil
     # @param base_path [String] The base directory path
     # @param content [String, nil] Manifest JSON

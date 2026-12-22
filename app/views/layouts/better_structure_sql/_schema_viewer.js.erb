@@ -110,17 +110,26 @@
   const tokens = [];
   const objects = [];
 
+  // The name to show, and the one the history page tells "a.b" from a.b by: with the quotes a reader needs, see
+  // SchemaDiff::ObjectKey. The schema goes first: a quoted name may begin with "public." itself
+  const readName = (quotedName) => {
+    const inSchema = quotedName.replace(/^(?:public|"public")\./, '');
+    const unquote = (write) => inSchema.replace(/"((?:[^"]|"")*)"|`((?:[^`]|``)*)`/g,
+      (_, double, back) => write(double?.replaceAll('""', '"') ?? back.replaceAll('``', '`')));
+    return {
+      name: unquote((bare) => bare),
+      key: unquote((bare) => (/^[\p{L}\p{M}\p{N}\p{Pc}$]+$/u.test(bare) ? bare : `"${bare.replaceAll('"', '""')}"`)),
+    };
+  };
+
   const addObject = (offset) => {
     language.object.lastIndex = offset;
     const [, kind, quotedName] = language.object.exec(text) ?? [];
     if (!kind) return;
 
-    // The schema first: a quoted name may begin with "public." itself
-    const name = quotedName
-      .replace(/^(?:public|"public")\./, '')
-      .replace(/"((?:[^"]|"")*)"|`((?:[^`]|``)*)`/g, (_, double, back) => double?.replaceAll('""', '"') ?? back.replaceAll('``', '`'));
+    const { name, key } = readName(quotedName);
     const label = kind.toLowerCase();
-    objects.push({ kind: label, name, line: lineAt(offset), search: `${label} ${name}`.toLowerCase() });
+    objects.push({ kind: label, name, key, line: lineAt(offset), search: `${label} ${name}`.toLowerCase() });
   };
 
   // A dollar-quoted body is code too, but it defines no objects and cannot leave its quotes
@@ -201,8 +210,8 @@
     link.setAttribute('aria-current', 'location');
     if (!viewer.dataset.historyUrl) return;
 
-    const { kind, name } = objects.find(({ line }) => line === currentLine);
-    historyLink.href = `${viewer.dataset.historyUrl}?${new URLSearchParams({ object_type: kind, name })}`;
+    const { kind, name, key } = objects.find(({ line }) => line === currentLine);
+    historyLink.href = `${viewer.dataset.historyUrl}?${new URLSearchParams({ object_type: kind, name: key })}`;
     historyLink.setAttribute('aria-label', `History of ${kind} ${name}`);
     link.after(historyLink);
   };

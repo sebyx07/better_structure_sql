@@ -148,6 +148,13 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
     BetterStructureSql::SchemaVersions.restore(version)
 
     expect(connection.views).to include('bss_restore_one', 'bss_restore_two')
+    connection.drop_table(:bss_restore_posts)
+
+    # The same text, but one file and one invalid statement
+    files = BetterStructureSql::ZipGenerator.read(version.zip_archive)
+    views = files.keys.grep(/30_custom/).sort.map { |name| files.delete(name) }
+    version.zip_archive = BetterStructureSql::ZipGenerator.create_from_file_map(**files, '30_custom/a.sql' => views.join("\n\n"))
+    expect { BetterStructureSql::SchemaVersions.restore(version) }.to raise_error(BetterStructureSql::SchemaVersionError, /holds other files than its text/)
   end
 
   it 'refuses a multi-file version whose archive is not its text before the purge, and says what to do with the text' do

@@ -740,6 +740,16 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
     end
   end
 
+  it 'explains it in a transaction of the host as well, in which PostgreSQL answers nothing after an error' do
+    connection = BetterStructureSql::SchemaVersion.connection
+    connection.transaction(requires_new: true) do
+      connection.rename_table(:better_structure_sql_schema_versions, :bss_hidden)
+      get :index
+      expect(response).to have_http_status(:service_unavailable)
+      raise ActiveRecord::Rollback
+    end
+  end
+
   it 'does not hide other database errors' do
     allow(BetterStructureSql::SchemaVersion).to receive(:count).and_raise(ActiveRecord::StatementInvalid, 'disk full')
     expect { get :index }.to raise_error(ActiveRecord::StatementInvalid, 'disk full')

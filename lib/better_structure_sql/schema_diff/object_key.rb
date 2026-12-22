@@ -98,10 +98,11 @@ module BetterStructureSql
       end
 
       # @param text [String] Name as a person types it: without the quotes it needs in SQL, the arguments of a
-      #   routine or the table of an index
+      #   routine or the table of an index. A name with a dot in it needs its quotes: a.b is b in the schema a
       # @return [Boolean] Whether the text names this object
       def named?(text)
-        [text, %("#{text.gsub('"', '""')}")].any? { |written| name == written || name.start_with?("#{written}(", "#{written} on ") }
+        spellings = text.match?(/\A[^"]*\.[^"]*\z/) ? [text] : [text, %("#{text.gsub('"', '""')}")]
+        spellings.any? { |written| name == written || name.start_with?("#{written}(", "#{written} on ") }
       end
 
       class << self

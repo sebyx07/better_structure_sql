@@ -260,21 +260,23 @@ module BetterStructureSql
       # Rack::ETag reads a whole body to compute the ETag, unless the response has this
       response.last_modified = version.created_at
 
-      self.response_body = content_chunks(version.id, first_slice)
+      self.response_body = content_chunks(version, first_slice)
     end
 
     # Reads content from the database one slice at a time, so a large schema
     # is never held in memory as a whole
-    def content_chunks(version_id, chunk)
+    def content_chunks(version, chunk)
       Enumerator.new do |yielder|
         position = 1
+        bytes_left = version.content_size
         loop do
           yielder << chunk unless chunk.empty?
-          break if chunk.length < MAX_MEMORY_SIZE
+          bytes_left -= chunk.bytesize
+          break if bytes_left <= 0 || chunk.length < MAX_MEMORY_SIZE
 
           position += MAX_MEMORY_SIZE
           # Deleted by retention meanwhile: a broken download, not a short file
-          chunk = content_slice(version_id, position) or raise ActiveRecord::RecordNotFound
+          chunk = content_slice(version.id, position) or raise ActiveRecord::RecordNotFound
         end
       end
     end
