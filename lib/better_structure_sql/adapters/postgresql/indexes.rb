@@ -166,8 +166,9 @@ module BetterStructureSql
         end
 
         def names_expression?(name, expression)
-          words = expression.scan(/"(?:[^"]|"")*"|[[:word:]$]+/).map { |word| word.delete_prefix('"').delete_suffix('"').gsub('""', '"') }
-          GENERIC_EXPRESSION_NAMES.include?(name) || words.any? { |word| word.casecmp?(name) }
+          return true if GENERIC_EXPRESSION_NAMES.include?(name)
+
+          expression.scan(/"((?:[^"]|"")*)"|([[:word:]$]+)/).any? { |quoted, word| quoted ? quoted.gsub('""', '"') == name : word.casecmp?(name) }
         end
 
         # Table, uniqueness and columns: what two indexes PostgreSQL considers a match have in common

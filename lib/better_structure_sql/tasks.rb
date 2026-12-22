@@ -174,7 +174,7 @@ module BetterStructureSql
       # The configuration describes the primary database. Another one keeps the schema path Rails
       # gives it (schema_dump in config/database.yml overrides it) and may run on another server.
       def configuration_for(db_config)
-        return BetterStructureSql.configuration if db_config.primary?
+        return BetterStructureSql.configuration if db_config.primary? && db_config.configuration_hash[:schema_dump] != false
 
         BetterStructureSql.configuration.dup.tap do |config|
           config.output_path = schema_path(db_config)

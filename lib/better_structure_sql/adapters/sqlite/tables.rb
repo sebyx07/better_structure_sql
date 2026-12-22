@@ -75,16 +75,25 @@ module BetterStructureSql
         # @return [Array<String>] Table names
         # @raise [IntrospectionError] If the database has virtual tables and SQLite cannot tell which tables are theirs
         def shadow_table_names(connection)
-          virtual_table = connection.select_value("SELECT name FROM sqlite_master WHERE type = 'table' AND rootpage = 0 ORDER BY name")
-          return [] unless virtual_table
+          virtual_tables = connection.select_rows("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND rootpage = 0 ORDER BY name")
+          return [] if virtual_tables.empty?
 
           unless version_at_least?(database_version, SHADOW_TABLES_VERSION)
             raise IntrospectionError,
-                  "Dumping the virtual table #{virtual_table} needs SQLite #{SHADOW_TABLES_VERSION} or newer, " \
+                  "Dumping the virtual table #{virtual_tables.first.first} needs SQLite #{SHADOW_TABLES_VERSION} or newer, " \
                   "this is #{database_version}. Upgrade the sqlite3 gem or the SQLite library it uses."
           end
 
-          connection.select_values(SHADOW_TABLES_SQL)
+          connection.select_values(SHADOW_TABLES_SQL) - content_tables(virtual_tables.map(&:last))
+        end
+
+        # The tables full text search indexes from outside: fts5(title, content='docs_content'). SQLite tells shadow
+        # tables by their names only, and takes this one for a part of a virtual table "docs".
+        #
+        # @param statements [Array<String>] CREATE VIRTUAL TABLE statements
+        # @return [Array<String>] Table names
+        def content_tables(statements)
+          statements.filter_map { |sql| sql[/\bcontent\s*=\s*(["'`]?)([^"'`,)]+)\1/i, 2]&.strip }
         end
 
         # Build a column hash from a COLUMNS_SQL row

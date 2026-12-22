@@ -13,6 +13,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS plain_fts USING fts5(subject, content UNINDEX
 CREATE VIRTUAL TABLE [contentless; (fts)] USING fts5(x, content='');
 CREATE VIRTUAL TABLE a_vocabulary USING fts5vocab('plain_fts', 'row');
 
+-- Named like a table that notes_index has of its own, but it holds what is indexed
+CREATE TABLE notes_index_content (id INTEGER PRIMARY KEY, body TEXT);
+CREATE INDEX notes_index_content_body ON notes_index_content (body);
+CREATE VIRTUAL TABLE notes_index USING fts5(body, content = "notes_index_content", content_rowid='id');
+
 -- Named like a table of plain_fts, but an ordinary one
 CREATE TABLE plain_fts_notes (id INTEGER PRIMARY KEY);
 CREATE INDEX plain_fts_notes_id ON plain_fts_notes (id);

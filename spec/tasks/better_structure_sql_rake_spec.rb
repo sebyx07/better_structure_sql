@@ -72,6 +72,14 @@ RSpec.describe 'better_structure_sql rake tasks' do
       )
       expect(Object.private_method_defined?(:format_bytes)).to be false
     end
+
+    it 'defines its tasks also when the application has added something to one of them before' do
+      Rake.application = Rake::Application.new
+      Rake::Task.define_task('db:schema:dump_better') { nil }
+      load rake_file
+
+      expect(Rake::Task.tasks.map { |task| [task.name, task.actions.size] }).to include(['db:schema:dump_better', 2], ['db:schema:load_better', 1])
+    end
   end
 
   describe 'db:schema:dump_better' do
@@ -150,8 +158,9 @@ RSpec.describe 'better_structure_sql rake tasks' do
 
   describe 'with several databases' do
     # Built configurations: Rails would merge DATABASE_URL into a plain hash
+    let(:primary_options) { {} }
     let(:databases) do
-      { primary: {}, animals: {}, cache: { schema_dump: false } }.map do |name, options|
+      { primary: primary_options, animals: {}, cache: { schema_dump: false } }.map do |name, options|
         ActiveRecord::DatabaseConfigurations::HashConfig.new(
           'test', name.to_s, { adapter: 'sqlite3', database: temp_dir.join("#{name}.sqlite3").to_s, **options }
         )
@@ -278,6 +287,14 @@ RSpec.describe 'better_structure_sql rake tasks' do
 
     it 'fails for a database configured without a schema file' do
       expect_failure(/\AError dumping schema: the cache database has no schema file: schema_dump is false/, 'db:schema:dump_better:cache')
+    end
+
+    context 'when that is the primary database' do
+      let(:primary_options) { { schema_dump: false } }
+
+      it 'fails as well: the configured path is not used' do
+        expect_failure(/\AError dumping schema: the primary database has no schema file: schema_dump is false/, 'db:schema:dump_better:primary')
+      end
     end
   end
 
