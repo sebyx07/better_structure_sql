@@ -9,7 +9,8 @@ module BetterStructureSql
     class TableMerge
       # A table has one of each. SQLite and MySQL accept the key next to the column, too
       ONCE = [/\bAUTO_INCREMENT\b/i, /\bPRIMARY\s+KEY\b/i].freeze
-      SEQUENCE = /\bSEQUENCE NAME (#{SchemaDiff::ObjectKey::NAME})/
+      # The name of an identity column's sequence, or something quoted that only looks like it
+      SEQUENCE = /#{SchemaDiff::ObjectKey::SINGLE_QUOTED}|\bSEQUENCE NAME (#{SchemaDiff::ObjectKey::NAME})|#{SchemaDiff::ObjectKey::QUOTED_IDENTIFIER}/
 
       # @param base [String] The statement both sides started from
       # @param ours [String]
@@ -59,7 +60,7 @@ module BetterStructureSql
         elements = order.filter_map { |key| merge_element(*@lists.versions(key)) }
         return if elements.include?(:conflict) || !columns.map(&:key).intersect?(elements.map(&:key))
 
-        return if elements.filter_map { |element| element.text.gsub(SchemaDiff::ObjectKey::SINGLE_QUOTED, '')[SEQUENCE, 1] }.uniq!
+        return if elements.flat_map { |element| element.text.scan(SEQUENCE).flatten.compact }.uniq!
 
         texts = elements.map { |element| @tables.first.unquoted(element.text) }
         elements if ONCE.none? { |pattern| texts.many? { |text| text.match?(pattern) } }

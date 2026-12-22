@@ -248,7 +248,7 @@ module BetterStructureSql
       def same_row_security
         ours, theirs = @own.map do |side|
           [*side.removed, *side.added, *side.changed.map(&:last)].each_with_object({}) do |entry, tables|
-            secured_tables(entry).each { |table| (tables[table] ||= []) << entry }
+            secured_tables(side, entry).each { |table| (tables[table] ||= []) << entry }
           end
         end
         (ours.keys & theirs.keys).each do |table|
@@ -258,10 +258,13 @@ module BetterStructureSql
 
       # The tables whose rows a statement can show or hide: a policy also does what the functions and views
       # in it do, and those they use, and it sees of another table what the policies there let through
-      def secured_tables(entry)
+      def secured_tables(side, entry)
         case entry.object.object_type
         when *ROW_SECURITY then [table_of(entry), *tables_secured_with(table_of(entry))].uniq
         when *QUERIES then tables_secured_with(Names.words_of(entry.object))
+        when 'table' # a generated column, for example
+          columns = side.new?(entry) ? [] : side.new_elements(entry).select(&:column?)
+          columns.flat_map { |column| tables_secured_with(table_of(entry) | Names.words(column.name)) }.uniq
         else []
         end
       end
@@ -271,17 +274,16 @@ module BetterStructureSql
         name.map { |word| policies.fetch(word, []) }.min_by(&:size).to_a.select { |_table, words| name <= words }.map(&:first).uniq
       end
 
-      # @return [Hash<String, Array<Array(Set, Set)>>] Word => table and words of the policies that hold it, or use a function or view that does
+      # @return [Hash<String, Array<Array(Set, Set)>>] Word => tables whose policies use it, directly or through others,
+      #   with all words of these policies
       def policies
-        @policies ||= [@lists.base, @lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, policies|
-          next unless entry.object.object_type == 'policy'
-
-          policy = [table_of(entry), with_used(Names.words(entry.text))]
-          policy.last.each { |word| (policies[word] ||= []) << policy }
+        @policies ||= queries.values.flatten(1).filter_map { |name, _words, policy| name if policy }.uniq.each_with_object({}) do |table, policies|
+          words = with_used(table.dup)
+          words.each { |word| (policies[word] ||= []) << [table, words] }
         end
       end
 
-      # The words of a statement, of all functions and views it uses, and of the policies of the tables it reads
+      # The words, and those of all functions and views with these names, of the policies of these tables, and so on
       def with_used(words)
         queue = words.to_a
         queue.each do |word|
@@ -290,13 +292,14 @@ module BetterStructureSql
         words
       end
 
-      # @return [Hash<String, Array<Array(Set, Set)>>] Word => name and words of the functions and views with that word in their name. A
-      #   policy goes by the name of its table
+      # @return [Hash<String, Array<Array(Set, Set, Boolean)>>] Word => name and words of the functions and views with that
+      #   word in their name, and of policies, which go by the name of their table
       def queries
         @queries ||= [@lists.base, @lists.ours, @lists.theirs].flat_map(&:values).each_with_object({}) do |entry, queries|
-          next unless [*QUERIES, 'policy'].include?(entry.object.object_type)
+          policy = entry.object.object_type == 'policy'
+          next unless policy || QUERIES.include?(entry.object.object_type)
 
-          query = [entry.object.object_type == 'policy' ? table_of(entry) : Names.words_of(entry.object), Names.words(entry.text)]
+          query = [policy ? table_of(entry) : Names.words_of(entry.object), Names.words(entry.text), policy]
           query.first.each { |word| (queries[word] ||= []) << query }
         end
       end

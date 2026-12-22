@@ -404,10 +404,10 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       let(:policy)    { %(CREATE POLICY "a" ON "public"."users"\n  USING ((SELECT public.gate()));) }
       let(:functions) { { 'one' => 'true', 'two' => 'true', 'gate' => 'public.one() AND public.two()' } }
 
-      def schema(policies: [policy], views: [], **changed)
+      def schema(policies: [policy], views: [], tables: users, **changed)
         bodies = functions.merge(changed.transform_keys(&:to_s)).sort
-        dump(functions: bodies.map { |name, body| function(name, '', body).sub('integer', 'boolean') }, tables: users, views:,
-             policies: ['ALTER TABLE "public"."users" ENABLE ROW LEVEL SECURITY;', *policies])
+        dump(functions: bodies.map { |name, body| function(name, '', body).sub('integer', 'boolean') }, tables:, views:,
+             policies: [*tables.map { |sql| "ALTER TABLE \"public\".#{sql[/"\w+"/]} ENABLE ROW LEVEL SECURITY;" }, *policies])
       end
 
       it 'is a conflict when one side adds the policy and the other one changes what it calls' do
@@ -429,17 +429,33 @@ RSpec.describe BetterStructureSql::SchemaMerge do
                         'view mine', 'policy a on users')
       end
 
-      it 'is a conflict when each side drops a guard, one of them on a table that a policy of the other table reads' do
-        reading = %(CREATE POLICY "b" ON "public"."users"\n  USING ((tenant IN ( SELECT mine.id FROM mine)));)
-        guard = %(CREATE POLICY "c" ON "public"."memberships"\n  AS RESTRICTIVE\n  USING ((tenant = 1));)
-        versions = [[guard, policy, reading], [guard, reading], [policy, reading]].map { |policies| schema(policies:, views: [view('mine', 'id FROM memberships')]) }
+      describe 'on several tables' do
+        let(:tables) { [table('memberships', '"tenant" integer', '"team" integer'), table('teams', '"id" integer', '"tenant" integer'), *users] }
+        let(:views)   { [%(CREATE OR REPLACE VIEW "mine" WITH (security_invoker=true) AS\n SELECT memberships.tenant FROM memberships;)] }
+        let(:reading) { %(CREATE POLICY "b" ON "public"."users"\n  USING ((tenant IN ( SELECT mine.tenant FROM mine)));) }
 
-        expect_conflict(*versions, 'policy c on memberships', 'policy a on users')
+        def guard(table) = %(CREATE POLICY "c" ON "public"."#{table}"\n  AS RESTRICTIVE\n  USING ((tenant = 1));)
 
-        teams = guard.gsub('memberships', 'teams')
-        through = %(CREATE POLICY "d" ON "public"."memberships"\n  USING ((team IN ( SELECT teams.id FROM teams)));)
-        versions = [[through, teams, policy, reading], [through, teams, reading], [through, policy, reading]].map { |policies| schema(policies:, views: [view('mine', 'id FROM memberships')]) }
-        expect_conflict(*versions, 'policy c on teams', 'policy a on users')
+        it 'is a conflict when each side drops a guard, one of them on a table that a policy of the other table reads' do
+          versions = [[guard('memberships'), policy, reading], [guard('memberships'), reading], [policy, reading]]
+
+          expect_conflict(*versions.map { |policies| schema(policies:, views:, tables:) }, 'policy c on memberships', 'policy a on users')
+        end
+
+        it 'follows the policies of the tables in between' do
+          through = %(CREATE POLICY "d" ON "public"."memberships"\n  USING ((team IN ( SELECT teams.id FROM teams)));)
+          versions = [[guard('teams'), policy, reading], [guard('teams'), reading], [policy, reading]]
+
+          expect_conflict(*versions.map { |policies| schema(policies: [through, *policies], views:, tables:) }, 'policy c on teams', 'policy a on users')
+        end
+      end
+
+      it 'is a conflict when one side changes a generated column that a policy reads, and the other one another policy' do
+        with_column = ->(expression) { [table('users', '"tenant" integer', %("allowed" boolean GENERATED ALWAYS AS (#{expression}) STORED))] }
+        reading = %(CREATE POLICY "b" ON "public"."users"\n  AS RESTRICTIVE\n  USING (allowed);)
+        versions = [[[policy, reading], 'tenant = 1'], [[policy, reading], 'true'], [[reading], 'tenant = 1']]
+
+        expect_conflict(*versions.map { |policies, expression| schema(policies:, tables: with_column[expression]) }, 'table users', 'policy a on users')
       end
     end
 
@@ -527,7 +543,7 @@ RSpec.describe BetterStructureSql::SchemaMerge do
     end
 
     it 'is a conflict for two columns of one table whose sequences have one name' do
-      columns = %w[a b].map { |name| %("#{name}" int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME "shared")) }
+      columns = %w[a' b].map { |name| %("#{name}" int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME "s'")) }
 
       expect_conflict(*[[], *columns.zip].map { |added| "#{table('t', '"id" int', *added)}\n" }, 'table t')
     end
