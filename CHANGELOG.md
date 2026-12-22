@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- The single-file and the multi-file dump render one list of sections (`SectionBuilder`); the adapters are split into one module per object type. Dump output is unchanged
+- The single-file and the multi-file dump render one list of sections (`SectionBuilder`); the adapters are split into one module per object type. Dump output is unchanged, but for a schema without tables: its single file no longer has an empty `-- Tables` heading
 
 ### Fixed
 - Multiple databases: identifiers are quoted for the database being dumped. They were quoted for the primary connection, so a MySQL database next to a PostgreSQL primary got double quotes
