@@ -94,6 +94,31 @@ RSpec.describe BetterStructureSql::Dumper do
     end
   end
 
+  describe 'objects the dump leaves out' do
+    let(:logger) { instance_spy(ActiveSupport::Logger) }
+
+    before do
+      config.enable_schema_versions = false
+      allow(Rails).to receive(:logger).and_return(logger)
+    end
+
+    it 'are named in one warning, without those that belong to the server' do
+      undumped = %w[publication grants publication operator].map { |type| { type:, name: 'x', reason: 'not dumped' } }
+      allow(dumper.adapter).to receive(:fetch_undumped_objects).and_return(undumped)
+
+      dumper.dump
+
+      expect(logger).to have_received(:warn)
+        .with('[BetterStructureSql] The dump leaves out: publication (2), operator (1). Details: rails db:schema:doctor').once
+    end
+
+    it 'cause no warning when there are none' do
+      dumper.dump
+
+      expect(logger).not_to have_received(:warn)
+    end
+  end
+
   describe 'the end of a file' do
     before { config.enable_schema_versions = false }
 

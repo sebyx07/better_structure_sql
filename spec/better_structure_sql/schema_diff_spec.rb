@@ -1,0 +1,654 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+
+RSpec.describe BetterStructureSql::SchemaDiff do
+  def diff(old_sql, new_sql, dialect: :postgresql)
+    described_class.new(old_sql, new_sql, dialect:)
+  end
+
+  def summary(diff)
+    diff.changes.map { |change| [change.action, change.object_type, change.name] }
+  end
+
+  # Object type and name the diff gives a statement
+  def subject_of(sql, dialect: :postgresql)
+    changes = diff('', sql, dialect:).changes
+    expect(changes.size).to eq(1)
+    [changes.first.object_type, changes.first.name]
+  end
+
+  let(:users) do
+    <<~SQL
+      CREATE TABLE IF NOT EXISTS "users" (
+        "id" bigint NOT NULL,
+        "name" text
+      );
+    SQL
+  end
+
+  describe '#changes' do
+    it 'reports added, removed and changed objects, sorted by type and name' do
+      old_sql = "CREATE TABLE b (id integer);\nCREATE TABLE a (id integer);\nCREATE INDEX i ON a (id);"
+      new_sql = "CREATE TABLE a (id bigint);\nCREATE TABLE c (id integer);\nCREATE INDEX i ON a (id);"
+
+      changes = diff(old_sql, new_sql).changes
+
+      expect(changes.map(&:to_h)).to eq(
+        [
+          { action: :changed, object_type: 'table', name: 'a', old_sql: 'CREATE TABLE a (id integer);', new_sql: 'CREATE TABLE a (id bigint);' },
+          { action: :removed, object_type: 'table', name: 'b', old_sql: 'CREATE TABLE b (id integer);', new_sql: nil },
+          { action: :added, object_type: 'table', name: 'c', old_sql: nil, new_sql: 'CREATE TABLE c (id integer);' }
+        ].map { |change| change.merge(dialect: :postgresql) }
+      )
+    end
+
+    it 'ignores the order of statements, section titles and blank lines' do
+      old_sql = "-- Tables\n#{users}\nCREATE TABLE a (id integer);"
+      new_sql = "CREATE TABLE a (id integer);\n\n\n#{users}"
+
+      expect(diff(old_sql, new_sql)).to be_empty
+    end
+
+    it 'keeps every copy of a repeated statement' do
+      set = 'SET search_path TO public;'
+
+      expect(summary(diff("#{set}\n#{set}", set))).to eq([[:removed, 'setting', 'search_path']])
+      expect(summary(diff(set, "#{set}\n#{set}"))).to eq([[:added, 'setting', 'search_path']])
+    end
+
+    it 'reports migration versions, not the INSERT that lists them' do
+      old_sql = %(INSERT INTO "schema_migrations" (version) VALUES\n('1'),\n('2'),\n('3')\nON CONFLICT DO NOTHING;)
+      new_sql = %(INSERT INTO "schema_migrations" (version) VALUES\n('1'),\n('3')\nON CONFLICT DO NOTHING;\n) +
+                %(INSERT INTO "schema_migrations" (version) VALUES\n('4')\nON CONFLICT DO NOTHING;)
+
+      expect(diff(old_sql, new_sql).changes.map(&:to_h)).to eq(
+        [
+          { action: :removed, object_type: 'migration', name: '2', old_sql: "('2')", new_sql: nil },
+          { action: :added, object_type: 'migration', name: '4', old_sql: nil, new_sql: "('4')" }
+        ].map { |change| change.merge(dialect: :postgresql) }
+      )
+    end
+
+    it 'finds no change when only the batches of the schema_migrations INSERT differ' do
+      one = "INSERT IGNORE INTO `schema_migrations` (version) VALUES\n('1'),\n('2')\n;"
+      two = "INSERT IGNORE INTO `schema_migrations` (version) VALUES\n('1')\n;\nINSERT IGNORE INTO `schema_migrations` (version) VALUES\n('2')\n;"
+
+      expect(diff(one, two, dialect: :mysql)).to be_empty
+    end
+
+    it 'finds a schema_migrations INSERT that lists the same versions and does not load' do
+      insert = %(INSERT INTO "schema_migrations" (version) VALUES\n('1'),\n('2')\nON CONFLICT DO NOTHING;)
+      broken = {
+        'conflict markers' => insert.sub("('1'),", "<<<<<<< HEAD\n('1'),\n=======").sub("('2')", ">>>>>>> theirs\n('2')"),
+        'the end cut off' => insert[/.*\('2'\)/m],
+        'a comma too many' => insert.sub("('2')", "('2'),"),
+        'a comma missing' => insert.sub("('1'),", "('1')")
+      }
+
+      broken.each { |damage, sql| expect([damage, *summary(diff(sql, insert))]).to eq([damage, [:changed, 'migration', 'schema_migrations']]) }
+      expect(diff(broken['a comma too many'], insert).to_s).to include("changed migration schema_migrations\n@@ -1,4 +1,4 @@\n", "\n-('2'),\n+('2')\n")
+    end
+
+    it 'shows a statement it does not know, named by its text' do
+      statement = "GRANT SELECT ON a TO #{'reader, ' * 20}writer;"
+      change = diff('', "#{statement}\nGRANT SELECT ON b TO reader;").changes.first
+
+      expect(change.to_h).to include(action: :added, object_type: 'statement', new_sql: statement)
+      expect(change.name).to start_with('GRANT SELECT ON a TO reader, ').and end_with('...')
+      expect(change.name.length).to eq(80)
+    end
+
+    it 'keeps unknown statements apart when only their ends differ' do
+      long = 'reader, ' * 20
+
+      expect(diff('', "GRANT SELECT ON a TO #{long}x;\nGRANT SELECT ON a TO #{long}y;").changes.size).to eq(2)
+    end
+
+    it 'keeps an overload apart from its siblings' do
+      add = ->(type) { "CREATE OR REPLACE FUNCTION public.add(a #{type}, b #{type})\n RETURNS #{type}\n LANGUAGE sql\nAS $function$ SELECT a + b $function$;" }
+
+      expect(summary(diff("#{add['integer']}\n#{add['numeric']}", "#{add['integer']}\n#{add['text']}"))).to eq(
+        [[:removed, 'function', 'add(a numeric, b numeric)'], [:added, 'function', 'add(a text, b text)']]
+      )
+    end
+
+    it 'treats a new default value as a change of the same function' do
+      function = ->(default) { "CREATE FUNCTION f(a text DEFAULT #{default}, b numeric DEFAULT round(1.5, 0)) RETURNS text LANGUAGE sql AS $$ SELECT a $$;" }
+
+      expect(summary(diff(function["'x, (y'::text"], function["'z'::text"]))).to eq([[:changed, 'function', 'f(a text, b numeric)']])
+    end
+  end
+
+  describe 'the firing order of triggers' do
+    def trigger(name, moment = 'BEFORE INSERT', table: 'users')
+      "CREATE TRIGGER #{name} #{moment} ON #{table} FOR EACH ROW BEGIN SELECT 1; END;"
+    end
+
+    def dump(*names)
+      names.map { |name| trigger(name) }.join("\n\n")
+    end
+
+    it 'is part of the schema where the dump decides it' do
+      %i[mysql sqlite].each do |dialect|
+        changed = diff(dump('a', 'b'), dump('b', 'a'), dialect:)
+
+        expect(changed.changes.map(&:to_h)).to eq(
+          [{ action: :changed, object_type: 'trigger order', name: 'BEFORE INSERT on users', old_sql: "a\nb", new_sql: "b\na", dialect: }]
+        )
+        expect(changed.to_s).to eq("Schema changes: 1 changed\n\nchanged trigger order BEFORE INSERT on users\n@@ -1,2 +1,2 @@\n-a\n b\n+a")
+      end
+    end
+
+    it 'does not matter on PostgreSQL, which fires triggers by name' do
+      expect(diff(dump('a', 'b'), dump('b', 'a'))).to be_empty
+    end
+
+    it 'only matters among triggers of the same table, timing and event' do
+      triggers = [trigger('a'), trigger('b', 'AFTER INSERT'), trigger('c', 'BEFORE UPDATE'), trigger('d', table: 'posts')]
+
+      %i[mysql sqlite].each { |dialect| expect(diff(triggers.join("\n"), triggers.reverse.join("\n"), dialect:)).to be_empty }
+    end
+
+    it 'does not change when a trigger is added, removed or changed' do
+      expect(summary(diff(dump('a', 'b'), dump('c', 'a', 'd', 'b'), dialect: :mysql))).to eq([[:added, 'trigger', 'c on users'], [:added, 'trigger', 'd on users']])
+      expect(summary(diff(dump('a', 'b', 'c'), dump('a', 'c'), dialect: :mysql))).to eq([[:removed, 'trigger', 'b on users']])
+      expect(summary(diff(dump('a', 'b'), dump('a', 'b').sub('SELECT 1', 'SELECT 2'), dialect: :mysql))).to eq([[:changed, 'trigger', 'a on users']])
+    end
+
+    it 'is found in spite of comments, quotes, defaults, column lists, several events and session settings' do
+      sqlite = ['CREATE TRIGGER "a" /* AFTER */ UPDATE OF "insert", x ON [users] BEGIN SELECT 1; END;', 'CREATE TRIGGER IF NOT EXISTS b BEFORE UPDATE ON Users BEGIN SELECT 1; END;']
+      expect(summary(diff(sqlite.join("\n"), sqlite.reverse.join("\n"), dialect: :sqlite))).to eq([[:changed, 'trigger order', 'BEFORE UPDATE on users']])
+
+      mariadb = [trigger('`a`', 'AFTER INSERT OR DELETE'), "SET @saved_sql_mode = @@sql_mode, sql_mode = '';\n#{trigger('`b`', 'AFTER DELETE')}\nSET sql_mode = @saved_sql_mode;"]
+      expect(summary(diff(mariadb.join("\n"), mariadb.reverse.join("\n"), dialect: :mysql))).to eq([[:changed, 'trigger order', 'AFTER DELETE on users']])
+    end
+  end
+
+  describe 'statements with session settings of their own' do
+    def routine(body, mode)
+      "SET @saved_collation_connection = @@collation_connection, @saved_sql_mode = @@sql_mode, collation_connection = 'latin1_swedish_ci', sql_mode = '#{mode}';\n" \
+        "CREATE PROCEDURE `p`() SELECT #{body};\nSET collation_connection = @saved_collation_connection, sql_mode = @saved_sql_mode;"
+    end
+
+    it 'are one object with the settings' do
+      changes = diff(routine(1, 'ANSI'), routine(1, 'TRADITIONAL'), dialect: :mysql).changes
+
+      expect(changes.map(&:to_h)).to eq(
+        [{ action: :changed, object_type: 'procedure', name: 'p', old_sql: routine(1, 'ANSI'), new_sql: routine(1, 'TRADITIONAL'), dialect: :mysql }]
+      )
+      expect(summary(diff('', routine(1, 'ANSI'), dialect: :mysql))).to eq([[:added, 'procedure', 'p']])
+      expect(summary(diff("CREATE PROCEDURE `p`() SELECT 1;\n#{routine(1, 'ANSI').gsub('`p`', '`q`')}", routine(2, 'ANSI'), dialect: :mysql)))
+        .to eq([[:changed, 'procedure', 'p'], [:removed, 'procedure', 'q']])
+    end
+
+    it 'still show the columns a table lost' do
+      table = ->(columns) { "SET @saved_x = @@x, x = 'ON';\nCREATE TABLE `t` (\n#{columns}\n);\nSET x = @saved_x;" }
+
+      expect(diff(table["  `a` int,\n  `b` int"], table['  `a` int'], dialect: :mysql).changes.flat_map(&:risks).map(&:reason)).to eq(['drops column `b`'])
+    end
+  end
+
+  describe 'naming of objects' do
+    {
+      'SET client_encoding = \'UTF8\';' => %w[setting client_encoding],
+      'SET search_path TO "$user", public;' => %w[setting search_path],
+      'CREATE SCHEMA IF NOT EXISTS "ext";' => %w[schema ext],
+      'CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA "ext";' => ['extension', '"uuid-ossp"'],
+      %q(CREATE COLLATION "ci" (provider = icu, locale = 'und');) => %w[collation ci],
+      %q(CREATE TYPE "status" AS ENUM ('a', 'b');) => %w[type status],
+      'CREATE DOMAIN "email" AS text NOT NULL;' => %w[domain email],
+      'CREATE TEXT SEARCH CONFIGURATION "en" (PARSER = "default");' => ['text search configuration', 'en'],
+      'ALTER TEXT SEARCH CONFIGURATION "en" ADD MAPPING FOR word, asciiword WITH english_stem;' => ['text search mapping', 'word, asciiword on en'],
+      'CREATE SEQUENCE IF NOT EXISTS "users_id_seq" START WITH 1;' => %w[sequence users_id_seq],
+      'ALTER SEQUENCE "users_id_seq" OWNED BY "users"."id";' => ['sequence owner', 'users_id_seq'],
+      'ALTER SEQUENCE "users_id_seq" AS bigint START WITH 1 RESTART;' => ['sequence type', 'users_id_seq'],
+      'CREATE UNLOGGED TABLE IF NOT EXISTS "Users" (id integer);' => %w[table Users],
+      'CREATE TABLE IF NOT EXISTS "a.b" (id integer);' => ['table', '"a.b"'],
+      'CREATE UNIQUE INDEX "i" ON ONLY public."Users" USING btree (id);' => ['index', 'i on Users'],
+      'CREATE STATISTICS public.stats (ndistinct) ON a, b FROM t;' => %w[statistics stats],
+      'ALTER TABLE "orders" ADD CONSTRAINT "fk" FOREIGN KEY (a) REFERENCES b(id);' => ['foreign key', 'fk on orders'],
+      'ALTER TABLE "orders" ADD CONSTRAINT "positive" CHECK (a > 0) NOT VALID;' => ['constraint', 'positive on orders'],
+      'ALTER DOMAIN "email" ADD CONSTRAINT "at" CHECK (VALUE ~ \'@\') NOT VALID;' => ['constraint', 'at on email'],
+      'ALTER TABLE ONLY "orders" REPLICA IDENTITY USING INDEX "i";' => ['table setting', 'orders REPLICA IDENTITY'],
+      'ALTER TABLE "orders" CLUSTER ON "i";' => ['table setting', 'orders CLUSTER'],
+      'ALTER TABLE ONLY "orders" ALTER COLUMN "status" SET STATISTICS 500;' => ['table setting', 'orders.status STATISTICS'],
+      'ALTER TABLE ONLY "orders" ALTER COLUMN "status" SET (n_distinct=5);' => ['table setting', 'orders.status OPTIONS'],
+      'ALTER TABLE ONLY "orders" ALTER COLUMN "status" SET NOT NULL;' => ['table setting', 'orders.status NOT NULL'],
+      'ALTER TABLE ONLY "orders" ALTER COLUMN "status" SET DEFAULT 1;' => ['table setting', 'orders.status DEFAULT'],
+      'ALTER TABLE ONLY "orders" ALTER COLUMN "status" DROP DEFAULT;' => ['table setting', 'orders.status DEFAULT'],
+      'ALTER TABLE ONLY "orders" ALTER COLUMN "id" ADD GENERATED ALWAYS AS IDENTITY (START WITH 40);' => ['table setting', 'orders.id IDENTITY'],
+      'ALTER TABLE ONLY "parts" ATTACH PARTITION "parts_1" FOR VALUES IN (1);' => ['partition', 'parts_1 on parts'],
+      'CREATE AGGREGATE "total"(integer) (SFUNC = int4pl, STYPE = integer);' => ['aggregate', 'total(integer)'],
+      'CREATE DEFAULT CONVERSION "c" FOR \'UTF8\' TO \'LATIN1\' FROM f;' => %w[conversion c],
+      'ALTER INDEX "i" ALTER COLUMN 2 SET STATISTICS 500;' => ['index setting', 'i.2 STATISTICS'],
+      'CREATE OR REPLACE VIEW "v" AS SELECT 1;' => %w[view v],
+      'CREATE MATERIALIZED VIEW IF NOT EXISTS "mv" AS SELECT 1;' => ['materialized view', 'mv'],
+      'CREATE PROCEDURE public.reset(IN p_user bigint) LANGUAGE sql AS $$ SELECT 1 $$;' => ['procedure', 'reset(IN p_user bigint)'],
+      'CREATE CONSTRAINT TRIGGER t AFTER UPDATE OF "a on b", c ON public.orders FOR EACH ROW EXECUTE FUNCTION f();' => ['trigger', 't on orders'],
+      'ALTER TABLE ONLY "public"."orders" ENABLE REPLICA TRIGGER "t";' => ['trigger firing mode', 't on orders'],
+      'CREATE RULE r AS ON INSERT TO public.orders DO INSTEAD NOTHING;' => ['rule', 'r on orders'],
+      'ALTER TABLE "orders" ENABLE ROW LEVEL SECURITY;' => ['row level security', 'orders'],
+      'ALTER TABLE "orders" FORCE ROW LEVEL SECURITY;' => ['forced row level security', 'orders'],
+      'CREATE POLICY "p" ON "orders" TO admin USING (true);' => ['policy', 'p on orders'],
+      'COMMENT ON TABLE "Users" IS \'x\';' => ['comment', 'table Users'],
+      'COMMENT ON COLUMN "Users"."a IS b" IS \'x\';' => ['comment', 'column Users."a IS b"'],
+      'COMMENT ON FUNCTION add(a integer) IS \'x\';' => ['comment', 'function add(a integer)'],
+      'COMMENT ON TRIGGER "t" ON "orders" IS \'x\';' => ['comment', 'trigger t ON orders'],
+      'COMMENT ON MATERIALIZED VIEW "mv" IS \'x\';' => ['comment', 'materialized view mv']
+    }.each do |sql, (object_type, name)|
+      it "names #{sql}" do
+        expect(subject_of(sql)).to eq([object_type, name])
+      end
+    end
+
+    {
+      'CREATE FULLTEXT INDEX `ft` ON `accounts` (`bio`);' => ['index', 'ft on accounts'],
+      'CREATE VECTOR INDEX `vi` ON `accounts` (`v`);' => ['index', 'vi on accounts'],
+      'CREATE PROCEDURE `p`(IN x INT) SELECT x;' => %w[procedure p],
+      'CREATE ALGORITHM=MERGE DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v` AS select 1;' => %w[view v],
+      'CREATE TRIGGER `t` BEFORE INSERT ON `accounts` FOR EACH ROW SET NEW.a = 1;' => ['trigger', 't on accounts'],
+      "CREATE TRIGGER /* c1; */ `t` -- it's c2;\n  BEFORE /* on x */ INSERT ON accounts FOR EACH ROW SET NEW.a = 1;" => ['trigger', 't on accounts'],
+      'CREATE AGGREGATE FUNCTION `total`(x INT) RETURNS int BEGIN RETURN 1; END;' => %w[function total],
+      "SET @saved_sql_mode = @@sql_mode, sql_mode = 'ORACLE';\nCREATE PACKAGE BODY `pkg` AS PROCEDURE p AS BEGIN SELECT 1; END; END;\nSET sql_mode = @saved_sql_mode;" => ['package body', 'pkg'],
+      'CREATE EVENT `nightly` ON SCHEDULE EVERY 1 DAY DO DELETE FROM logs;' => %w[event nightly],
+      'ALTER TABLE `users` COMMENT \'people\';' => ['comment', 'table users']
+    }.each do |sql, (object_type, name)|
+      it "names #{sql} on MySQL" do
+        expect(subject_of(sql, dialect: :mysql)).to eq([object_type, name])
+      end
+    end
+
+    {
+      'PRAGMA user_version = 3;' => %w[pragma user_version],
+      'CREATE VIRTUAL TABLE docs USING fts5(body);' => %w[table docs],
+      'CREATE TABLE [users] (id integer);' => %w[table users],
+      'CREATE TABLE [my users] (id integer);' => ['table', '"my users"'],
+      'CREATE TABLE `my users` (id integer);' => ['table', '"my users"'],
+      'CREATE TRIGGER trg AFTER INSERT ON users BEGIN SELECT 1; END;' => ['trigger', 'trg on users']
+    }.each do |sql, (object_type, name)|
+      it "names #{sql} on SQLite" do
+        expect(subject_of(sql, dialect: :sqlite)).to eq([object_type, name])
+      end
+    end
+  end
+
+  describe '#to_s' do
+    it 'says so when nothing changed' do
+      expect(diff(users, users).to_s).to eq('No schema changes')
+    end
+
+    it 'prints a summary, then every object with its line diff' do
+      old_sql = "#{users}\nCREATE INDEX i ON users (id);\nINSERT INTO \"schema_migrations\" (version) VALUES\n('1')\nON CONFLICT DO NOTHING;"
+      new_sql = <<~SQL
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" bigint NOT NULL,
+          "name" text,
+          "age" integer
+        );
+        CREATE VIEW v AS
+        SELECT 1;
+        INSERT INTO "schema_migrations" (version) VALUES
+        ('1'),
+        ('2')
+        ON CONFLICT DO NOTHING;
+      SQL
+
+      expect(diff(old_sql, new_sql).to_s).to eq(<<~TEXT.chomp)
+        Schema changes: 2 added, 1 changed, 1 removed
+
+        removed index i on users
+        -CREATE INDEX i ON users (id);
+
+        added migration 2
+
+        changed table users
+        @@ -1,4 +1,5 @@
+         CREATE TABLE IF NOT EXISTS "users" (
+           "id" bigint NOT NULL,
+           "name" text,
+        +  "age" integer
+         );
+
+        added view v
+        +CREATE VIEW v AS
+        +SELECT 1;
+      TEXT
+    end
+
+    it 'counts and prints what is destructive and what weakens security' do
+      old_sql = 'CREATE TABLE a (id integer, b text);CREATE TABLE c (id integer);ALTER TABLE c ENABLE ROW LEVEL SECURITY;'
+      new_sql = 'CREATE TABLE a (id smallint);'
+
+      expect(diff(old_sql, new_sql).to_s).to eq(<<~TEXT.chomp)
+        Schema changes: 1 changed, 2 removed (2 destructive, 1 security)
+
+        removed row level security c
+        ! security: switches row level security off
+        -ALTER TABLE c ENABLE ROW LEVEL SECURITY;
+
+        changed table a
+        ! destructive: changes column id from integer to smallint
+        ! destructive: drops column b
+        @@ -1,4 +1,3 @@
+         CREATE TABLE a (
+        -  id integer,
+        -  b text
+        +  id smallint
+         );
+
+        removed table c
+        ! destructive: drops the table and its rows
+        -CREATE TABLE c (id integer);
+      TEXT
+    end
+  end
+
+  describe 'Change#hunks' do
+    def hunks(old_sql, new_sql, **)
+      diff(old_sql, new_sql, **).changes.first.hunks
+    end
+
+    def text(hunk)
+      hunk.lines.map { |line| [line.kind, line.line] }
+    end
+
+    def function(*body)
+      "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$\n#{body.join("\n")}\n$$;"
+    end
+
+    it 'keeps three lines of context and splits distant changes' do
+      lines = (1..30).map { |number| "line #{number}" }
+      changed = lines.dup
+      changed[4] = 'changed 5'
+      changed.insert(20, 'inserted')
+
+      first, second = hunks(function(*lines), function(*changed))
+
+      expect(first.header).to eq('@@ -3,7 +3,7 @@')
+      expect(text(first)).to eq(
+        [
+          [:context, 'line 2'], [:context, 'line 3'], [:context, 'line 4'],
+          [:removed, 'line 5'], [:added, 'changed 5'],
+          [:context, 'line 6'], [:context, 'line 7'], [:context, 'line 8']
+        ]
+      )
+      expect(second.header).to eq('@@ -19,6 +19,7 @@')
+      expect(text(second).map(&:first)).to eq(%i[context context context added context context context])
+    end
+
+    it 'joins changes whose contexts touch' do
+      lines = (1..20).map { |number| "line #{number}" }
+      near = lines.dup.tap { |copy| copy[5] = copy[12] = 'x' }
+      far = lines.dup.tap { |copy| copy[5] = copy[13] = 'x' }
+
+      expect(hunks(function(*lines), function(*near)).size).to eq(1)
+      expect(hunks(function(*lines), function(*far)).size).to eq(2)
+    end
+
+    it 'finds the shortest difference between moved and edited lines' do
+      expect(text(hunks(function(*%w[a b c a b b a]), function(*%w[c b a b a c])).first).drop(1)).to eq(
+        [
+          [:removed, 'a'], [:removed, 'b'], [:context, 'c'], [:added, 'b'], [:context, 'a'],
+          [:context, 'b'], [:removed, 'b'], [:context, 'a'], [:added, 'c'], [:context, '$$;']
+        ]
+      )
+    end
+
+    it 'does not report the comma a column gains when another one follows it' do
+      table = ->(*columns) { "CREATE TABLE t (\n#{columns.map { |column| "  #{column}" }.join(",\n")}\n);" }
+
+      hunk = hunks(table['a int', 'b int'], table['a int', 'b int', 'c int']).first
+
+      expect(text(hunk)).to eq(
+        [[:context, 'CREATE TABLE t ('], [:context, '  a int,'], [:context, '  b int,'], [:added, '  c int'], [:context, ');']]
+      )
+    end
+
+    it 'reports a comma when it is the only difference' do
+      hunk = hunks("CREATE TABLE t (\na text DEFAULT 'x,\ny');", "CREATE TABLE t (\na text DEFAULT 'x\ny');").first
+
+      expect(text(hunk)).to include([:removed, "a text DEFAULT 'x,"], [:added, "a text DEFAULT 'x"])
+    end
+
+    it 'breaks a table SQLite stores on one line into its columns' do
+      old_sql = %q[CREATE TABLE "t" ("id" integer PRIMARY KEY, "note" varchar DEFAULT 'a, (b', "price" decimal(10,2)) STRICT;]
+      new_sql = %q[CREATE TABLE "t" ("id" integer PRIMARY KEY, "note" varchar DEFAULT 'a, (b', "price" decimal(12,2), "x" text) STRICT;]
+
+      expect(text(hunks(old_sql, new_sql, dialect: :sqlite).first)).to eq(
+        [
+          [:context, 'CREATE TABLE "t" ('],
+          [:context, '  "id" integer PRIMARY KEY,'],
+          [:context, %q[  "note" varchar DEFAULT 'a, (b',]],
+          [:removed, '  "price" decimal(10,2)'],
+          [:added, '  "price" decimal(12,2),'],
+          [:added, '  "x" text'],
+          [:context, ') STRICT;']
+        ]
+      )
+    end
+  end
+
+  describe 'Change#risks' do
+    def risks(old_sql, new_sql, **)
+      diff(old_sql, new_sql, **).changes.flat_map(&:risks).map(&:to_s)
+    end
+
+    def column_risks(old_type, new_type, dialect: :postgresql)
+      risks("CREATE TABLE t (c #{old_type});", "CREATE TABLE t (c #{new_type});", dialect:)
+    end
+
+    it 'flags dropping what holds data' do
+      expect(risks('CREATE TABLE t (a int);', '')).to eq(['destructive: drops the table and its rows'])
+      expect(risks('CREATE SEQUENCE s;', '')).to eq(['destructive: drops the sequence and its current value'])
+      expect(diff('CREATE TABLE t (a int);', '').changes.first).to be_destructive
+    end
+
+    it 'flags row level security that goes away, without calling it destructive' do
+      expect(risks('CREATE POLICY p ON t USING (true);', '')).to eq(['security: drops a row level security policy'])
+      expect(risks('ALTER TABLE t ENABLE ROW LEVEL SECURITY;', '')).to eq(['security: switches row level security off'])
+      expect(risks('ALTER TABLE t FORCE ROW LEVEL SECURITY;', '')).to eq(['security: exempts the table owner from row level security'])
+      expect(diff('CREATE POLICY p ON t USING (true);', '').changes.first).not_to be_destructive
+    end
+
+    it 'flags a changed policy: its text does not tell whether it lets more rows through' do
+      expect(risks('CREATE POLICY p ON t USING (owner = CURRENT_USER);', 'CREATE POLICY p ON t USING (true);'))
+        .to eq(['security: changes who can see or write which rows'])
+      expect(risks('', 'CREATE POLICY p ON t USING (true);')).to be_empty
+    end
+
+    it 'does not flag what the schema alone recreates' do
+      expect(risks("CREATE INDEX i ON t (a);CREATE VIEW v AS SELECT 1;ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0);CREATE TYPE e AS ENUM ('a');", '')).to be_empty
+      expect(risks('', 'CREATE TABLE t (a int);')).to be_empty
+    end
+
+    it 'flags a PostgreSQL enum that lost values, not one that gained some' do
+      old_sql = "CREATE TYPE public.state AS ENUM ('new', 'on hold, paid', 'done');"
+      new_sql = "CREATE TYPE public.state AS ENUM ('new', 'done', 'gone');"
+
+      expect(risks(old_sql, new_sql)).to eq(["destructive: removes enum value 'on hold, paid'"])
+      expect(risks("CREATE TYPE state AS ENUM ('new');", new_sql)).to be_empty
+      expect(risks('CREATE TYPE pair AS (a text, b text);', 'CREATE TYPE pair AS (a text);')).to be_empty
+    end
+
+    it 'flags dropped columns and NOT NULL on an existing one' do
+      old_sql = %q(CREATE TABLE t ("a" int, "b" numeric(10,2) DEFAULT 1.5, c text DEFAULT 'NOT NULL, x int', d text NOT NULL, PRIMARY KEY (a), CHECK (d IS NOT NULL));)
+      new_sql = 'CREATE TABLE t ("a" int, c text NOT NULL, d text NOT NULL, e int NOT NULL);'
+
+      expect(risks(old_sql, new_sql)).to eq(['destructive: drops column "b"', 'destructive: makes column c NOT NULL: fails if it holds a NULL'])
+    end
+
+    it 'does not flag a dropped generated column, nor a table that became a partition' do
+      expect(risks('CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a * 2) STORED);', 'CREATE TABLE t (a int);')).to be_empty
+      expect(risks('CREATE TABLE t (a int);', 'CREATE TABLE t PARTITION OF p DEFAULT;')).to be_empty
+    end
+
+    {
+      'bigint' => 'integer', 'varchar(50)' => 'varchar(20)', 'text' => 'varchar(20)', 'varchar' => 'varchar(20)', 'varchar(20)' => 'char(10)',
+      'numeric(10,2)' => 'numeric(8,2)', 'numeric' => 'numeric(8,2)', 'numeric(10,4)' => 'numeric(8,2)', 'numeric(10,2) NOT NULL' => 'integer NOT NULL',
+      'double precision' => 'real', 'timestamp(6)' => 'timestamp(0)', 'timestamptz' => 'date', 'timestamp' => 'timestamp(3)',
+      'varchar(50)[]' => 'varchar(20)[]', 'bit(8)' => 'bit(4)'
+    }.each do |old_type, new_type|
+      it "flags #{old_type} to #{new_type}, not the way back" do
+        types = [old_type, new_type].map { |type| type.delete_suffix(' NOT NULL') }
+
+        expect(column_risks(old_type, new_type)).to eq(["destructive: changes column c from #{types.join(' to ')}"])
+        expect(column_risks(new_type, old_type)).to be_empty
+      end
+    end
+
+    {
+      'int unsigned' => 'int', 'int' => 'bigint unsigned', 'longtext' => 'text', 'text' => 'varchar(255)', 'datetime(6)' => 'datetime',
+      "enum('a','b')" => "enum('a')", "enum('do not ship','done')" => "enum('do not ship')", 'mediumint(8)' => 'smallint(6)', 'varbinary(20)' => 'binary(10)'
+    }.each do |old_type, new_type|
+      it "flags #{old_type} to #{new_type} on MySQL" do
+        expect(column_risks(old_type, new_type, dialect: :mysql)).to eq(["destructive: changes column c from #{old_type} to #{new_type}"])
+      end
+    end
+
+    it 'reads columns past quotes, commas and parentheses in strings and comments' do
+      old_sql = "CREATE TABLE t (a int, -- it's a, (comment\n b text DEFAULT 'x), y', /* c int, */ d int, e int);"
+
+      expect(risks(old_sql, 'CREATE TABLE t (a int, e int);', dialect: :sqlite)).to eq(['destructive: drops column b', 'destructive: drops column d'])
+      expect(risks("CREATE TABLE t (`a` varchar(9) DEFAULT 'it\\'s, (', `b` int, `c` int);", 'CREATE TABLE t (`a` int, `c` int);', dialect: :mysql))
+        .to eq(['destructive: drops column `b`'])
+    end
+
+    it 'knows a column from a table constraint by what the database reserves' do
+      settings = 'CREATE TABLE settings (id INTEGER, key TEXT, period TEXT, like TEXT, index_x TEXT, UNIQUE (id));'
+
+      expect(risks(settings, 'CREATE TABLE settings (id INTEGER, index_x TEXT);', dialect: :sqlite))
+        .to eq(['destructive: drops column key', 'destructive: drops column period', 'destructive: drops column like'])
+      expect(risks("CREATE TABLE t (\n  `a` int,\n  KEY `i` (`a`),\n  PERIOD FOR `p` (`b`, `c`)\n);", "CREATE TABLE t (\n  `a` int\n);", dialect: :mysql)).to be_empty
+      expect(risks('CREATE TABLE t (a int, period text, EXCLUDE USING gist (a WITH =), LIKE o);', 'CREATE TABLE t (a int);'))
+        .to eq(['destructive: drops column period'])
+    end
+
+    it 'compares column names without their quotes, and without their case where the database ignores it' do
+      expect(risks('CREATE TABLE u ("a" int, `b` text, [c d] text);', 'CREATE TABLE u (a int, B text, "c d" text);', dialect: :sqlite)).to be_empty
+      expect(risks('CREATE TABLE u (`a` int, `b` text);', 'CREATE TABLE u (`A` int, `b` text);', dialect: :mysql)).to be_empty
+      expect(risks('CREATE TABLE u ("a" int, "b" text);', 'CREATE TABLE u (A int, "B" text);')).to eq(['destructive: drops column "b"'])
+      expect(risks('CREATE TABLE u ("a" varchar(9));', 'CREATE TABLE u (a varchar(5));'))
+        .to eq(['destructive: changes column "a" from varchar(9) to varchar(5)'])
+    end
+
+    it 'measures an exact number against the range and the digits of the new type' do
+      lossless = { 'numeric(5,0)' => %w[bigint integer numeric(7,2)], 'numeric(18)' => %w[bigint], 'numeric(5,2)' => ['double precision', 'real'],
+                   'numeric(15,2)' => ['double precision'], 'numeric(3,-2)' => %w[integer] }
+      lossy = { 'numeric(5,0)' => %w[smallint], 'numeric(19,0)' => %w[bigint], 'numeric(5,1)' => %w[bigint], 'numeric' => ['bigint', 'double precision'],
+                'numeric(16,2)' => ['double precision'], 'numeric(7,2)' => %w[real], 'numeric(3,-2)' => %w[smallint] }
+
+      lossless.each { |old_type, new_types| new_types.each { |new_type| expect([old_type, new_type, column_risks(old_type, new_type)]).to eq([old_type, new_type, []]) } }
+      lossy.each { |old_type, new_types| new_types.each { |new_type| expect(column_risks(old_type, new_type)).to eq(["destructive: changes column c from #{old_type} to #{new_type}"]) } }
+      expect(column_risks('decimal(3,0) unsigned', 'smallint unsigned', dialect: :mysql)).to be_empty
+      expect(column_risks('decimal(3,0)', 'smallint unsigned', dialect: :mysql)).to eq(['destructive: changes column c from decimal(3,0) to smallint unsigned'])
+    end
+
+    it 'does not judge a change it knows nothing about' do
+      expect(column_risks('text', 'integer')).to be_empty
+      expect(column_risks('jsonb', 'json')).to be_empty
+      expect(column_risks('varchar(50)[]', 'varchar(20)')).to be_empty
+      expect(column_risks('int unsigned', 'bigint', dialect: :mysql)).to be_empty
+      expect(column_risks('int(11)', 'int', dialect: :mysql)).to be_empty
+      expect(column_risks("enum('a')", "enum('a','b')", dialect: :mysql)).to be_empty
+    end
+
+    it 'does not flag types SQLite does not enforce' do
+      expect(column_risks('varchar(50)', 'varchar(20)', dialect: :sqlite)).to be_empty
+    end
+  end
+
+  describe BetterStructureSql::SchemaDiff::ObjectKey do
+    it 'works as a Hash key' do
+      first, second = ['CREATE TABLE "a" (id int);', 'create table if not exists a (id bigint);'].map { |sql| described_class.of(sql, :postgresql) }
+
+      expect({ first => 1 }[second]).to eq(1)
+      expect(first).to have_attributes(object_type: 'table', name: 'a', unknown?: false, migrations?: false)
+    end
+
+    it 'recognises the schema_migrations INSERT and unknown statements' do
+      expect(described_class.of("INSERT INTO `schema_migrations` (version) VALUES
+('1');", :mysql)).to be_migrations
+      expect(described_class.of("GRANT ALL
+  ON a TO b;", :postgresql)).to have_attributes(unknown?: true, name: 'GRANT ALL ON a TO b;')
+    end
+
+    it 'is named by a routine without its arguments and an index without its table' do
+      function = described_class.of('CREATE FUNCTION add(a integer) RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;', :postgresql)
+      index = described_class.of('CREATE INDEX i ON t (a);', :postgresql)
+
+      expect([function.named?('add'), function.named?('add(a integer)'), function.named?('ad')]).to eq([true, true, false])
+      expect([index.named?('i'), index.named?('i on t'), index.named?('t')]).to eq([true, true, false])
+    end
+
+    it 'loads and works without Rails, ActiveRecord and ActiveSupport' do
+      file = File.expand_path('../../lib/better_structure_sql/schema_diff.rb', __dir__)
+      script = <<~RUBY
+        require #{file.inspect}
+        change = BetterStructureSql::SchemaDiff.new('CREATE TABLE a (b int);', 'CREATE TABLE a (b bigint);').changes.first
+        abort 'ActiveSupport is loaded' if defined?(ActiveSupport)
+        print change.name
+      RUBY
+
+      # Bundler's RUBYOPT would load gems of its own
+      expect(IO.popen({ 'RUBYOPT' => nil }, [RbConfig.ruby, '-e', script], &:read)).to eq('a')
+    end
+  end
+
+  describe BetterStructureSql::SchemaDiff::SessionBlock do
+    it 'groups a statement with the SET statements around it, whatever the items are' do
+      block = ["SET @saved_sql_mode = @@sql_mode, sql_mode = 'ANSI';", 'CREATE PROCEDURE `p`() SELECT 1;', 'SET sql_mode = @saved_sql_mode;']
+      items = ['SET NAMES utf8mb4;', *block, 'SELECT 1;'].each_with_index.to_a
+
+      expect(described_class.group(items, &:first)).to eq([[items[0]], items[1..3], [items[4]]])
+    end
+
+    it 'leaves a block alone that nothing closes' do
+      items = ["SET @saved_a = @@a, a = '1';", 'SELECT 1;', "SET @saved_b = @@b, b = '1';", 'SELECT 2;', 'SET b = @saved_b;', "SET @saved_c = @@c, c = '1';", 'SELECT 3;']
+
+      expect(described_class.group(items, &:itself)).to eq([items[0, 1], items[1, 1], items[2, 3], items[5, 1], items[6, 1]])
+    end
+  end
+
+  describe BetterStructureSql::SchemaDiff::LineDiff do
+    def rebuild(lines, *kinds)
+      lines.select { |line| kinds.include?(line.kind) }.map(&:line)
+    end
+
+    # Length of the longest common subsequence: what a shortest script keeps
+    def common_length(old_lines, new_lines)
+      row = [0] * (new_lines.size + 1)
+      old_lines.each do |old_line|
+        previous = row
+        row = [0]
+        new_lines.each_with_index do |new_line, index|
+          row << (old_line == new_line ? previous[index] + 1 : [previous[index + 1], row[index]].max)
+        end
+      end
+      row.last
+    end
+
+    it 'rebuilds both texts from a shortest script, whatever they are' do
+      random = Random.new(42)
+
+      300.times do
+        old_lines, new_lines = Array.new(2) { Array.new(random.rand(0..12)) { %w[a b c d].sample(random:) } }
+        lines = described_class.new(old_lines, new_lines).lines
+
+        expect(rebuild(lines, :context, :removed)).to eq(old_lines)
+        expect(rebuild(lines, :context, :added)).to eq(new_lines)
+        expect(rebuild(lines, :context).size).to eq(common_length(old_lines, new_lines))
+      end
+    end
+
+    it 'reports the differing middle as replaced when the texts have too little in common' do
+      old_lines = ['head', *(1..20_000).map { |number| "old #{number}" }, 'tail']
+      new_lines = ['head', *(1..20_000).map { |number| "new #{number}" }, 'tail']
+
+      kinds = described_class.new(old_lines, new_lines).lines.map(&:kind)
+
+      expect(kinds.chunk_while { |left, right| left == right }.map { |run| [run.first, run.size] })
+        .to eq([[:context, 1], [:removed, 20_000], [:added, 20_000], [:context, 1]])
+    end
+  end
+end

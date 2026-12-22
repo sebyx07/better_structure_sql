@@ -47,6 +47,10 @@ require_relative 'better_structure_sql/section'
 require_relative 'better_structure_sql/section_builder'
 require_relative 'better_structure_sql/migration_patch'
 require_relative 'better_structure_sql/dumper'
+require_relative 'better_structure_sql/schema_diff'
+require_relative 'better_structure_sql/schema_history'
+require_relative 'better_structure_sql/doctor'
+require_relative 'better_structure_sql/schema_map'
 require_relative 'better_structure_sql/railtie' if defined?(Rails::Railtie)
 require_relative 'better_structure_sql/engine' if defined?(Rails::Engine)
 

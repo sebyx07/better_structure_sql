@@ -37,7 +37,10 @@ module BetterStructureSql
           WHERE schema = 'main' AND type = 'shadow'
           ORDER BY name
         SQL
-        private_constant :TABLES_SQL, :COLUMNS_SQL, :SHADOW_TABLES_SQL
+
+        # content='articles' in the arguments of a full text index
+        CONTENT_OPTION = /\bcontent\s*=\s*(?:(?<quote>["'`])(?<quoted>[^"'`]+)\k<quote>|(?<plain>[^"'`,)\s]+))/i
+        private_constant :TABLES_SQL, :COLUMNS_SQL, :SHADOW_TABLES_SQL, :CONTENT_OPTION
 
         # Fetch all tables from the database
         #
@@ -94,7 +97,7 @@ module BetterStructureSql
         # @param statements [Array<String>] CREATE VIRTUAL TABLE statements
         # @return [Set<String>] Table names in lower case, as SQLite compares them
         def content_tables(statements)
-          statements.filter_map { |sql| sql[/\bcontent\s*=\s*(["'`]?)([^"'`,)]+)\1/i, 2]&.strip&.downcase(:ascii) }.to_set
+          statements.filter_map { |sql| sql.match(CONTENT_OPTION) { |option| (option[:quoted] || option[:plain]).downcase(:ascii) } }.to_set
         end
 
         # Build a column hash from a COLUMNS_SQL row

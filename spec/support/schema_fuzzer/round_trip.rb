@@ -21,7 +21,7 @@ module SchemaFuzzer
         case kind
         when /error\z/ then [kind, (first[/ERROR: .*/] || first).gsub(/"[^"]*"|\d+/) { |part| part.start_with?('"') ? part : '?' }]
         when 'materialized view not filled' then [kind, first]
-        else [kind, first[/[a-z]+|[A-Z]{2,}(?: [A-Z]{2,})*/]]
+        else [kind, first[/[a-z]+|[A-Z]{2,}(?: [A-Z]{2,})*(?: IF NOT EXISTS)?(?: "[^"]*")?/]]
         end
       end
     end
