@@ -46,7 +46,7 @@ module BetterStructureSql
       # @param comment [String] Comment text (already escaped)
       # @return [String] SQL statement
       def generate_table_comment(table_name, comment)
-        if mysql_adapter?(detect_adapter_name)
+        if dialect == :mysql
           # MySQL uses ALTER TABLE syntax
           "ALTER TABLE #{quote_identifier(table_name)} COMMENT '#{comment}';"
         else
@@ -62,7 +62,7 @@ module BetterStructureSql
       # @param comment [String] Comment text (already escaped)
       # @return [String] SQL statement
       def generate_column_comment(table_name, column_name, comment)
-        if mysql_adapter?(detect_adapter_name)
+        if dialect == :mysql
           # MySQL requires full column definition in ALTER TABLE
           # This is a limitation - we'd need to fetch column type, which is complex
           # For now, return a comment indicating manual update needed
@@ -81,7 +81,7 @@ module BetterStructureSql
       # @return [String] SQL statement
       def generate_index_comment(index_name, comment)
         # Only PostgreSQL supports index comments
-        if mysql_adapter?(detect_adapter_name)
+        if dialect == :mysql
           '-- MySQL does not support index comments'
         else
           "COMMENT ON INDEX #{quote_identifier(index_name)} IS '#{comment}';"
@@ -95,7 +95,7 @@ module BetterStructureSql
       # @return [String] SQL statement
       def generate_view_comment(view_name, comment)
         # Only PostgreSQL supports view comments
-        if mysql_adapter?(detect_adapter_name)
+        if dialect == :mysql
           '-- MySQL does not support view comments'
         else
           "COMMENT ON VIEW #{quote_identifier(view_name)} IS '#{comment}';"
@@ -111,7 +111,7 @@ module BetterStructureSql
       # @return [String] SQL statement
       def generate_routine_comment(kind, signature, comment)
         # Only PostgreSQL supports routine comments
-        if mysql_adapter?(detect_adapter_name)
+        if dialect == :mysql
           "-- MySQL does not support #{kind.downcase} comments"
         else
           "COMMENT ON #{kind} #{signature} IS '#{comment}';"

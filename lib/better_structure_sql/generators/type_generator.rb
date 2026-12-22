@@ -17,7 +17,7 @@ module BetterStructureSql
         when 'range'
           generate_range(type)
         when 'domain'
-          DomainGenerator.new(config).generate(type)
+          DomainGenerator.new(config, adapter).generate(type)
         else
           # Unknown type, skip
           nil

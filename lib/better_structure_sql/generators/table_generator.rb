@@ -9,13 +9,6 @@ module BetterStructureSql
     # Statements that need the table to exist (NOT VALID constraints, sequence
     # ownership, partitions) follow the CREATE TABLE statement.
     class TableGenerator < Base
-      attr_reader :adapter
-
-      def initialize(config, adapter = nil)
-        super(config)
-        @adapter = adapter
-      end
-
       # Generates CREATE TABLE statement
       #
       # @param table [Hash] Table metadata with columns and constraints
@@ -41,7 +34,7 @@ module BetterStructureSql
       # @return [String] CREATE TABLE statement
       def create_table_statement(table)
         return create_partition_statement(table) if table[:partition_of]
-        return "#{table.fetch(:sql)};" if sqlite_adapter?
+        return "#{table.fetch(:sql)};" if dialect == :sqlite
 
         lines = ["#{create_table_prefix(table)} ("]
         lines << build_table_contents(table)
@@ -219,7 +212,7 @@ module BetterStructureSql
       # @param identity [Hash] Identity metadata with :generation and sequence options
       # @return [String] Identity clause
       def identity_clause(identity)
-        options = SequenceGenerator.new(config).options(identity)
+        options = SequenceGenerator.new(config, adapter).options(identity)
         "GENERATED #{identity[:generation]} AS IDENTITY (#{options.join(' ')})"
       end
 
@@ -231,7 +224,7 @@ module BetterStructureSql
         return default_value if default_value.nil?
 
         # PostgreSQL (pg_get_expr) and MySQL adapters report defaults as SQL, never as raw values
-        return default_value if postgresql_adapter? || mysql_adapter_instance?
+        return default_value if %i[postgresql mysql].include?(dialect)
 
         # Handle nextval for sequences
         return default_value if default_value.start_with?('nextval(')
@@ -250,18 +243,6 @@ module BetterStructureSql
 
         # Otherwise, assume it's a string and quote it if not already quoted
         default_value.start_with?("'") ? default_value : "'#{default_value}'"
-      end
-
-      def sqlite_adapter?
-        adapter&.class&.name == 'BetterStructureSql::Adapters::SqliteAdapter'
-      end
-
-      def mysql_adapter_instance?
-        adapter&.class&.name == 'BetterStructureSql::Adapters::MysqlAdapter'
-      end
-
-      def postgresql_adapter?
-        adapter&.class&.name == 'BetterStructureSql::Adapters::PostgresqlAdapter'
       end
     end
   end
