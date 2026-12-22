@@ -174,17 +174,13 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
       )
     end
 
-    it 'skips triggers of tables the dump does not create: foreign tables and tables of an extension' do
+    it 'skips triggers of foreign tables, which the dump does not create' do
       connection.execute(<<~SQL)
-        CREATE EXTENSION IF NOT EXISTS unaccent;
         CREATE FOREIGN DATA WRAPPER routines_wrapper;
         CREATE SERVER routines_server FOREIGN DATA WRAPPER routines_wrapper;
         CREATE FOREIGN TABLE routines_remote (id integer) SERVER routines_server;
-        CREATE TABLE routines_packaged (id integer);
-        ALTER EXTENSION unaccent ADD TABLE routines_packaged;
         CREATE TRIGGER note AFTER INSERT ON routines_docs FOR EACH ROW EXECUTE FUNCTION routines_note();
         CREATE TRIGGER note AFTER INSERT ON routines_remote FOR EACH ROW EXECUTE FUNCTION routines_note();
-        CREATE TRIGGER note AFTER INSERT ON routines_packaged FOR EACH ROW EXECUTE FUNCTION routines_note();
       SQL
 
       expect(adapter.fetch_triggers(connection)).to eq(

@@ -9,6 +9,8 @@ module BetterStructureSql
   #
   # Setting the default of a table also sets that of its partitions and inheritance children.
   # So it waits until all of them exist, and those with another default get theirs back after it.
+  #
+  # The defaults of a view have none of this: {.split_views}.
   class DetachedParts
     # A table or partition
     #
@@ -19,6 +21,22 @@ module BetterStructureSql
       def name = table[:name]
     end
 
+    # @param views [Array<Hash>] Views from introspection
+    # @param creation_order [CreationOrder]
+    # @return [Array(Array<Hash>, Array<Hash>)] The views without the defaults whose function needs the view, and
+    #   those defaults: views that exist already (:exists), with one of :column_defaults each
+    def self.split_views(views, creation_order)
+      defaults = []
+      remaining = views.map do |view|
+        detached, others = Array(view[:column_defaults]).partition do |setting|
+          creation_order.detached?(CreationOrder.default_key(view[:name], setting[:column]))
+        end
+        defaults.concat(detached.map { |setting| { **view.slice(:schema, :name), exists: true, column_defaults: [setting] } })
+        detached.any? ? view.merge(column_defaults: others) : view
+      end
+      [remaining, defaults]
+    end
+
     # @param tables [Array<Hash>] Tables from introspection, inheritance parents before their children
     # @param creation_order [CreationOrder]
     def initialize(tables, creation_order)
@@ -26,6 +44,7 @@ module BetterStructureSql
       @creation_order = creation_order
       @members = tables.flat_map { |table| members(table, table[:name], Array(table[:inherits])) }
       @by_name = @members.index_by(&:name)
+      @positions = @members.each_with_index.to_h { |member, index| [member.name, index] }
       @children = @members.each_with_object(Hash.new { |hash, name| hash[name] = [] }) do |member, children|
         member.parents.each { |parent| children[parent] << member }
       end
@@ -39,8 +58,9 @@ module BetterStructureSql
     # @return [Array<Hash>] The parts: :key and :needs (dependency keys), :owner, :table, and
     #   :column with its :default (nil: none) or :constraint with its :definition
     def parts
-      detached_columns = @members.flat_map { |member| column_names(member).select { |column| detached_default?(member.owner, column) } }
-      detached_columns.uniq.flat_map { |column| defaults(column) } + checks
+      columns = Hash.new { |hash, column| hash[column] = [] }
+      @members.each { |member| column_names(member).each { |column| columns[column] << member if detached_default?(member.owner, column) } }
+      columns.flat_map { |column, members| defaults(column, members) } + checks
     end
 
     private
@@ -67,9 +87,11 @@ module BetterStructureSql
 
     # The defaults of one column, parents first: when a table is reached, it is known which
     # statements for its parents have changed its default
-    def defaults(column)
+    #
+    # @param members [Array<Member>] The tables that have it as a detached default
+    def defaults(column, members)
       causes = {} # Table name => parts that change it; the ones a later part follows no longer count
-      @members.filter_map do |member|
+      with_descendants(members).filter_map do |member|
         changed_by = causes.fetch(member.name, [])
         next unless changed_by.any? || detached_default?(member.owner, column)
 
@@ -110,11 +132,17 @@ module BetterStructureSql
       member.parents.filter_map { |parent| default_of(@by_name[parent], column) if @by_name.key?(parent) }.first
     end
 
+    # @return [Array<Member>] In the order of the tables
+    def with_descendants(members)
+      members.flat_map { |member| [member, *descendants(member)] }.uniq(&:name).sort_by { |member| @positions.fetch(member.name) }
+    end
+
     # @return [Array<Member>] Partitions and children at any depth
     def descendants(member)
       found = @children[member.name].dup
+      seen = found.to_set(&:name)
       # Grows while it is iterated
-      found.each { |child| found.concat(@children[child.name] - found) }
+      found.each { |child| found.concat(@children[child.name].select { |following| seen.add?(following.name) }) }
     end
   end
 end

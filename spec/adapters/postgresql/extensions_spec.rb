@@ -45,6 +45,17 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Extensions do
     expect(extensions.pluck(:name)).not_to include('plpgsql')
   end
 
+  # pg_available_extensions has no "select" to install, so the name is given afterwards
+  it 'quotes the names that need it, SQL keywords included, and no others' do
+    names = { 'btree_gin' => 'btree_gin', 'unaccent' => '"select"', 'hstore' => '"PLV8"', 'citext' => '"vendor@audit"', 'cube' => '"3d"' }
+    names.each do |installed, quoted|
+      connection.execute("CREATE EXTENSION IF NOT EXISTS #{installed}")
+      connection.execute("UPDATE pg_extension SET extname = '#{quoted.delete('"')}' WHERE extname = '#{installed}'")
+    end
+
+    expect(extensions.pluck(:quoted_name)).to include(*names.values)
+  end
+
   # "$user" in a search path stands for such a schema from the moment the dump has created it
   describe 'an extension in a schema named like the current role' do
     let(:role_schema) { connection.quote_column_name(connection.select_value('SELECT current_user')) }
@@ -87,6 +98,8 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Extensions do
       adapter = BetterStructureSql::Adapters::PostgresqlAdapter.new(connection)
 
       expect(adapter.search_path_statement('"$user", "a,b", public')).to eq('SET search_path TO "a,b", public;')
+      expect(adapter.search_path_statement('public,"$user",other')).to eq('SET search_path TO public,other;')
+      expect(adapter.search_path_statement('"team""$user", public')).to eq('SET search_path TO "team""$user", public;')
       expect(adapter.search_path_statement('public')).to eq('SET search_path TO public;')
     end
   end

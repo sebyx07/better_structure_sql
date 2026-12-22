@@ -261,6 +261,21 @@ RSpec.describe 'better_structure_sql rake tasks' do
       expect_failure(/\AError loading schema: the animals database has a Ruby schema.*db:schema:load:animals$/, 'db:schema:load_better:animals')
     end
 
+    context 'when config/database.yml gives a database a Ruby schema by its format alone' do
+      let(:databases) do
+        { primary: {}, animals: { schema_format: 'ruby' } }.map do |name, options|
+          ActiveRecord::DatabaseConfigurations::HashConfig.new(
+            'test', name.to_s, { adapter: 'sqlite3', database: temp_dir.join("#{name}.sqlite3").to_s, **options }
+          )
+        end
+      end
+
+      it 'refuses to write SQL for it' do
+        expect { invoke('db:schema:dump_better:animals') }
+          .to raise_error(SystemExit).and output(/the animals database has a Ruby schema, .*animals_schema\.rb/).to_stderr
+      end
+    end
+
     it 'fails for a database configured without a schema file' do
       expect_failure(/\AError dumping schema: the cache database has no schema file: schema_dump is false/, 'db:schema:dump_better:cache')
     end

@@ -25,17 +25,13 @@ SELECT 'relation ' || c.relname || ' persistence=' || c.relpersistence::text
                                          FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), '')
 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
 UNION ALL
-SELECT 'sequence ' || sequencename || ' ' || CASE WHEN identity.deptype IS NULL THEN data_type::text ELSE 'identity' END || ' ' || start_value || ' ' || increment_by || ' '
+SELECT 'sequence ' || sequencename || ' ' || data_type || ' ' || start_value || ' ' || increment_by || ' '
        || min_value || ' ' || max_value || ' ' || cache_size || ' ' || cycle
        || ' owned_by=' || coalesce((SELECT refobjid::regclass::text || '.' || attname || ':' || deptype::text
                                     FROM pg_depend JOIN pg_attribute ON attrelid = refobjid AND attnum = refobjsubid
                                     WHERE objid = (schemaname || '.' || quote_ident(sequencename))::regclass
                                       AND refclassid = 'pg_class'::regclass AND deptype <> 'n'), '')
 FROM pg_sequences
--- The type of an identity sequence is not compared: LIKE ... INCLUDING IDENTITY always copies it as bigint, and the dump
--- (like pg_dump) repeats a type of its own only when the limits need it. The limits are compared
-LEFT JOIN pg_depend identity ON identity.classid = 'pg_class'::regclass AND identity.deptype = 'i'
-  AND identity.objid = (quote_ident(schemaname) || '.' || quote_ident(sequencename))::regclass
 WHERE schemaname = 'public'
 UNION ALL
 SELECT 'trigger ' || pg_get_triggerdef(oid) || ' enabled=' || tgenabled::text FROM pg_trigger WHERE NOT tgisinternal

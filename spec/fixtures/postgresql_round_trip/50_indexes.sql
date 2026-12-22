@@ -71,6 +71,11 @@ CREATE INDEX idx_renames_cast ON idx_renames ((page::varchar));
 ALTER TABLE idx_renames RENAME COLUMN page TO path;
 CREATE INDEX idx_renames_plain ON idx_renames (path);
 ALTER INDEX idx_renames_2_path_idx RENAME TO idx_renames_2_custom;
+-- The old name can be the start of the new one
+CREATE TABLE idx_grown (id int, page text) PARTITION BY LIST (id);
+CREATE TABLE idx_grown_1 PARTITION OF idx_grown FOR VALUES IN (1);
+CREATE INDEX idx_grown_cast ON idx_grown ((page::varchar));
+ALTER TABLE idx_grown RENAME COLUMN page TO page2;
 
 -- A constraint of a partition can back the partition's index
 CREATE TABLE idx_parts (id int NOT NULL, region text NOT NULL) PARTITION BY LIST (region);

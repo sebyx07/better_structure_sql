@@ -46,7 +46,7 @@ module BetterStructureSql
               n.nspname AS schema_name,
               con.conname AS constraint_name,
               con.convalidated AS validated,
-              to_jsonb(con) -> 'confdelsetcols' = to_jsonb(parent) -> 'confdelsetcols' AS same_set_columns,
+              to_jsonb(con) -> 'confdelsetcols' = to_jsonb(parent) -> 'confdelsetcols' AND NOT con.connoinherit AS copied_set_columns,
               pg_get_constraintdef(con.oid) AS definition
             FROM pg_constraint con
             JOIN pg_class c ON c.oid = con.conrelid
@@ -75,9 +75,10 @@ module BetterStructureSql
         #
         # PostgreSQL copies the column numbers of ON DELETE SET NULL (...) from the parent without translating them,
         # and then prints other columns where the partition numbers its own differently. With the numbers of the
-        # parent, the key has the definition of the parent; only its validity can differ.
+        # parent, the key has the definition of the parent; only its validity can differ. A key the partition had
+        # before (connoinherit) has numbers of its own. The mark is missing when the partition is partitioned itself.
         def partition_definition(partition, parent)
-          return partition['definition'] unless partition['same_set_columns']
+          return partition['definition'] unless partition['copied_set_columns']
 
           partition['validated'] ? parent['definition'].delete_suffix(' NOT VALID') : parent['definition']
         end

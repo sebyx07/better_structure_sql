@@ -5,13 +5,15 @@ module BetterStructureSql
     module Mysql
       # Triggers in firing order
       module Triggers
-        COMMENT = %r{(?:/\*.*?\*/|(?:\#|--(?=\s))[^\n]*)}m
+        # Atomic: a comment never ends later than at its first end
+        COMMENT = %r{(?>/\*.*?\*/|(?:\#|--(?=\s))[^\n]*)}m
+        SPACE = /(?:\s|#{COMMENT})/
 
         # Everything before the body of a trigger
-        TRIGGER_HEADER = /\A(?>#{COMMENT}|#{Catalog::QUOTED_NAME}|.)*?\bFOR(?:\s|#{COMMENT})+EACH(?:\s|#{COMMENT})+ROW\b/mi
+        TRIGGER_HEADER = /\A(?>#{COMMENT}|#{Catalog::QUOTED_NAME}|.)*?\bFOR#{SPACE}+EACH#{SPACE}+ROW\b/mi
 
         # A comment, or a name with the dot that makes it a qualifier
-        HEADER_TOKEN = /#{COMMENT}|(?:#{Catalog::QUOTED_NAME}|[[:word:]$]+)(?<dot>\s*\.\s*)?/
+        HEADER_TOKEN = /#{COMMENT}|(?:#{Catalog::QUOTED_NAME}|[[:word:]$]+)(?<dot>#{SPACE}*\.#{SPACE}*)?/
 
         # Fetch all triggers from the current database
         #

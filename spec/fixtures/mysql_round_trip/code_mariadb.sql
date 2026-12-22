@@ -26,6 +26,8 @@ CREATE TRIGGER /* c1; */ `mycode_t_quali``fied` -- it's c2;
   BEFORE /* c3 */ INSERT ON mycode_logs FOR EACH ROW SET NEW.name = 'mycode_logs.name FOR EACH ROW'$$
 CREATE TRIGGER IF NOT EXISTS mycode_t_if_not_exists AFTER INSERT ON mycode_logs FOR EACH ROW SET @x = 1$$
 EXECUTE IMMEDIATE CONCAT('CREATE TRIGGER ', DATABASE(), '.mycode_t_schema AFTER UPDATE ON `', DATABASE(), '` . mycode_logs FOR EACH ROW SET @x = 1')$$
+EXECUTE IMMEDIATE CONCAT('CREATE TRIGGER ', DATABASE(), '/* it''s */./* a.b */mycode_t_schema_comment AFTER DELETE ON `', DATABASE(), '` -- c. d
+  . /* e */ mycode_logs FOR EACH ROW SET @x = 1')$$
 CREATE OR REPLACE TRIGGER mycode_t_replaced AFTER INSERT ON mycode_logs FOR EACH ROW SET @x = 1$$
 
 CREATE AGGREGATE FUNCTION mycode_f_total(x INT) RETURNS INT

@@ -13,13 +13,13 @@ module BetterStructureSql
         #   :settings (session variables the statement needs)
         def fetch_foreign_keys(connection)
           tables = table_definitions(connection)
-          unique_columns = tables.to_h { |table| [table[:name], unique_columns(table[:definition])] }
+          unique_keys = unique_keys(connection, tables)
 
           tables.flat_map do |table|
             foreign_keys = table[:definition].foreign_keys.sort_by { |foreign_key| name_order(foreign_key[:name]) }
             foreign_keys.map do |foreign_key|
               foreign_key = with_default_actions(foreign_key)
-              settings = { **key_settings(foreign_key, unique_columns), **table[:settings] }
+              settings = { **key_settings(foreign_key, unique_keys), **table[:settings] }
               { table: table[:name], **foreign_key, definition: foreign_key_definition(foreign_key), settings: }
             end
           end
@@ -30,17 +30,40 @@ module BetterStructureSql
         # MySQL 8.4 refuses a foreign key to columns that are not all of a primary or unique key, unless told
         # otherwise. A database upgraded from an earlier version can have one.
         #
-        # @param unique_columns [Hash<String, Array<Array<String>>>] Table => columns of each such key
+        # @param unique_keys [Hash] See #unique_keys
         # @return [Hash<Symbol, String>] Session variables for ALTER TABLE
-        def key_settings(foreign_key, unique_columns)
-          return {} if mariadb? || foreign_key[:foreign_schema] || !version_at_least?(database_version, '8.4')
-
-          keys = unique_columns[foreign_key[:foreign_table]]
+        def key_settings(foreign_key, unique_keys)
+          keys = unique_keys[foreign_key.values_at(:foreign_schema, :foreign_table)]
           keys.nil? || keys.include?(foreign_key[:foreign_columns]) ? {} : { restrict_fk_on_non_standard_key: 'OFF' }
         end
 
-        def unique_columns(definition)
-          [definition.primary_key, *definition.keys.select { |key| key[:kind] == 'UNIQUE' }.pluck(:columns)]
+        # Primary and unique keys of every table, empty for a server that does not care
+        #
+        # @return [Hash<Array(String, String), Array<Array<String, nil>>>] [database (nil for the current one), table]
+        #   => columns of each such key, nil for an expression
+        def unique_keys(connection, tables)
+          return {} if mariadb? || !version_at_least?(database_version, '8.4')
+
+          tables.to_h do |table|
+            definition = table[:definition]
+            [[nil, table[:name]], [definition.primary_key, *definition.keys.select { |key| key[:kind] == 'UNIQUE' }.pluck(:columns)]]
+          end.merge(foreign_unique_keys(connection, tables))
+        end
+
+        # The same for the other databases that foreign keys refer to
+        def foreign_unique_keys(connection, tables)
+          databases = tables.flat_map { |table| table[:definition].foreign_keys.pluck(:foreign_schema) }.compact.uniq
+          return {} if databases.empty?
+
+          rows = connection.select_rows(<<~SQL.squish)
+            SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME
+            FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA IN (#{quoted_list(connection, databases)})
+            ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
+          SQL
+          rows.group_by { |row| row.first(2) }.transform_values do |parts|
+            parts.select { |part| part[3].zero? }.group_by(&:third).values.map { |key| key.map(&:last) }
+          end
         end
 
         # The servers print every action but the one they assume, which is not the same on both

@@ -24,10 +24,7 @@ module BetterStructureSql
         # What a partition takes from its parent and may override
         INHERITED_KEYS = %i[name default nullable generated storage compression].freeze
 
-        # Values of the types an identity column can have. ALTER SEQUENCE can give its sequence a wider one
-        IDENTITY_RANGES = { 'smallint' => -(2**15)...(2**15), 'integer' => -(2**31)...(2**31), 'bigint' => -(2**63)...(2**63) }.freeze
-
-        private_constant :COLUMN_KEYS, :INHERITED_KEYS, :IDENTITY_RANGES
+        private_constant :COLUMN_KEYS, :INHERITED_KEYS
 
         private
 
@@ -133,8 +130,8 @@ module BetterStructureSql
         #
         # @param row [Hash] Row from fetch_all_columns
         # @return [Hash] Identity metadata with :generation and sequence options, and :sequence_name
-        #   when the sequence does not have the name PostgreSQL generates. Options the type of the column
-        #   does not allow are in :altered_sequence, with the :name and :data_type of the sequence.
+        #   when the sequence does not have the name PostgreSQL generates. The options of a sequence that has
+        #   another type than its column are in :altered_sequence, with its :name and :data_type.
         def build_identity(row)
           identity = { generation: row['identity'] == 'a' ? 'ALWAYS' : 'BY DEFAULT' }
           name = row['sequence_name']
@@ -142,8 +139,7 @@ module BetterStructureSql
 
           options = { start_value: row['seqstart'], increment: row['seqincrement'], min_value: row['seqmin'],
                       max_value: row['seqmax'], cache_size: row['seqcache'], cycle: row['seqcycle'] }
-          range = IDENTITY_RANGES.fetch(row['data_type'])
-          return identity.merge(options) if options.values_at(:start_value, :min_value, :max_value).all? { |value| range.cover?(value) }
+          return identity.merge(options) if row['sequence_type'] == row['data_type']
 
           identity.merge(altered_sequence: { name:, data_type: row['sequence_type'], **options })
         end

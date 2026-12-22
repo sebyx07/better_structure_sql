@@ -68,14 +68,24 @@ module BetterStructureSql
       return unless config.include_triggers
 
       Section.new(kind: :triggers,
-                  statements: generate(Generators::TriggerGenerator, adapter.fetch_triggers(connection), name: :table_name))
+                  statements: generate(Generators::TriggerGenerator, on_dumped_relations(adapter.fetch_triggers(connection), :table_name), name: :table_name))
     end
 
     def rules
       return unless config.include_rules
 
       Section.new(kind: :rules, directory: :triggers,
-                  statements: generate(Generators::RuleGenerator, adapter.fetch_rules(connection), name: :table))
+                  statements: generate(Generators::RuleGenerator, on_dumped_relations(adapter.fetch_rules(connection), :table), name: :table))
+    end
+
+    # Triggers and rules can belong to a view. When a toggle leaves that out, they would not load
+    #
+    # @param relation [Symbol] Key naming the table or view
+    def on_dumped_relations(objects, relation)
+      return objects if config.include_views || objects.empty?
+
+      views = adapter.fetch_views(connection).to_set { |view| view[:name] }
+      objects.reject { |object| views.include?(object[relation]) }
     end
 
     def policies
@@ -292,10 +302,12 @@ module BetterStructureSql
       end
     end
 
+    # The views, then the column defaults that cannot come with them
     def views
-      entries(:views, Generators::ViewGenerator, config.include_views ? adapter.fetch_views(connection) : []) do |view|
-        CreationOrder.relation_key(view[:name])
-      end
+      views, defaults = DetachedParts.split_views(config.include_views ? adapter.fetch_views(connection) : [], creation_order)
+
+      entries(:views, Generators::ViewGenerator, views) { |view| CreationOrder.relation_key(view[:name]) } +
+        entries(:views, Generators::ViewGenerator, defaults) { |view| CreationOrder.default_key(view[:name], view[:column_defaults].sole[:column]) }
     end
 
     def materialized_views

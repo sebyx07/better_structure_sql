@@ -15,12 +15,13 @@ module BetterStructureSql
         # keeps that of its old release, which looks the same as a comment of the user.
         #
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-        # @return [Array<Hash>] Array of extension hashes with :name, :version, :schema,
-        #   and :level (see {DependencyResolver#levels}) when it requires others
+        # @return [Array<Hash>] Array of extension hashes with :name, :quoted_name (quoted only where SQL needs
+        #   it), :version, :schema, and :level (see {DependencyResolver#levels}) when it requires others
         def fetch_extensions(connection)
           query = <<~SQL.squish
             SELECT
               e.extname,
+              quote_ident(e.extname) AS quoted_name,
               e.extversion,
               n.nspname AS schema_name,
               (
@@ -61,7 +62,7 @@ module BetterStructureSql
         # @param level [Integer] Longest chain of extensions it requires
         # @return [Hash] Extension metadata
         def build_extension(row, level)
-          extension = { name: row['extname'], version: row['extversion'], schema: row['schema_name'] }
+          extension = { name: row['extname'], quoted_name: row['quoted_name'], version: row['extversion'], schema: row['schema_name'] }
           level.zero? ? extension : extension.merge(level:)
         end
       end

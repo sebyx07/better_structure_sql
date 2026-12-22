@@ -19,7 +19,7 @@ module BetterStructureSql
               {
                 table: table[:name],
                 name: key[:name],
-                columns: key[:columns],
+                columns: key[:columns].compact,
                 unique: key[:kind] == 'UNIQUE',
                 definition: "CREATE #{"#{key[:kind]} " if key[:kind]}INDEX #{quote_identifier(key[:name])} " \
                             "ON #{quote_identifier(table[:name])} (#{key[:parts].join(', ')})#{key[:options]}"

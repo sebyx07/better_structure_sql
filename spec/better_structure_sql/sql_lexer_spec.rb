@@ -135,6 +135,14 @@ RSpec.describe BetterStructureSql::SqlLexer do
       )
     end
 
+    it 'reads comments between keywords as whitespace' do
+      expect_whole(
+        :postgresql,
+        "CREATE /* a; */ OR REPLACE -- b;\n FUNCTION f() RETURNS int LANGUAGE sql BEGIN /* body\n */ ATOMIC SELECT 1; END;",
+        "CREATE PROCEDURE p() LANGUAGE sql BEGIN -- body\n ATOMIC SELECT 1; END;"
+      )
+    end
+
     it 'keeps the statements of a rule together' do
       expect_whole(
         :postgresql,
@@ -228,7 +236,12 @@ RSpec.describe BetterStructureSql::SqlLexer do
             SELECT s.begin, s.end, @end FROM shifts s ORDER BY end;
           END;
         SQL
-        'CREATE PROCEDURE p() SELECT begin FROM shifts;'
+        'CREATE PROCEDURE p() SELECT begin FROM shifts;',
+        'CREATE FUNCTION f(begin int) RETURNS int DETERMINISTIC RETURN begin + 1;',
+        'CREATE FUNCTION f(begin int) RETURNS int DETERMINISTIC RETURN 1 + begin IS NULL;',
+        'CREATE PROCEDURE p() SELECT begin - 1 FROM shifts;',
+        'CREATE PROCEDURE p(a int DEFAULT (SELECT 1)) BEGIN SELECT a; END;',
+        'CREATE FUNCTION f(begin int) RETURNS int BEGIN DECLARE EXIT HANDLER FOR NOT FOUND RETURN begin + 1; RETURN begin + 2; END;'
       )
     end
 
@@ -252,6 +265,27 @@ RSpec.describe BetterStructureSql::SqlLexer do
         "SET SESSION sql_mode = '';",
         "SELECT 'a\\';';"
       )
+    end
+
+    it 'returns to the sql_mode a variable has saved' do
+      expect_whole(
+        :mysql,
+        "SET sql_mode = 'NO_BACKSLASH_ESCAPES';",
+        '/*!50003 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE=\'ANSI_QUOTES\' */;',
+        "SET @saved_sql_mode = @@sql_mode, sql_mode = '';",
+        "SELECT 'it\\'s;', \"a\\\";\";",
+        'SET sql_mode = @saved_sql_mode;',
+        "SELECT 'it\\'s;', \"a\\\", \"b;\";",
+        '/*!50003 SET SQL_MODE=@OLD_SQL_MODE */;',
+        "SELECT 'C:\\', 'x;';"
+      )
+    end
+
+    it 'starts in the sql_mode of the text before, and tells the one it ends in' do
+      lexer = described_class.new("SELECT 'C:\\'; SELECT 'x'; SET sql_mode = 'ansi_quotes';", dialect: :mysql, sql_mode: "'NO_BACKSLASH_ESCAPES'")
+
+      expect(Array.new(2) { lexer.statements.size }).to eq([3, 3])
+      expect(lexer.sql_mode).to eq("'ANSI_QUOTES'")
     end
 
     it 'takes "..." for an identifier, without escapes, under ANSI_QUOTES' do
@@ -281,7 +315,9 @@ RSpec.describe BetterStructureSql::SqlLexer do
         set_mode,
         "CREATE PACKAGE pkg AS\n  FUNCTION f1 RETURN INT;\n  PROCEDURE p1(a INT);\nEND;",
         restore_mode,
-        'CREATE PROCEDURE q() BEGIN SELECT 1; SELECT 2; END;'
+        'CREATE PROCEDURE q() BEGIN SELECT 1; SELECT 2; END;',
+        set_mode,
+        'CREATE FUNCTION f RETURN INT AS BEGIN SELECT 1; RETURN 2; END;'
       )
     end
 
@@ -290,9 +326,9 @@ RSpec.describe BetterStructureSql::SqlLexer do
         :mysql,
         "SET @saved_sql_mode = @@sql_mode, sql_mode = 'STRICT_TRANS_TABLES';",
         'CREATE PACKAGE p FUNCTION f1() RETURNS INT; PROCEDURE p1(); END;',
-        'SET sql_mode = @saved_sql_mode;',
+        'SET sql_mode = @saved_sql_mode, collation_connection = @saved_collation_connection;',
         "SET @saved_sql_mode = @@sql_mode, sql_mode = 'STRICT_TRANS_TABLES';",
-        'CREATE PACKAGE BODY p FUNCTION f1() RETURNS INT BEGIN RETURN 1; END; END;',
+        'CREATE OR REPLACE PACKAGE BODY p FUNCTION f1() RETURNS INT BEGIN RETURN 1; END; END;',
         'SET sql_mode = @saved_sql_mode;'
       )
     end

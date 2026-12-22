@@ -45,18 +45,20 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::ForeignKeys do
   end
 
   # PostgreSQL copies the column numbers of SET NULL (column) to the keys of partitions without translating them, so for a
-  # partition that numbers its columns differently it prints a column that may not even belong to the key
-  it 'does not trust the SET columns PostgreSQL prints for a copied key' do
+  # partition that numbers its columns differently it prints a column that may not even belong to the key. The number of
+  # hotel in nights_own is that of room in nights: still its own, because it had the key before.
+  it 'does not trust the SET columns PostgreSQL prints for a copied key, only those of an adopted one' do
     skip 'requires PostgreSQL 15' if connection.select_value('SHOW server_version_num').to_i < 150_000
     connection.execute(<<~SQL)
       CREATE TABLE rooms (hotel int, number int, PRIMARY KEY (hotel, number));
       CREATE TABLE nights (day int, hotel int, room int) PARTITION BY LIST (day);
       CREATE TABLE nights_copied (gone int, day int, hotel int, room int);
       CREATE TABLE nights_renamed (gone int, day int, hotel int, room int);
-      CREATE TABLE nights_own (day int, hotel int, room int,
+      CREATE TABLE nights_own (gone int, day int, hotel int, room int,
         CONSTRAINT own_room FOREIGN KEY (hotel, room) REFERENCES rooms ON DELETE SET NULL (hotel));
       ALTER TABLE nights_copied DROP COLUMN gone;
       ALTER TABLE nights_renamed DROP COLUMN gone;
+      ALTER TABLE nights_own DROP COLUMN gone;
       ALTER TABLE nights ATTACH PARTITION nights_copied FOR VALUES IN (1);
       ALTER TABLE nights ATTACH PARTITION nights_renamed FOR VALUES IN (2);
       ALTER TABLE nights ADD CONSTRAINT nights_room FOREIGN KEY (hotel, room) REFERENCES rooms ON DELETE SET NULL (room);

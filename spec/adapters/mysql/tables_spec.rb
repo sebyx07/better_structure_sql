@@ -308,6 +308,13 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
       expect(indexes.pluck(:name)).to eq(%w[a b])
     end
 
+    it 'counts an expression before the AUTO_INCREMENT column as a part of the key' do
+      stub_table(['`a` int DEFAULT NULL', '`id` int NOT NULL AUTO_INCREMENT', 'KEY `a_expr` ((abs(`a`)),`id`)', 'KEY `z_id` (`id`)'])
+
+      expect(tables.first[:other_items]).to eq(['KEY `z_id` (`id`)'])
+      expect(indexes).to contain_exactly(include(name: 'a_expr', columns: ['id'], definition: 'CREATE INDEX `a_expr` ON `t` ((abs(`a`)), `id`)'))
+    end
+
     context 'with MariaDB' do
       let(:version) { '11.8.2-MariaDB' }
 
@@ -325,6 +332,8 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
     let(:foreign_keys) { adapter.fetch_foreign_keys(connection) }
 
     before do
+      allow(connection).to receive(:quote) { |value| "'#{value}'" }
+      stub_rows(/FROM information_schema.STATISTICS WHERE TABLE_SCHEMA IN \('other_app'\)/, [['other_app', 'accounts', 'PRIMARY', 0, 'id']])
       stub_table(
         [
           '`region` int DEFAULT NULL',
@@ -349,15 +358,25 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
 
     describe 'to columns that are no complete key' do
       before do
-        parent = "CREATE TABLE `p` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `u` (`a`,`b`),\n  KEY `k` (`c`)\n) ENGINE=InnoDB"
-        references = ['`id`', '`a`, `b`', '`a`', '`c`'].map.with_index { |key, i| "  CONSTRAINT `f#{i}` FOREIGN KEY (`x`) REFERENCES `p` (#{key})" }
+        parent = "CREATE TABLE `p` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `u` (`a`,`b`),\n  KEY `k` (`c`),\n  UNIQUE KEY `f` (`d`,(abs(`a`)))\n) ENGINE=InnoDB"
+        references = ['`id`', '`a`, `b`', '`a`', '`c`', '`d`'].map.with_index { |key, i| "  CONSTRAINT `f#{i}` FOREIGN KEY (`x`) REFERENCES `p` (#{key})" }
         stub_tables({ 'c' => "CREATE TABLE `c` (\n  `x` int DEFAULT NULL,\n#{references.join(",\n")}\n) ENGINE=InnoDB", 'p' => parent })
       end
 
       it 'asks MySQL 8.4 to allow them' do
         off = { restrict_fk_on_non_standard_key: 'OFF' }
 
-        expect(foreign_keys.pluck(:settings)).to eq([{}, {}, off, off])
+        expect(foreign_keys.pluck(:settings)).to eq([{}, {}, off, off, off])
+      end
+
+      it 'asks for them in another database too, whose keys the dump does not hold' do
+        references = ['`p` (`id`)', '`p` (`a`, `b`)', '`p` (`a`)', '`p` (`d`)', '`no_unique` (`c`)', '`hidden` (`id`)']
+        stub_table(['`x` int DEFAULT NULL', *references.map.with_index { |key, i| "CONSTRAINT `f#{i}` FOREIGN KEY (`x`) REFERENCES `other_app`.#{key}" }])
+        keys = [['p', 'PRIMARY', 0, 'id'], ['p', 'f', 0, 'd'], ['p', 'f', 0, nil], ['p', 'k', 1, 'a'], ['p', 'u', 0, 'a'], ['p', 'u', 0, 'b'], ['no_unique', 'k', 1, 'c']]
+        stub_rows(/FROM information_schema.STATISTICS .* ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX/, keys.map { |key| ['other_app', *key] })
+        off = { restrict_fk_on_non_standard_key: 'OFF' }
+
+        expect(foreign_keys.pluck(:settings)).to eq([{}, {}, off, off, off, {}])
       end
 
       context 'with a server that has no such setting' do

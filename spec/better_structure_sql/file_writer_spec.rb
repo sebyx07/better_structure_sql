@@ -308,6 +308,15 @@ RSpec.describe BetterStructureSql::FileWriter do
       expect(Dir.children(schema_dir.join('05_tables'))).to contain_exactly('a.sql', 'a.custom.sql')
     end
 
+    it 'keeps a hand-written file that quotes the comment' do
+      schema_dir.join('05_tables').mkpath
+      schema_dir.join('05_tables/notes.sql').write("COMMENT ON TABLE a IS 'See the line\n  #{described_class::GENERATED_COMMENT}';")
+
+      write(tables: [statement('a', 'CREATE TABLE a ();')])
+
+      expect(Dir.children(schema_dir.join('05_tables'))).to contain_exactly('a.sql', 'notes.sql')
+    end
+
     it 'refuses to replace hand-written files, names them all and writes nothing' do
       write(tables: [statement('jobs', 'CREATE TABLE jobs ();')])
       by_hand = { '05_tables/logs.sql' => 'CREATE TABLE logs ();', '06_indexes/jobs.sql' => 'CREATE INDEX nightly ON jobs (id);' }

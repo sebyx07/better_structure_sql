@@ -7,8 +7,11 @@ module BetterStructureSql
   # the statement. What a failed load leaves behind depends on the database:
   #
   # * PostgreSQL: nothing, up to STATEMENTS_PER_TRANSACTION statements. Longer loads are committed in parts.
-  # * SQLite: nothing but the settings of the PRAGMAs the dump starts with.
+  # * SQLite: nothing but the PRAGMAs of the database file (user_version, ...) the dump starts with.
   # * MySQL: everything before the failing statement, because it commits after each DDL statement.
+  #
+  # Rails loads a structure.sql with the client of the database, in a process of its own, so nothing the file
+  # sets reaches the application. This one runs on the application's connection and puts its settings back.
   class SchemaLoader
     # Raised when a schema is missing or one of its statements fails (the cause is ActiveRecord's exception)
     class LoadError < Error; end
@@ -17,12 +20,38 @@ module BetterStructureSql
     # transaction exhaust the lock table of a server with default settings ("out of shared memory").
     STATEMENTS_PER_TRANSACTION = 500
 
-    # What a load sets on a MySQL connection, or hand-written SQL usually does: SET NAMES (collation_connection
-    # includes character_set_connection), checks. A dump names what else it sets, see {#mysql_session_variables}.
-    MYSQL_SESSION_VARIABLES = %w[
-      sql_mode time_zone character_set_client character_set_results collation_connection foreign_key_checks unique_checks
+    # Whose rights a PostgreSQL session has. pg_settings lists neither
+    USER_SETTINGS = %w[session_authorization role].freeze
+
+    # Nor does it list settings of the application: SET app.tenant = ..., SELECT set_config('app.tenant', ...)
+    CUSTOM_SETTING = /\A(?:SET\s+(?:SESSION\s+)?|SELECT\s+(?:pg_catalog\.)?set_config\(\s*')(\w+(?:\.\w+)+)/i
+    private_constant :USER_SETTINGS, :CUSTOM_SETTING
+
+    # What a load counts on: no timeout, which is meant for web requests; the strings SqlLexer reads; and
+    # tables of the kind a dump does not name (it writes USING for the others)
+    POSTGRESQL_LOAD_SETTINGS = 'SET statement_timeout = 0; SET standard_conforming_strings = on; SET default_table_access_method = heap'
+    private_constant :POSTGRESQL_LOAD_SETTINGS
+
+    # What a dump consists of: a rollback undoes all of it, so it can run twice. Unlike a COMMIT or nextval()
+    # in a hand-written file.
+    REPEATABLE_STATEMENT = /\A(?:CREATE|ALTER|COMMENT ON|SET|INSERT INTO "schema_migrations")\b/
+    private_constant :REPEATABLE_STATEMENT
+
+    # SQLite PRAGMAs of the connection. The others are stored in the database file, or answer a question
+    CONNECTION_PRAGMAS = %w[
+      cache_size foreign_keys ignore_check_constraints legacy_alter_table locking_mode recursive_triggers synchronous
+      temp_store trusted_schema writable_schema
     ].freeze
-    private_constant :MYSQL_SESSION_VARIABLES
+    private_constant :CONNECTION_PRAGMAS
+
+    # What a load sets on a MySQL connection, or SET NAMES does (collation_connection includes character_set_connection)
+    MYSQL_SESSION_VARIABLES = %w[sql_mode character_set_client character_set_results collation_connection].freeze
+
+    # The variables a script sets for its session: SET time_zone = ..., SESSION sql_safe_updates = 0. Putting
+    # "timestamp" back would stop the clock of the session.
+    MYSQL_SET_SESSION = %r{\A(?:/\*!\d*\s*)?SET\b(?!.*\b(?:GLOBAL|PERSIST))}im
+    MYSQL_ASSIGNMENT = /(?:\bSET|,)\s*(?:(?:SESSION|LOCAL)\s+|@@(?:(?:SESSION|LOCAL)\.)?)?(?!timestamp\b)(\w+)\s*:?=/i
+    private_constant :MYSQL_SESSION_VARIABLES, :MYSQL_SET_SESSION, :MYSQL_ASSIGNMENT
 
     # Longest part of a failing statement's first line shown in the error
     MAX_EXCERPT_LENGTH = 200
@@ -30,8 +59,9 @@ module BetterStructureSql
     # Table names shown in the error about a database that is not empty
     MAX_NAMED_TABLES = 5
 
-    CREATE_TABLE = /\ACREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (?:"(?<name>(?:[^"]|"")+)"|`(?<name>(?:[^`]|``)+)`|(?<name>\w+))(?!["`\w]*\.)/
-    private_constant :MAX_NAMED_TABLES, :CREATE_TABLE
+    IDENTIFIER = /"(?:[^"]|"")+"|`(?:[^`]|``)+`|\[[^\]]+\]|[^\s"`\[\].(;]+/
+    CREATE_TABLE = /\ACREATE\s+(?:UNLOGGED\s+)?TABLE\s+IF\s+NOT\s+EXISTS\s+(?<name>#{IDENTIFIER}(?:\s*\.\s*#{IDENTIFIER})?)/i
+    private_constant :MAX_NAMED_TABLES, :IDENTIFIER, :CREATE_TABLE
 
     # A statement and the file it was read from
     SourceStatement = Data.define(:path, :line, :text)
@@ -125,22 +155,59 @@ module BetterStructureSql
     def load_sql(files, event)
       connection = BetterStructureSql.connection
       dialect = dialect_of(connection)
-      statements = files.flat_map { |file| read_statements(file, dialect) }
+      statements = read_statements(files, dialect)
       event.update(file_count: files.size, statement_count: statements.size)
-      refuse_existing_tables(connection, statements)
+      refuse_existing_tables(connection, dialect, statements)
       execute(connection, dialect, statements)
     end
 
     # A dump says CREATE TABLE IF NOT EXISTS. A table that exists would stay as it is, and the versions of the
     # migrations that change it would be recorded as run. Rails creates its own two tables before some loads.
-    def refuse_existing_tables(connection, statements)
-      created = statements.filter_map { |statement| statement.text[CREATE_TABLE, :name]&.gsub(/(["`])\1/, '\1') }
-      rails_tables = [ActiveRecord::Base.schema_migrations_table_name, ActiveRecord::Base.internal_metadata_table_name]
-      existing = created.intersection(connection.tables) - rails_tables
+    def refuse_existing_tables(connection, dialect, statements)
+      rails_tables = [ActiveRecord::Base.schema_migrations_table_name, ActiveRecord::Base.internal_metadata_table_name].map { |name| name.split('.').last }
+      created = statements.filter_map { |statement| created_table(statement, dialect) }.reject { |_, table| rails_tables.include?(table) }
+      existing = existing_tables(connection, dialect, created).map { |names| names.compact.join('.') }
       return if existing.empty?
 
       raise LoadError, "The database has tables of this schema already: #{existing.first(MAX_NAMED_TABLES).join(', ')}#{' ...' if existing.size > MAX_NAMED_TABLES}. " \
                        'A schema loads into an empty database (rails db:drop db:create db:schema:load). To update this one, run rails db:migrate'
+    end
+
+    # @return [Array(String, String), nil] Schema, nil for the current one, and name of the table the statement creates
+    def created_table(statement, dialect)
+      name = statement.text[CREATE_TABLE, :name]
+      return unless name
+
+      schema, table = name.scan(IDENTIFIER).map { |identifier| unquote(identifier, dialect) }
+      # "main" is the database file itself
+      table && !(dialect == :sqlite && schema.casecmp?('main')) ? [schema, table] : [nil, table || schema]
+    end
+
+    def unquote(identifier, dialect)
+      quote = identifier[/\A["`\[]/]
+      return dialect == :postgresql ? identifier.downcase(:ascii) : identifier unless quote
+
+      identifier[1...-1].gsub(quote * 2, quote)
+    end
+
+    # The tables, and views of the same name, that the server would take for the ones to create
+    def existing_tables(connection, dialect, tables)
+      schemas = dialect == :sqlite ? [] : tables.filter_map(&:first).uniq
+      present = connection.data_sources.map { |name| [nil, name] }
+      present += connection.select_rows(<<~SQL.squish) if schemas.any?
+        SELECT table_schema, table_name FROM information_schema.tables
+        WHERE table_schema IN (#{schemas.map { |schema| connection.quote(schema) }.join(', ')})
+      SQL
+      return tables & present unless ignores_case?(connection, dialect)
+
+      fold = ->(names) { names.map { |name| name&.downcase(:ascii) } }
+      present = present.to_set(&fold)
+      tables.select { |names| present.include?(fold.call(names)) }
+    end
+
+    # Whether "Users" and "users" are one table
+    def ignores_case?(connection, dialect)
+      dialect == :sqlite || (dialect == :mysql && connection.show_variable('lower_case_table_names').to_i.positive?)
     end
 
     def dialect_of(connection)
@@ -161,18 +228,28 @@ module BetterStructureSql
       files
     end
 
-    def read_statements(file, dialect)
-      SqlLexer.new(File.read(file), dialect:).statements.map do |statement|
-        SourceStatement.new(path: file, line: statement.line, text: statement.text)
+    # A sql_mode that one file sets decides what a backslash means in the next ones as well
+    def read_statements(files, dialect)
+      sql_mode = ''
+      files.flat_map do |file|
+        lexer = SqlLexer.new(File.read(file), dialect:, sql_mode:)
+        statements = lexer.statements.map { |statement| SourceStatement.new(path: file, line: statement.line, text: statement.text) }
+        sql_mode = lexer.sql_mode
+        statements
       end
     end
 
     def execute(connection, dialect, statements)
       without_query_transformers do
         case dialect
-        when :postgresql then adapter(connection, dialect).with_utf8_client(connection) { execute_in_batches(connection, statements) }
-        when :sqlite then execute_in_transaction(connection, statements)
-        else with_mysql_session(connection, statements) { |binary| execute_each(connection, statements, binary:) }
+        when :postgresql
+          with_postgresql_session(connection, statements) do
+            statements.each_slice(STATEMENTS_PER_TRANSACTION) { |batch| execute_batch(connection, batch) }
+          end
+        when :sqlite
+          with_sqlite_session(connection) { execute_after_pragmas(connection, statements) }
+        else
+          with_mysql_session(connection, statements) { |binary| execute_each(connection, statements, binary:) }
         end
       end
     end
@@ -182,34 +259,75 @@ module BetterStructureSql
       Adapters::Registry.adapter_for(connection, adapter_override: dialect)
     end
 
-    # One round trip per batch instead of one per statement
-    def execute_in_batches(connection, statements)
-      restoring_session_settings(connection) do
-        statements.each_slice(STATEMENTS_PER_TRANSACTION) { |batch| execute_batch(connection, batch) }
-      end
-    end
-
-    # PostgreSQL tells the position of some errors only. A failed batch is rolled back,
-    # so running it again one statement at a time finds the statement that fails.
-    def execute_batch(connection, batch)
-      connection.transaction(requires_new: true) do
-        # The line break ends a comment after a last statement without ";"
-        connection.execute(batch.map(&:text).join("\n;\n"))
-      end
-    rescue ActiveRecord::ConnectionFailed
-      raise
-    rescue ActiveRecord::StatementInvalid
-      connection.transaction(requires_new: true) { execute_each(connection, batch) }
-    end
-
     # One transaction: atomic, and one sync to disk instead of one per statement.
     # SQLite ignores or refuses several PRAGMAs and VACUUM (which applies PRAGMA auto_vacuum to a
     # database that has a page already) inside a transaction, so those at the start go before it.
-    def execute_in_transaction(connection, statements)
+    def execute_after_pragmas(connection, statements)
       settings = statements.take_while { |statement| statement.text.match?(/\A(?:PRAGMA|VACUUM)\b/i) }
+      others = statements.drop(settings.size)
 
       execute_each(connection, settings)
-      connection.transaction { execute_each(connection, statements.drop(settings.size)) }
+      execute_in_transaction(connection, others) if others.any?
+    end
+
+    # One round trip per batch, which more than halves the time of a load. PostgreSQL tells the position of some errors
+    # only: a failed batch is rolled back, and running it again one by one finds the statement that fails.
+    def execute_batch(connection, batch)
+      return execute_in_transaction(connection, batch) unless batch.all? { |statement| statement.text.match?(REPEATABLE_STATEMENT) }
+
+      begin
+        # The line break ends a comment after a last statement without ";"
+        connection.transaction(requires_new: true) { connection.execute(batch.map(&:text).join("\n;\n")) }
+      rescue ActiveRecord::ConnectionFailed => e
+        raise LoadError, "#{position(batch.first)} to #{position(batch.last)}: #{reason(e)}"
+      rescue ActiveRecord::StatementInvalid
+        execute_in_transaction(connection, batch)
+      end
+    end
+
+    # In a transaction of the caller, a failure undoes the load only
+    def execute_in_transaction(connection, statements)
+      connection.transaction(requires_new: true) { execute_each(connection, statements) }
+    rescue ActiveRecord::StatementInvalid => e
+      # Not from a statement, which raises LoadError: a deferred constraint is checked when the transaction ends
+      raise LoadError, "#{position(statements.first)} to #{position(statements.last)}: the transaction of these statements failed: #{reason(e)}"
+    end
+
+    # A dump sets search_path, check_function_bodies, ... for the session that loads it
+    def with_postgresql_session(connection, statements)
+      adapter(connection, :postgresql).with_utf8_client(connection) do
+        custom = statements.filter_map { |statement| statement.text[CUSTOM_SETTING, 1] }.uniq
+        before = postgresql_settings(connection, custom)
+        connection.execute(POSTGRESQL_LOAD_SETTINGS)
+        yield
+      ensure
+        changed = before.to_a - postgresql_settings(connection, custom)
+        user = before.to_a.last(USER_SETTINGS.size)
+        put_back_postgresql_settings(connection, (changed - user) + user) if changed.any?
+      end
+    end
+
+    # The user who logged in may set whatever the file could, so the one the caller had comes back last
+    def put_back_postgresql_settings(connection, settings)
+      calls = settings.map { |name, value| "set_config(#{connection.quote(name)}, #{connection.quote(value)}, false)" }
+      connection.execute("SET SESSION AUTHORIZATION DEFAULT; SELECT #{calls.join(', ')}")
+    end
+
+    # @return [Array<Array(String, String)>] Names and values, nil for a setting that does not exist; {USER_SETTINGS} last
+    def postgresql_settings(connection, custom)
+      listed = connection.select_rows("SELECT name, setting FROM pg_settings WHERE context IN ('user', 'superuser') ORDER BY name")
+      listed + (custom + USER_SETTINGS).map { |name| [name, connection.select_value("SELECT current_setting(#{connection.quote(name)}, true)")] }
+    end
+
+    def with_sqlite_session(connection)
+      before = connection_pragmas(connection)
+      yield
+    ensure
+      (before.to_a - connection_pragmas(connection)).each { |name, value| connection.execute("PRAGMA #{name} = #{value}") }
+    end
+
+    def connection_pragmas(connection)
+      CONNECTION_PRAGMAS.map { |name| [name, connection.select_value("PRAGMA #{name}")] }
     end
 
     # A MySQL dump names the sql_mode only where it differs from the server's default, and escapes backslashes
@@ -222,41 +340,40 @@ module BetterStructureSql
     # @yieldparam binary [Boolean] Whether the statements have to be sent as bytes, see {#read_statements_as_utf8}
     def with_mysql_session(connection, statements)
       sql_mode = adapter(connection, :mysql).load_sql_mode
-      variables = mysql_session_variables(connection, statements)
-      saved = variables.map { |name| "@load_#{name} = @@SESSION.#{name}" }
+      before = mysql_session_variables(connection, statements)
+      saved = before.map { |name, _| "@load_#{name} = @@SESSION.#{name}" }
       # Emptied first: mysql2 cannot quote a string under NO_BACKSLASH_ESCAPES
       connection.execute("SET #{saved.join(', ')}, SESSION sql_mode = ''")
       begin
         connection.execute("SET SESSION sql_mode = #{connection.quote(sql_mode)}")
         yield read_statements_as_utf8(connection)
       ensure
-        connection.execute("SET #{variables.map { |name| "SESSION #{name} = @load_#{name}" }.join(', ')}")
+        changed = before - mysql_session_variables(connection, statements)
+        connection.execute("SET #{changed.map { |name, _| "SESSION #{name} = @load_#{name}" }.join(', ')}") if changed.any?
       end
     end
 
-    # Every setting of an object stands in the dump as "SET @saved_time_zone = @@time_zone, time_zone = ..."
-    #
-    # @return [Array<String>] Names of the variables to put back. One the server does not know is left out:
-    #   the statement that sets it fails, and names its line.
+    # @return [Array<Array(String, String)>] Names and values of the variables a load can change. One the server
+    #   does not know is left out: the statement that sets it fails, and names its line.
     def mysql_session_variables(connection, statements)
-      named = statements.flat_map { |statement| statement.text.start_with?('SET @saved_') ? statement.text.scan(/@saved_(\w+) = @@/).flatten : [] }
-      names = (MYSQL_SESSION_VARIABLES | named).map { |name| "'#{name}'" }
+      set = statements.filter_map { |statement| statement.text if statement.text.match?(MYSQL_SET_SESSION) }
+      names = MYSQL_SESSION_VARIABLES | set.flat_map { |sql| sql.scan(MYSQL_ASSIGNMENT).flatten }
 
-      connection.select_rows("SHOW SESSION VARIABLES WHERE Variable_name IN (#{names.join(', ')})").map(&:first).sort
+      connection.select_rows("SHOW SESSION VARIABLES WHERE Variable_name IN (#{names.map { |name| "'#{name}'" }.join(', ')})").sort
     end
 
     # A dump is UTF-8. A server that takes it for the encoding of the connection (encoding: latin1 in
     # database.yml) stores other characters, and one that converts its literals to it loses some.
     #
-    # @return [Boolean] Whether the server had to be told. The driver still knows the old encoding then
-    #   and would convert a UTF-8 string to it; bytes it sends as they are.
+    # Stored code keeps the collation of the connection. A dump names it where it is not the server's
+    # own default, which is what SET NAMES picks; character_set_connection = utf8mb4 may pick another one.
+    #
+    # @return [Boolean] Whether the driver knows another encoding, and would convert a UTF-8 string to it.
+    #   Bytes it sends as they are.
     def read_statements_as_utf8(connection)
       character_sets = connection.select_rows('SELECT @@SESSION.character_set_client, @@SESSION.character_set_connection').first
-      return false if character_sets.uniq == ['utf8mb4']
-
-      # The server's own default collation, as SET NAMES picks it. character_set_connection = utf8mb4 may pick another one
       connection.execute("SET SESSION character_set_client = utf8mb4, SESSION collation_connection = COLLATION(CONVERT('' USING utf8mb4))")
-      true
+      character_sets.uniq != ['utf8mb4']
     end
 
     # Statements are sent without their trailing ";": MySQL stores whatever follows the body
@@ -284,26 +401,16 @@ module BetterStructureSql
     end
 
     def failure_message(statement, error)
-      path = statement.path.delete_prefix("#{Rails.root}#{File::SEPARATOR}")
-      # Drivers may return bytes, which cannot be joined with UTF-8 text
-      reason = error.message.dup.force_encoding(Encoding::UTF_8).scrub.strip
-      "#{path}:#{statement.line}: #{reason}\nStatement: #{statement.text.lines.first.strip[0, MAX_EXCERPT_LENGTH]}"
+      "#{position(statement)}: #{reason(error)}\nStatement: #{statement.text.lines.first.strip[0, MAX_EXCERPT_LENGTH]}"
     end
 
-    # A dump sets search_path, check_function_bodies, ... for the session that loads it. Rails loads
-    # a structure.sql with psql, so the application's own session never changes: put the settings back.
-    def restoring_session_settings(connection)
-      before = session_settings(connection)
-      connection.execute('SET statement_timeout = 0') # meant for web requests, not for building a schema
-      yield
-    ensure
-      changed = before.to_a - session_settings(connection)
-      calls = changed.map { |name, value| "set_config(#{connection.quote(name)}, #{connection.quote(value)}, false)" }
-      connection.execute("SELECT #{calls.join(', ')}") if calls.any?
+    def position(statement)
+      "#{statement.path.delete_prefix("#{Rails.root}#{File::SEPARATOR}")}:#{statement.line}"
     end
 
-    def session_settings(connection)
-      connection.select_rows("SELECT name, setting FROM pg_settings WHERE context IN ('user', 'superuser') ORDER BY name")
+    # Drivers may return bytes, which cannot be joined with UTF-8 text
+    def reason(error)
+      error.message.dup.force_encoding(Encoding::UTF_8).scrub.strip
     end
 
     # Query log tags are comments: MySQL would store them in routine and trigger bodies

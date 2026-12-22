@@ -163,6 +163,22 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Comments do
     SQL
   end
 
+  it 'reads the comment of the multirange type that comes with a range, but not when an extension owns the range' do
+    connection.execute(<<~SQL)
+      CREATE TYPE comments_span AS RANGE (subtype = float8, multirange_type_name = "comments Spans");
+      CREATE TYPE comments_other AS RANGE (subtype = float8);
+      COMMENT ON TYPE comments_span IS 'one';
+      COMMENT ON TYPE "comments Spans" IS 'several';
+      COMMENT ON TYPE comments_other_multirange IS 'extension';
+      CREATE EXTENSION IF NOT EXISTS citext;
+      ALTER EXTENSION citext ADD TYPE comments_other;
+    SQL
+
+    expect(statements).to eq([%(COMMENT ON TYPE "comments Spans" IS 'several';), %(COMMENT ON TYPE "comments_span" IS 'one';)])
+    config.include_custom_types = false
+    expect(section).to be_nil
+  end
+
   it 'skips what an extension owns, and the objects the dump leaves out' do
     connection.execute(<<~SQL)
       CREATE SCHEMA comments_other;
@@ -201,6 +217,7 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Comments do
         CREATE DOMAIN comments_d AS integer CONSTRAINT positive CHECK (VALUE > 0);
         CREATE FUNCTION comments_f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
         CREATE CONSTRAINT TRIGGER comments_check AFTER INSERT ON comments_t FOR EACH ROW EXECUTE FUNCTION comments_f();
+        CREATE TRIGGER comments_instead INSTEAD OF INSERT ON comments_v FOR EACH ROW EXECUTE FUNCTION comments_f();
 
         COMMENT ON COLUMN comments_t.id IS 'c';
         COMMENT ON INDEX comments_t_index IS 'c';
@@ -217,12 +234,13 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Comments do
         COMMENT ON FUNCTION comments_f() IS 'c';
         COMMENT ON TRIGGER comments_check ON comments_t IS 'c';
         COMMENT ON CONSTRAINT comments_check ON comments_t IS 'c';
+        COMMENT ON TRIGGER comments_instead ON comments_v IS 'c';
       SQL
     end
 
     it 'names each statement after the table or object it belongs to' do
       expect(section.statements.map(&:name).tally).to eq(
-        'comments_t' => 5, 'comments_t_id_seq' => 1, 'comments_v' => 2, 'comments_m' => 2, 'comments_pair' => 2,
+        'comments_t' => 5, 'comments_t_id_seq' => 1, 'comments_v' => 3, 'comments_m' => 2, 'comments_pair' => 2,
         'comments_d' => 2, 'comments_f' => 1
       )
     end
@@ -235,6 +253,12 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Comments do
         COMMENT ON INDEX "comments_t_index" IS 'c';
         COMMENT ON CONSTRAINT "comments_t_pkey" ON "comments_t" IS 'c';
       SQL
+    end
+
+    it 'leaves out the comment of a trigger with the view it is on' do
+      config.include_views = false
+
+      expect(section.statements.map(&:sql).grep(/TRIGGER/)).to eq([%(COMMENT ON TRIGGER "comments_check" ON "comments_t" IS 'c';)])
     end
 
     it 'is left out with include_comments' do

@@ -5,23 +5,11 @@ module BetterStructureSql
     module Mysql
       # Views and what they need to exist
       module Views
-        # A relation in the canonical definition of a view: the database and name after
-        # FROM or [STRAIGHT_]JOIN, past any opening parentheses
-        VIEW_RELATION_REFERENCE = /(?<![\w`])(?:from|(?:straight_)?join)\s*(?:\(\s*)*(#{Catalog::QUOTED_NAME})\.(#{Catalog::QUOTED_NAME})/i
-
         # A CREATE statement as SHOW CREATE VIEW writes it
         VIEW_STATEMENT = /
           \ACREATE\ (?:ALGORITHM=(?<algorithm>\w+)\ )?#{StoredCode::DEFINER_CLAUSE}?(?:SQL\ SECURITY\ (?<security>\w+)\ )?
           VIEW\ (?<name>#{Catalog::QUOTED_NAME})(?<columns>\ \(#{Catalog::QUOTED_NAME}(?:,#{Catalog::QUOTED_NAME})*\))?\ AS\ (?<select>.*)\z
         /mx
-
-        # What tells where the query of a view names a database: a name of two parts at least (what stands
-        # before it, its first two parts, what follows them), and what the meaning of a FROM depends on
-        QUERY_TOKEN = /
-          (?<place>(?<![\w`])(?:from|(?:straight_)?join|nextval|lastval|setval)\s*(?<opened>(?:\(\s*)*))?
-          (?<database>#{TableDefinition::IDENTIFIER})\.(?<name>#{TableDefinition::IDENTIFIER})(?<more>[.(])? |
-          #{TableDefinition::STRING} | #{TableDefinition::IDENTIFIER} | (?<![\w`])select(?!\w) | [()]
-        /xi
 
         # Fetch all views from the current database in name order
         #
@@ -47,7 +35,7 @@ module BetterStructureSql
             next if unloadable.include?(name)
 
             statement = view_statement(connection, name)
-            select = without_database(statement[:select], database)
+            select = ViewQuery.new(statement[:select], quote_identifier(database)).sql
             {
               schema: 'public', # MySQL doesn't use schemas like PostgreSQL
               name:,
@@ -111,11 +99,13 @@ module BetterStructureSql
         def views_reading(connection, tables)
           return [] if tables.empty?
 
-          dependencies = fetch_dependencies(connection)
-          reading = tables.map { |table| CreationOrder.relation_key(table) }
-          # Grows while it is iterated
-          reading.each { |key| reading.concat(dependencies.filter_map { |view, relations| view if relations.include?(key) } - reading) }
-          reading.drop(tables.size).map { |key| key.delete_prefix(CreationOrder::RELATION_PREFIX) }
+          readers = Hash.new { |hash, relation| hash[relation] = [] }
+          fetch_dependencies(connection).each { |view, relations| relations.each { |relation| readers[relation] << view } }
+
+          found = Set.new
+          level = tables.map { |table| CreationOrder.relation_key(table) }
+          level = level.flat_map { |relation| readers[relation] }.select { |view| found.add?(view) } until level.empty?
+          found.map { |key| key.delete_prefix(CreationOrder::RELATION_PREFIX) }
         end
 
         # @return [MatchData] Parts of the view's CREATE statement
@@ -135,33 +125,6 @@ module BetterStructureSql
           in_session("#{sql};", stored_settings(connection, collation)).delete_suffix(';')
         end
 
-        # A view that names the dumped database would go on reading that one, wherever the dump is loaded
-        #
-        # Both servers keep the database a statement names before a function. MariaDB writes it before
-        # sequences, and before every table and column of a view that also reads JSON_TABLE or another
-        # database. In any other place, `a`.`b` is a column b of a table or alias a, even one named like the database:
-        # also after the FROM of EXTRACT(YEAR FROM ...) and TRIM(... FROM ...), whose parentheses hold no SELECT.
-        def without_database(select, database)
-          queries = [false] # for each open parenthesis: whether a SELECT stands in it
-          select.gsub(QUERY_TOKEN) do |match|
-            parts = Regexp.last_match
-            relation = parts[:place] && (queries.last || !parts[:place].match?(/\Afrom/i))
-            follow_parentheses(queries, parts)
-            next match unless parts[:database] == quote_identifier(database) && (relation || parts[:more])
-
-            "#{parts[:place]}#{parts[:name]}#{parts[:more]}"
-          end
-        end
-
-        def follow_parentheses(queries, parts)
-          case parts[0]
-          when ')' then queries.pop
-          when /\Aselect\z/i then queries[-1] = true
-          when '(' then queries << false
-          else "#{parts[:opened]}#{parts[:more]}".count('(').times { queries << false }
-          end
-        end
-
         # @return [Boolean] Whether information_schema.VIEW_TABLE_USAGE exists
         def view_table_usage?
           !mariadb? && version_at_least?(database_version, '8.0.13')
@@ -179,11 +142,6 @@ module BetterStructureSql
 
         # Reads the relations out of the definitions, for servers that do not list them
         #
-        # A definition backtick-quotes every identifier and writes every relation with
-        # its database right after FROM or JOIN (comma joins become JOIN), so only those
-        # count. A column alias, table alias or qualifier named like another view is not a
-        # reference: as an edge it could close a cycle and put a view before the view it reads.
-        #
         # @return [Array<Array(String, String)>] View and relation of the current database it reads
         def references_in_definitions(connection)
           rows = connection.select_rows(<<~SQL.squish)
@@ -194,8 +152,7 @@ module BetterStructureSql
           SQL
 
           rows.flat_map do |view, database, definition|
-            relations = definition.scan(VIEW_RELATION_REFERENCE).select { |schema, _| schema == quote_identifier(database) }
-            relations.map { |_, relation| [view, relation[1..-2].gsub('``', '`')] }
+            ViewQuery.new(definition, quote_identifier(database)).relations.map { |relation| [view, relation] }
           end
         end
       end

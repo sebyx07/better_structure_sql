@@ -50,6 +50,8 @@ RSpec.describe BetterStructureSql::SectionBuilder do
     { name:, arguments:, definition: "CREATE FUNCTION #{name}(#{arguments})" }
   end
 
+  def extension(name, **) = { name:, quoted_name: name, ** }
+
   def view(name)
     { name:, definition: 'SELECT 1' }
   end
@@ -59,7 +61,7 @@ RSpec.describe BetterStructureSql::SectionBuilder do
   end
 
   it 'keeps the order and level of a list the adapter orders itself' do
-    sections = build(extensions: [{ name: 'postgis' }, { name: 'pgrouting', level: 1 }, { name: 'citext' }])
+    sections = build(extensions: [extension('postgis'), extension('pgrouting', level: 1), extension('citext')])
 
     expect(levels(sections, :extensions)).to eq([['postgis', 0], ['pgrouting', 1], ['citext', 0]])
   end
@@ -67,7 +69,7 @@ RSpec.describe BetterStructureSql::SectionBuilder do
   describe 'the order of a schema without dependencies' do
     it 'is fixed' do
       sections = build(
-        extensions: [{ name: 'citext' }], collations: [{ name: 'german', provider: 'icu', locale: 'de', deterministic: true }],
+        extensions: [extension('citext')], collations: [{ name: 'german', provider: 'icu', locale: 'de', deterministic: true }],
         custom_types: [type('amount', 'domain'), type('kind')], functions: [function('f')],
         sequences: [{ name: 's' }], tables: [table('b'), table('a')], indexes: [{ name: 'i', table: 'a', definition: 'CREATE INDEX i ON a (id)' }],
         views: [view('v')], materialized_views: [view('m')]
@@ -257,6 +259,56 @@ RSpec.describe BetterStructureSql::SectionBuilder do
     end
   end
 
+  describe 'a view whose default calls a function that needs the view' do
+    let(:lists) do
+      {
+        tables: [table('a'), table('z')], functions: [function('highest')],
+        views: [{ name: 'numbers', definition: 'SELECT 1', column_defaults: [{ column: 'n', default: 'highest()' }, { column: 'm', default: '7' }] }],
+        dependencies: {
+          'relation:numbers' => %w[default:numbers.n relation:z], 'default:numbers.n' => ['function:highest()'], 'function:highest()' => ['relation:numbers']
+        }
+      }
+    end
+
+    it 'gets the default after the function' do
+      sections = build(lists)
+
+      expect(outline(sections)).to eq(
+        [[:tables, :tables, %w[a z]], [:views, :views, ['numbers']], [:functions, :views, ['highest']], [:views, :views, ['numbers']]]
+      )
+      expect(sections.drop(1).flat_map(&:statements).map(&:sql)).to eq(
+        [
+          "CREATE OR REPLACE VIEW \"numbers\" AS\nSELECT 1;\nALTER VIEW \"numbers\" ALTER COLUMN \"m\" SET DEFAULT 7;",
+          'CREATE FUNCTION highest();', 'ALTER VIEW "numbers" ALTER COLUMN "n" SET DEFAULT highest();'
+        ]
+      )
+      expect(levels(sections, :views)).to eq([['numbers', 0], ['highest', 1], ['numbers', 2]])
+      expect(logger).not_to have_received(:warn)
+    end
+
+    it 'gets it with the other views when a table needed the view' do
+      lists[:dependencies]['relation:a'] = ['relation:numbers']
+
+      expect(outline(build(lists))).to eq(
+        [
+          [:tables, :tables, ['z']], [:views, :tables, ['numbers']], [:tables, :tables, ['a']],
+          [:functions, :views, ['highest']], [:views, :views, ['numbers']]
+        ]
+      )
+    end
+  end
+
+  # INSTEAD OF triggers and ON INSERT rules
+  it 'leaves out the triggers and rules of a view with the views' do
+    trigger = ->(name) { { name: 'touch', table_name: name, schema: 'public', definition: "CREATE TRIGGER touch ON #{name}", enabled: 'O' } }
+    rule = ->(name) { { name: 'keep', table: name, schema: 'public', definition: "CREATE RULE keep ON #{name};", enabled: 'O' } }
+    lists = { views: [view('v')], triggers: [trigger['t'], trigger['v']], rules: [rule['t'], rule['v']] }
+
+    expect(outline(build(lists))).to eq([[:views, :views, ['v']], [:triggers, :triggers, %w[t v]], [:rules, :triggers, %w[t v]]])
+    config.include_views = false
+    expect(outline(build(lists))).to eq([[:triggers, :triggers, ['t']], [:rules, :triggers, ['t']]])
+  end
+
   it 'logs objects that need each other and still dumps them' do
     sections = build(functions: [function('a'), function('b')], dependencies: { 'function:a()' => ['function:b()'], 'function:b()' => ['function:a()'] })
 
@@ -301,6 +353,7 @@ RSpec.describe BetterStructureSql::SectionBuilder do
         make_table(objects[key], objects.values, random) if kind == :table
       end
       schema.values.select { |object| object[:kind] == :table }.each { |table| add_parts(table, table[:inherits].map { |name| schema["relation:#{name}"] }, schema, random) }
+      schema.values.select { |object| object[:kind] == :view }.each { |view| add_default(view, schema, random) }
       schema
     end
 
@@ -337,12 +390,22 @@ RSpec.describe BetterStructureSql::SectionBuilder do
       table[:partitions].each { |child| add_parts(child, [table], schema, random, partition: true) }
     end
 
+    # Of a column of a view: may call a function that needs the view
+    def add_default(view, schema, random)
+      function = schema.keys.grep(/\Afunction:/).sample(random:)
+      view.merge!(default: function, column_defaults: [{ column: 'v', default: function }]) if function && random.rand < 0.5
+    end
+
     def members(table) = [table, *table[:partitions].flat_map { |partition| members(partition) }]
 
     # As the PostgreSQL adapter reports them: parts of a partition count for the root table
     def dependencies_of(schema)
       schema.values.each_with_object({}) do |object, dependencies|
         dependencies[object[:key]] = object[:needs].dup
+        if object[:default] && object[:kind] == :view
+          dependencies[object[:key]] |= ["default:#{object[:name]}.v"]
+          dependencies["default:#{object[:name]}.v"] = [object[:default]]
+        end
         next unless object[:kind] == :table
 
         members(object).each do |member|
@@ -359,9 +422,10 @@ RSpec.describe BetterStructureSql::SectionBuilder do
       database = SimulatedDatabase.new
       expect { objects.each { |object| database.execute(object) } }.not_to raise_error, "seed #{seed}"
       tables = schema.values.select { |object| object[:kind] == :table }.flat_map { |table| members(table) }
+      views = schema.values.select { |object| object[:kind] == :view }
 
       expect(database.keys).to eq(schema.keys.to_set), "seed #{seed}"
-      expect(database.defaults).to eq(tables.to_h { |table| [table[:name], table[:default]] }), "seed #{seed}"
+      expect(database.defaults).to eq((tables + views).to_h { |relation| [relation[:name], relation[:default]] }), "seed #{seed}"
       expect(database.checks.transform_values(&:sort)).to eq(tables.to_h { |table| [table[:name], table[:checks].pluck(:name).sort] }), "seed #{seed}"
     end
 

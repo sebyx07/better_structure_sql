@@ -236,7 +236,7 @@ module BetterStructureSql
         "ALTER TABLE #{quote_identifier(table[:name])} ADD #{constraint_definition(constraint)};"
       end
 
-      # Build ALTER SEQUENCE statements for identity sequences with a wider type than their column
+      # Build ALTER SEQUENCE statements for identity sequences of another type than their column
       #
       # An identity clause cannot name the type. RESTART moves the new sequence to its new start.
       #

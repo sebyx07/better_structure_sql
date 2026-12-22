@@ -10,8 +10,8 @@ module BetterStructureSql
   # an adapter that reports none keeps the fixed order.
   #
   # Column defaults and checks are nodes of their own ("relation:t" needs "default:t.id",
-  # which needs a function). They count as part of their table, unless the function needs the
-  # table itself: then they are {#detached?} and have to be added to the table later.
+  # which needs a function). They count as part of their table or view, unless the function needs
+  # that itself: then they are {#detached?} and have to be added later.
   class CreationOrder
     RELATION_PREFIX = 'relation:'
     FUNCTION_PREFIX = 'function:'
@@ -82,11 +82,11 @@ module BetterStructureSql
       "#{STATISTICS_PREFIX}#{name}"
     end
 
-    # @param table [String] Table name
+    # @param relation [String] Table or view name
     # @param column [String] Column name
     # @return [String] Dependency key of the column's default
-    def self.default_key(table, column)
-      "#{DEFAULT_PREFIX}#{table}.#{column}"
+    def self.default_key(relation, column)
+      "#{DEFAULT_PREFIX}#{relation}.#{column}"
     end
 
     # @param table [String] Table name
@@ -109,7 +109,7 @@ module BetterStructureSql
       end
     end
 
-    # Whether a column default or check cannot be part of CREATE TABLE, because what it calls needs the table
+    # Whether a column default or check cannot come with its table or view, because what it calls needs that
     #
     # @param key [String] Dependency key of the default or check
     # @return [Boolean]

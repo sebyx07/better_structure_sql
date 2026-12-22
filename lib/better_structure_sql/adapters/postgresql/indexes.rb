@@ -91,12 +91,13 @@ module BetterStructureSql
                 LEFT JOIN pg_attribute col ON col.attrelid = i.indrelid AND col.attnum = i.indkey[a.attnum - 1]
                 WHERE a.attrelid = ic.oid
               ) END AS key_columns,
-              CASE WHEN ic.relkind = 'I' THEN pg_get_expr(i.indexprs, i.indrelid) END AS expressions,
-              CASE WHEN ic.relkind = 'I' THEN (
-                SELECT json_agg(a.attname)
+              CASE WHEN ic.relkind = 'I' AND i.indexprs IS NOT NULL THEN (
+                SELECT json_agg(json_build_array(COALESCE(col.attname, a.attname),
+                                                 CASE WHEN col.attname IS NULL THEN pg_get_indexdef(ic.oid, a.attnum, false) END) ORDER BY a.attnum)
                 FROM pg_attribute a
-                WHERE a.attrelid = ic.oid AND i.indkey[a.attnum - 1] = 0
-              ) END AS expression_names,
+                LEFT JOIN pg_attribute col ON col.attrelid = i.indrelid AND col.attnum = i.indkey[a.attnum - 1]
+                WHERE a.attrelid = ic.oid
+              ) END AS key_expressions,
               CASE WHEN ic.relkind = 'I' OR t.relispartition THEN (
                 SELECT json_build_array(i.indoption::text, i.indclass::text, ic.reloptions,
                                         json_agg(json_build_array(a.attoptions, a.attstattarget) ORDER BY a.attnum))
@@ -153,10 +154,19 @@ module BetterStructureSql
         # Whether CREATE INDEX would name the expressions of an index as they are named now
         #
         # The name comes from the function, type or column in the expression, and stays when that column is
-        # renamed. A name the expression does not contain any more may be such a former column.
+        # renamed. A name the expression does not contain any more may be such a former column. A name that
+        # an earlier column of the index has gets a number.
         def current_expression_names?(index)
-          names = JSON.parse(index['expression_names'] || '[]').map { |name| name.sub(/\d+\z/, '') }
-          (names - GENERIC_EXPRESSION_NAMES).all? { |name| index['expressions'].match?(/(?<!\w)#{Regexp.escape(name)}\d*(?!\w)/i) }
+          earlier = []
+          JSON.parse(index['key_expressions'] || '[]').all? do |name, expression|
+            numbered = earlier.select { |other| name.match?(/\A#{Regexp.escape(other)}\d+\z/) }
+            earlier << name
+            expression.nil? || [name, *numbered].any? { |candidate| names_expression?(candidate, expression) }
+          end
+        end
+
+        def names_expression?(name, expression)
+          GENERIC_EXPRESSION_NAMES.include?(name) || expression.match?(/(?<!\w)#{Regexp.escape(name)}(?!\w)/i)
         end
 
         # Table, uniqueness and columns: what two indexes PostgreSQL considers a match have in common

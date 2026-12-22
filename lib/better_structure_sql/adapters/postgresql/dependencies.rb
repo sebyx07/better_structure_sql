@@ -5,20 +5,35 @@ module BetterStructureSql
     module Postgresql
       # What each object needs to exist before it can be created, from pg_depend
       module Dependencies
+        # The relations of the dumped schema, by the one whose statement creates them: partitions come with
+        # their root table, the sequence of an identity column with the table of that column
+        RELATIONS_SQL = <<~SQL.freeze
+          SELECT c.oid, c.reltype, c.relkind, c.relname, creator.oid <> c.oid AS is_identity_sequence,
+                 COALESCE(root.relname, creator.relname) AS name,
+                 '#{CreationOrder::RELATION_PREFIX}' || COALESCE(root.relname, creator.relname) AS key
+          FROM pg_class c
+          LEFT JOIN pg_depend identity ON c.relkind = 'S' AND identity.classid = 'pg_class'::regclass
+            AND identity.objid = c.oid AND identity.deptype = 'i'
+          JOIN pg_class creator ON creator.oid = COALESCE(identity.refobjid, c.oid)
+          LEFT JOIN pg_class root ON root.oid = CASE WHEN creator.relispartition THEN pg_partition_root(creator.oid) END
+          WHERE c.relnamespace = %<schema>s::regnamespace AND c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S')
+        SQL
+
         # Names every object of the dumped schema once, then joins pg_depend on both sides.
         #
         # object:    what can be needed. Arrays, multiranges and range constructors count as their
-        #            type, row types as their relation, partitions as their root table (it brings them).
+        #            type, row types as their relation, relations as in RELATIONS_SQL.
         #            Every relation has a row type, so only those something needs are looked at.
         # dependent: what needs something, by the statement that creates it:
-        #   - views: their query (rule _RETURN; other rules are created later) and column defaults
+        #   - views: their query (rule _RETURN; other rules are created later)
         #   - materialized views: their query, the indexes and the statistics written with them
         #   - tables: column types, parents, functions of the partition key, of generated columns
         #     and of exclusion constraints
-        #   - table defaults and checks: nodes of their own ("default:table.column",
-        #     "check:table.constraint") that the table needs, because they can also be added later.
-        #     The columns of the table and the sequences they name are left out: both exist by then.
-        #     Another relation is a constant, 't'::regclass, which is looked up when the table is created
+        #   - column defaults and checks: nodes of their own ("default:relation.column",
+        #     "check:table.constraint") that the table or view needs, because they can also be added later.
+        #     What exists by then is left out: the columns of the table, sequences (one of an identity column
+        #     only in its own table) and the view of a view's default. Another relation is a constant,
+        #     't'::regclass, which is looked up when the table is created
         #     (PostgreSQL 14 records the functions of a generated column as automatic dependencies)
         #   - table indexes ("index:name") and extended statistics ("statistics:name")
         #   - routines (signature, BEGIN ATOMIC body), custom types (attributes, base type, subtype,
@@ -29,11 +44,7 @@ module BetterStructureSql
           WITH needed_type AS (
             SELECT DISTINCT refobjid AS oid FROM pg_depend WHERE refclassid = 'pg_type'::regclass AND deptype = 'n'
           ), relation AS (
-            SELECT c.oid, c.reltype, c.relkind, COALESCE(root.relname, c.relname) AS name,
-                   '#{CreationOrder::RELATION_PREFIX}' || COALESCE(root.relname, c.relname) AS key
-            FROM pg_class c
-            LEFT JOIN pg_class root ON root.oid = CASE WHEN c.relispartition THEN pg_partition_root(c.oid) END
-            WHERE c.relnamespace = %<schema>s::regnamespace AND c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S')
+            #{RELATIONS_SQL}
           ), type AS (
             SELECT t.oid, t.typarray, t.typrelid, r.rngmultitypid,
                    COALESCE(relation.key, '#{CreationOrder::TYPE_PREFIX}' || t.typname) AS key
@@ -84,12 +95,11 @@ module BetterStructureSql
             WHERE r.ev_type = '1'
             UNION ALL
             SELECT 'pg_attrdef'::regclass, ad.oid,
-                   CASE WHEN own.node THEN '#{CreationOrder::DEFAULT_PREFIX}' || relation.name || '.' || a.attname ELSE relation.key END,
-                   CASE WHEN own.node THEN relation.key END
+                   CASE WHEN a.attgenerated = '' THEN '#{CreationOrder::DEFAULT_PREFIX}' || relation.name || '.' || a.attname ELSE relation.key END,
+                   CASE WHEN a.attgenerated = '' THEN relation.key END
             FROM pg_attrdef ad
             JOIN relation ON relation.oid = ad.adrelid
             JOIN pg_attribute a ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
-            CROSS JOIN LATERAL (SELECT relation.relkind <> 'v' AND a.attgenerated = '' AS node) own
             UNION ALL
             SELECT 'pg_constraint'::regclass, con.oid, '#{CreationOrder::CHECK_PREFIX}' || relation.name || '.' || con.conname, relation.key
             FROM pg_constraint con
@@ -118,7 +128,9 @@ module BetterStructureSql
             JOIN object ON object.classid = d.refclassid AND object.oid = d.refobjid
             WHERE (d.deptype = 'n' OR (d.deptype = 'a' AND d.refclassid = 'pg_proc'::regclass)) AND dependent.key <> object.key
               AND (dependent.owner IS NULL OR d.refclassid <> 'pg_class'::regclass
-                OR (d.refobjsubid = 0 AND d.refobjid NOT IN (SELECT seqrelid FROM pg_sequence)))
+                OR (d.refobjsubid = 0
+                  AND d.refobjid NOT IN (SELECT oid FROM relation WHERE relkind = 'S' AND NOT is_identity_sequence)
+                  AND (object.key <> dependent.owner OR d.refobjid NOT IN (SELECT oid FROM relation WHERE relkind IN ('S', 'v')))))
           )
           SELECT key COLLATE "C", needs COLLATE "C" FROM edge
           UNION
@@ -135,13 +147,22 @@ module BetterStructureSql
 
         # PostgreSQL does not look into a body given as a string, so pg_depend does not say what it reads
         BODIES_SQL = <<~SQL.freeze
-          SELECT '#{CreationOrder::FUNCTION_PREFIX}' || proname || '(' || pg_get_function_identity_arguments(oid) || ')', proname, prosrc
-          FROM pg_proc
+          SELECT '#{CreationOrder::FUNCTION_PREFIX}' || proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', proname,
+                 l.lanname IN ('sql', 'plpgsql'), prosrc
+          FROM pg_proc p
+          JOIN pg_language l ON l.oid = prolang
           WHERE pronamespace = %<schema>s::regnamespace
-          ORDER BY proname, oid
+          ORDER BY proname, p.oid
         SQL
 
-        private_constant :DEPENDENCIES_SQL, :BODIES_SQL
+        # A comment of SQL or PL/pgSQL, or what can hold a "--" that is none: a string, a quoted name
+        COMMENT_OR_QUOTED = %r{
+          (?<comment> --[^\n]*+ | (?<block> /\*(?:[^/*]++|/(?!\*)|\*(?!/)|\g<block>)*+\*/ )) |
+          (?<![[:word:]$])[eE]'(?:[^'\\]++|\\.|'')*+' | '[^']*+' | "[^"]*+" |
+          (?<![[:word:]$])\$(?<tag>(?:[[:alpha:]_][[:word:]]*+)?+)\$.*?\$\k<tag>\$
+        }mx
+
+        private_constant :RELATIONS_SQL, :DEPENDENCIES_SQL, :BODIES_SQL, :COMMENT_OR_QUOTED
 
         # Dependencies between the objects of the dumped schema
         #
@@ -162,52 +183,75 @@ module BetterStructureSql
         # @param dependencies [Hash<String, Array<String>>] Recorded dependencies
         # @return [Hash<String, Array<String>>] Dependencies including the hints
         def add_opaque_reads(connection, dependencies)
-          views = select_in_dumped_schema(connection, <<~SQL.squish).to_h { |name, kind| [CreationOrder.relation_key(name), kind] }
-            SELECT relname, relkind FROM pg_class
+          materialized, views = select_in_dumped_schema(connection, <<~SQL.squish).partition(&:last).map { |rows| rows.to_set(&:first) }
+            SELECT '#{CreationOrder::RELATION_PREFIX}' || relname, relkind = 'm' FROM pg_class
             WHERE relkind IN ('v', 'm') AND relnamespace = %<schema>s::regnamespace ORDER BY relname
           SQL
-          callers = views.filter_map do |view, kind|
-            view if kind == 'm' && everything_reached(dependencies, view).any? { |key| key.start_with?(CreationOrder::FUNCTION_PREFIX) }
-          end
-          return dependencies if callers.empty?
+          recorded = materialized.index_with { |view| used_by_query(dependencies, view, views) }
+          recorded.select! { |_, used| used.any? { |key| key.start_with?(CreationOrder::FUNCTION_PREFIX) } }
+          return dependencies if recorded.empty?
 
           types = dependencies.keys.select { |key| key.start_with?(CreationOrder::TYPE_PREFIX) }
-          reads = dependencies.merge(names_in_bodies(connection, views.keys + types)) { |_, recorded, named| recorded | named }
-          dependents = Hash.new { |keys, key| keys[key] = [] }
-          dependencies.each { |key, needs| needs.each { |need| dependents[need] << key } }
-          callers.each do |view|
-            hints = everything_reached(reads, view) - everything_reached(dependencies, view) - everything_reached(dependents, view)
-            hints.each { |hint| dependents[hint] << view }
+          reads = dependencies.merge(names_in_bodies(connection, types)) { |_, needs, named| needs | named }
+          recorded.each do |view, used|
+            hints = (used_by_query(reads, view, views) - used).reject { |hint| everything_reached(dependencies, hint).include?(view) }
             dependencies[view] = (dependencies[view] + hints).sort if hints.any?
           end
           dependencies
         end
 
-        # @param objects [Array<String>] Keys of the views and types to look for
-        # @return [Hash<String, Array<String>>] Function key => functions and given objects its body names
-        def names_in_bodies(connection, objects)
-          bodies = select_in_dumped_schema(connection, BODIES_SQL)
-          keys = bodies.group_by { |_, name, _| name }.transform_values { |rows| rows.map(&:first) }
-          objects.each { |key| (keys[key.split(':', 2).last] ||= []) << key }
+        # What the query of a materialized view uses: relations, and through views, types and functions what these
+        # use. It reads the rows of a table or another materialized view as they are, whatever made them.
+        #
+        # @param edges [Hash<String, Array<String>>] Key => what it uses
+        # @param views [Set<String>] Keys of the views that are not materialized
+        # @return [Array<String>] Keys, starting with the materialized view itself
+        def used_by_query(edges, materialized_view, views)
+          everything_reached(edges, materialized_view) do |key|
+            views.include?(key) || key.start_with?(CreationOrder::FUNCTION_PREFIX, CreationOrder::TYPE_PREFIX)
+          end
+        end
 
-          bodies.to_h { |function, _, body| [function, names(body).flat_map { |name| keys.fetch(name, []) }] }
+        # @param types [Array<String>] Keys of the types to look for
+        # @return [Hash<String, Array<String>>] Function key => functions, relations and given types its body names
+        def names_in_bodies(connection, types)
+          bodies = select_in_dumped_schema(connection, BODIES_SQL)
+          relations = select_in_dumped_schema(connection, "SELECT relname, key FROM (#{RELATIONS_SQL}) relation ORDER BY relname")
+          keys = Hash.new { |hash, name| hash[name] = [] }
+          bodies.each { |function, name| keys[name] << function }
+          relations.each { |name, key| keys[name] << key }
+          types.each { |key| keys[key.delete_prefix(CreationOrder::TYPE_PREFIX)] << key }
+
+          bodies.to_h { |function, _, sql, body| [function, names(sql ? without_comments(body) : body).flat_map { |name| keys.fetch(name, []) }] }
+        end
+
+        def without_comments(body)
+          body.gsub(COMMENT_OR_QUOTED) { |text| Regexp.last_match[:comment] ? ' ' : text }
         end
 
         # @return [Array<String>] Everything in the body that can be a name: words as they are and in
-        #   lower case, as PostgreSQL reads them without quotes, and what stands in double quotes
+        #   lower case, as PostgreSQL reads them without quotes, and what stands in double quotes.
+        #   A "$" can be part of a name or end a quoted string: words are taken with and without it.
         def names(body)
-          words = body.scan(/[[:word:]]+/)
+          words = body.scan(/[[:word:]$]+/)
+          words |= words.flat_map { |word| word.split('$') }
           quoted = body.scan(/"((?:[^"]|"")+)"/).map { |(name)| name.gsub('""', '"') }
           (words + words.map { |word| word.downcase(:ascii) } + quoted).uniq
         end
 
-        # @param edges [Hash<String, Array<String>>] Key => what it needs, or what needs it
-        # @return [Array<String>] The key and all it is connected to, directly or through other objects
-        def everything_reached(edges, key)
-          reached = [key]
+        # @param edges [Hash<String, Array<String>>] Key => what it needs
+        # @yieldparam key [String] A key that was reached. Without a block all of them are followed
+        # @yieldreturn [Boolean] Whether to follow it
+        # @return [Array<String>] The given key and all it needs, directly or through other objects
+        def everything_reached(edges, start)
+          reached = [start]
           seen = reached.to_set
           # Grows while it is iterated
-          reached.each { |current| reached.concat(edges.fetch(current, []).select { |following| seen.add?(following) }) }
+          reached.each do |key|
+            next unless key == start || !block_given? || yield(key)
+
+            reached.concat(edges.fetch(key, []).select { |following| seen.add?(following) })
+          end
         end
 
         # @param sql [String] Query with a %<schema>s placeholder

@@ -37,24 +37,20 @@ module BetterStructureSql
 
         # Sets the collation most of the code was created under; {#stored_settings} writes the exceptions
         #
-        # Nothing for an ordinary Rails database, whose code and connections have the server's default.
-        # The connection counts because it is configured like the one that loads the dump: with a
-        # "collation:" in database.yml it would pass that on to code that has the default.
+        # Nothing for code that has the server's default, which is what SchemaLoader starts from.
         #
         # @return [String, nil] SQL statement
         def dump_header
-          return if stored_collations(connection).empty?
-
           collation = usual_collation(connection)
-          in_use = [collation, connection.select_value('SELECT @@SESSION.collation_connection')]
-          "SET collation_connection = #{quote_string(collation)};" unless in_use.uniq == [default_collation_connection(connection)]
+          "SET collation_connection = #{quote_string(collation)};" unless collation == default_collation_connection(connection)
         end
 
         private
 
         # Complete the CREATE statement of a routine, trigger or event so that a load gives it the meaning it has now
         #
-        # The DEFINER is left out: the account may not exist where the dump is loaded.
+        # The DEFINER is left out: the account may not exist where the dump is loaded. The code then runs with
+        # the rights of the account that loads it.
         #
         # @param statement [String] CREATE statement without a trailing ";"
         # @param settings [Hash<Symbol, String>] Session variables the statement depends on, see {#stored_settings}
@@ -67,8 +63,6 @@ module BetterStructureSql
         #
         # The sql_mode is compared with the one a load sets, never with the current session's: the
         # same schema gives the same dump on every connection.
-        #
-        # sql_mode stays last: SqlLexer finds the end of a package by the SET that restores it.
         #
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
         # @param sql_mode [String, nil] nil for views, which are stored parsed

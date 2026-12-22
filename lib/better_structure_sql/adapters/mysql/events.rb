@@ -18,7 +18,7 @@ module BetterStructureSql
         #
         # - An event without STARTS gets its creation time as STARTS. That value is left out, or
         #   every database would have its own; it stays when ENDS is set, because an ENDS before the
-        #   implied start is an error.
+        #   implied start is an error. A STARTS written out as the second of its creation looks the same.
         # - An event that is over (AT or ENDS has passed) and does not preserve itself is not dumped:
         #   the server drops it, or would refuse to create it again. A preserved one is disabled, as
         #   the server does when it creates or completes it.

@@ -33,12 +33,16 @@ module BetterStructureSql
     }.freeze
     private_constant :QUOTED_TEXT, :PLAIN_TEXT
 
+    # What may stand between two keywords
+    BLANK = %r{(?>(?:\s|--[^\n]*|/\*(?m:.*?)\*/)+)}
+    private_constant :BLANK
+
     # Keywords that open or close a block of statements, or tell where the next statement starts.
     # BEGIN and END are valid column names in MySQL and SQLite, hence the position checks in #skip_body_keyword.
     BODY_KEYWORDS = {
-      postgresql: /BEGIN\s+ATOMIC|CASE|END/,
+      postgresql: /BEGIN#{BLANK}ATOMIC|CASE|END/,
       mysql: /
-        BEGIN(?!\s*[,;=<>]|\s+FROM\b) | END(?:\s+(?:IF|CASE|LOOP|WHILE|REPEAT|FOR))? | CASE | WHEN | ELSEIF | THEN |
+        BEGIN(?!\s*[,;=<>]) | RETURN | SELECT | END(?:\s+(?:IF|CASE|LOOP|WHILE|REPEAT|FOR))? | CASE | WHEN | ELSEIF | THEN |
         ELSE | DO | LOOP | WHILE | REPEAT(?!\s*\() | FOR\s+\S+\s+IN | HANDLER
       /x,
       sqlite: /BEGIN|CASE|END/
@@ -49,13 +53,12 @@ module BetterStructureSql
     end.freeze
 
     # Statements that can hold a body (a RULE holds its statements in parentheses)
-    BODY_STATEMENT = %r{
-      (?<blank> (?>(?:\s|/\*.*?\*/)+) ){0}
+    BODY_STATEMENT = /
       (?:CREATE|ALTER)
-      (?:\g<blank>(?:OR\s+REPLACE|TEMP|TEMPORARY|AGGREGATE|DEFINER\s*=\s*(?:`[^`]*`|'[^']*'|[^\s`'])+))*
-      \g<blank>(?:PROCEDURE|FUNCTION|TRIGGER|EVENT|RULE)\b
+      (?:#{BLANK}(?:OR\s+REPLACE|TEMP|TEMPORARY|AGGREGATE|DEFINER\s*=\s*(?:`[^`]*`|'[^']*'|[^\s`'])+))*
+      #{BLANK}(?:PROCEDURE|FUNCTION|TRIGGER|EVENT|RULE)\b
       | BEGIN\s+NOT\s+ATOMIC\b
-    }imx
+    /imx
 
     # The rest of a string with backslash escapes, by its quote
     ESCAPED_STRINGS = {
@@ -66,19 +69,28 @@ module BetterStructureSql
     # The value a MySQL statement gives to sql_mode, which decides what a backslash means from there on
     SQL_MODE_ASSIGNMENT = %r{\A(?:/\*!\d*\s*)?SET\b.*\bsql_mode\s*=\s*('[^']*'|[^\s,;]+)}im
 
+    # The variable a statement keeps the current sql_mode in, to set it again later
+    SAVED_SQL_MODE = %r{\A(?:/\*!\d*\s*)?SET\b.*?(@\w+)\s*=\s*@@(?:SESSION\.)?sql_mode\b}im
+
     # MariaDB's packages and Oracle mode have a block syntax of their own. A dump sets the sql_mode
     # for each such object and restores it right after, which tells where the object ends.
-    ORACLE_OBJECT = /CREATE\b.*?;(?=\s*^SET\b[^;\n]*\bsql_mode = @saved_sql_mode;)/im
+    ORACLE_OBJECT = /CREATE\b.*?;(?=\s*^SET\b[^;\n]*\bsql_mode = @saved_sql_mode\b)/im
+    PACKAGE = /CREATE\s+(?:OR\s+REPLACE\s+)?PACKAGE\b/i
 
     # Position right after the opening quote of a PostgreSQL E'...' string
     AFTER_ESCAPE_PREFIX = /(?<=[eE]')(?<![\w$\x80-\xFF][eE]')/n
 
+    # @return [String] The sql_mode the text leaves behind, for the text that comes after it
+    attr_reader :sql_mode
+
     # @param sql [String] SQL text
     # @param dialect [Symbol] :postgresql, :mysql or :sqlite
-    def initialize(sql, dialect: :postgresql)
+    # @param sql_mode [String] The MySQL sql_mode the text starts with
+    def initialize(sql, dialect: :postgresql, sql_mode: '')
       @sql = sql
       @dialect = dialect
       @tokens = TOKENS.fetch(dialect)
+      @initial_sql_mode = sql_mode
     end
 
     # Splits the text into statements; text holding only comments yields none
@@ -96,7 +108,8 @@ module BetterStructureSql
       # Bytes: positions are cheap and invalid characters do not raise
       @scanner = StringScanner.new(@sql.b, fixed_anchor: true)
       @delimiter = ';'
-      @sql_mode = ''
+      @sql_mode = @initial_sql_mode
+      @saved_sql_modes = {}
       @line = 1
       result = []
 
@@ -125,8 +138,11 @@ module BetterStructureSql
     end
 
     def track_sql_mode(statement)
-      value = statement.b[SQL_MODE_ASSIGNMENT, 1]
-      @sql_mode = value.upcase if value
+      sql = statement.b
+      variable = sql[SAVED_SQL_MODE, 1]
+      @saved_sql_modes[variable] = @sql_mode if variable
+      value = sql[SQL_MODE_ASSIGNMENT, 1]
+      @sql_mode = @saved_sql_modes.fetch(value) { value.upcase } if value
     end
 
     # Moves right after the next token that needs a closer look
@@ -172,7 +188,7 @@ module BetterStructureSql
     def skip_statement
       if @delimiter != ';'
         skip_delimited_statement
-      elsif (@sql_mode.include?('ORACLE') || @scanner.match?(/CREATE\s+PACKAGE\b/i)) && @scanner.skip(ORACLE_OBJECT)
+      elsif (oracle? || @scanner.match?(PACKAGE)) && @scanner.skip(ORACLE_OBJECT)
         nil # moved past the whole object
       elsif @scanner.match?(BODY_STATEMENT)
         skip_statement_with_body
@@ -182,6 +198,10 @@ module BetterStructureSql
         end
       end
       trim_unterminated_statement if @scanner.eos?
+    end
+
+    def oracle?
+      @sql_mode.include?('ORACLE')
     end
 
     # After a DELIMITER line only that delimiter ends a statement, whatever the body holds
@@ -302,6 +322,9 @@ module BetterStructureSql
         mark_statement_start
       when 'ELSE', 'DO' then mark_statement_start
       when 'HANDLER' then @expects_begin = true
+      when 'RETURN', 'SELECT'
+        # The body is this one statement, unless Oracle mode says "FUNCTION f RETURN int AS BEGIN"
+        @expects_begin &&= oracle? || @parentheses.positive?
       else # LOOP, WHILE, REPEAT, FOR ... IN
         @blocks << :block
         mark_statement_start

@@ -13,10 +13,12 @@ RSpec.describe BetterStructureSql::SchemaLoader do
 
   before do
     allow(BetterStructureSql).to receive(:connection).and_return(connection)
-    allow(connection).to receive(:execute) { |sql| executed << sql unless sql == 'SET statement_timeout = 0' }
+    allow(connection).to receive(:execute) { |sql| executed << sql unless sql.start_with?('SET statement_timeout = 0') }
     allow(connection).to receive(:transaction).and_yield
+    allow(connection).to receive(:quote) { |value| "'#{value}'" }
+    allow(connection).to receive(:select_value).with(/current_setting/).and_return('none')
     allow(connection).to receive(:select_value).with('SHOW client_encoding').and_return('UTF8')
-    allow(connection).to receive_messages(select_rows: [], tables: [])
+    allow(connection).to receive_messages(select_rows: [], data_sources: [], show_variable: 0)
   end
 
   after { FileUtils.rm_rf(temp_dir) }
@@ -40,7 +42,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
 
       loader.load(schema_dir)
 
-      expect(executed).to eq([files.join("\n;\n")])
+      expect(executed).to eq(files)
     end
 
     it 'ignores what is not a SQL file of a numbered directory' do
@@ -52,7 +54,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
 
       loader.load(schema_dir)
 
-      expect(executed).to eq(['SELECT 1;'])
+      expect(executed).to eq(['SELECT 1'])
     end
 
     it 'raises LoadError for a directory without SQL files' do
@@ -71,17 +73,18 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     context 'with MySQL' do
       let(:adapter_name)   { 'Mysql2' }
       let(:character_sets) { %w[utf8mb4 utf8mb4] }
-      # Without the statements that set and restore the session
-      let(:loaded) { executed[2...-1] }
+      # Variables whose value a load has changed
+      let(:session)        { {} }
+      # Without the statements that set the session
+      let(:loaded) { executed.drop(3) }
 
       before do
         adapter = double('adapter', load_sql_mode: 'STRICT_TRANS_TABLES')
         allow(BetterStructureSql::Adapters::Registry).to receive(:adapter_for).with(connection, adapter_override: :mysql).and_return(adapter)
-        allow(connection).to receive(:quote) { |value| "'#{value}'" }
         allow(connection).to receive(:select_rows).with(/\ASELECT @@SESSION.character_set_client/).and_return([character_sets])
         # A server that does not know restrict_fk_on_non_standard_key
         allow(connection).to receive(:select_rows).with(/\ASHOW SESSION VARIABLES/) do |sql|
-          (sql.scan(/'(\w+)'/).flatten - ['restrict_fk_on_non_standard_key']).reverse.map { |name| [name, 'value'] }
+          (sql.scan(/'(\w+)'/).flatten - ['restrict_fk_on_non_standard_key']).reverse.map { |name| [name, session.fetch(name, 'value')] }
         end
       end
 
@@ -94,21 +97,23 @@ RSpec.describe BetterStructureSql::SchemaLoader do
         SQL
         allow(connection).to receive(:execute) do |sql|
           executed << sql
-          raise ActiveRecord::StatementInvalid, 'syntax error' if sql == 'BROKEN'
+          next unless sql == 'BROKEN'
+
+          session.update('lc_time_names' => 'de_DE', 'sql_mode' => 'STRICT_TRANS_TABLES', 'time_zone' => '+05:00')
+          raise ActiveRecord::StatementInvalid, 'syntax error'
         end
-        variables = %w[
-          character_set_client character_set_results collation_connection foreign_key_checks lc_time_names sql_mode time_zone unique_checks
-        ]
+        variables = %w[character_set_client character_set_results collation_connection lc_time_names sql_mode time_zone]
 
         expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /:2: syntax error/)
         expect(executed).to eq(
           [
             "SET #{variables.map { |name| "@load_#{name} = @@SESSION.#{name}" }.join(', ')}, SESSION sql_mode = ''",
             "SET SESSION sql_mode = 'STRICT_TRANS_TABLES'",
+            "SET SESSION character_set_client = utf8mb4, SESSION collation_connection = COLLATION(CONVERT('' USING utf8mb4))",
             'SET @saved_time_zone = @@time_zone, @saved_lc_time_names = @@lc_time_names, ' \
             "time_zone = '+05:00', lc_time_names = 'de_DE'",
             'BROKEN',
-            "SET #{variables.map { |name| "SESSION #{name} = @load_#{name}" }.join(', ')}"
+            'SET SESSION lc_time_names = @load_lc_time_names, SESSION sql_mode = @load_sql_mode, SESSION time_zone = @load_time_zone'
           ]
         )
       end
@@ -122,6 +127,33 @@ RSpec.describe BetterStructureSql::SchemaLoader do
         expect(loaded).to eq(['CREATE TABLE a (id int)'])
       end
 
+      it 'puts nothing back when nothing changed: a statement the server refuses would hide the error of the load' do
+        write('05_tables/000001.sql', "SET max_allowed_packet = 1;\n")
+
+        loader.load(schema_dir)
+
+        expect(loaded).to eq(['SET max_allowed_packet = 1'])
+      end
+
+      it 'reads a file under the sql_mode and with the line numbers it has on the server' do
+        write('_header.sql', "SET sql_mode = 'NO_BACKSLASH_ESCAPES';\n")
+        write('03_functions/a.sql', "SET @saved_sql_mode = @@sql_mode, sql_mode = 'ANSI_QUOTES';\nCREATE VIEW v AS SELECT '\\';';\nSET sql_mode = @saved_sql_mode;\n")
+        write('05_tables/a.sql', "SELECT 'C:\\';\nSELECT 'x';\n")
+
+        loader.load(schema_dir)
+
+        expect(loaded.drop(2)).to eq(["CREATE VIEW v AS SELECT '\\';'", 'SET sql_mode = @saved_sql_mode', "SELECT 'C:\\'", "SELECT 'x'"])
+      end
+
+      it 'compares table names as the server does' do
+        allow(connection).to receive_messages(data_sources: ['Users'])
+        write('05_tables/a.sql', "CREATE TABLE IF NOT EXISTS `users` (id int);\n")
+
+        expect { loader.load(schema_dir) }.not_to raise_error
+        allow(connection).to receive(:show_variable).with('lower_case_table_names').and_return(1)
+        expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /has tables of this schema already: users\./)
+      end
+
       it 'sends UTF-8 text as it is over a utf8mb4 connection' do
         write('05_tables/000001.sql', "CREATE TABLE `ü` (id int);\n")
 
@@ -133,17 +165,12 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       context 'when the connection has another encoding' do
         let(:character_sets) { %w[latin1 utf8mb4] }
 
-        it 'announces UTF-8 to the server and sends bytes, which the driver does not convert' do
+        it 'sends bytes, which the driver does not convert' do
           write('05_tables/000001.sql', "CREATE TABLE `ü` (id int);\n")
 
           loader.load(schema_dir)
 
-          expect(loaded).to eq(
-            [
-              "SET SESSION character_set_client = utf8mb4, SESSION collation_connection = COLLATION(CONVERT('' USING utf8mb4))",
-              'CREATE TABLE `ü` (id int)'.b
-            ]
-          )
+          expect(loaded.map { |sql| [sql, sql.encoding] }).to eq([['CREATE TABLE `ü` (id int)'.b, Encoding::BINARY]])
         end
       end
 
@@ -216,11 +243,20 @@ RSpec.describe BetterStructureSql::SchemaLoader do
   describe '#load with a file' do
     it 'executes the file content' do
       file = temp_dir.join('structure.sql')
-      File.write(file, 'CREATE TABLE a ();')
+      File.write(file, "CREATE TABLE a ();\nCOMMENT ON TABLE a IS 'b' -- c")
 
       loader.load(file)
 
-      expect(executed).to eq(['CREATE TABLE a ();'])
+      expect(executed).to eq(["CREATE TABLE a ();\n;\nCOMMENT ON TABLE a IS 'b' -- c"])
+    end
+
+    it 'sends statement by statement what a rollback would not undo, so that nothing runs twice' do
+      file = temp_dir.join('structure.sql')
+      File.write(file, "CREATE TABLE a ();\nSELECT nextval('s');")
+
+      loader.load(file)
+
+      expect(executed).to eq(['CREATE TABLE a ()', "SELECT nextval('s')"])
     end
 
     it 'names a file of the application by its path from the root' do
@@ -235,10 +271,12 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     it 'does not retry on another connection when it loses this one' do
       file = temp_dir.join('structure.sql')
       File.write(file, 'SELECT 1;')
-      allow(connection).to receive(:execute).with('SELECT 1;').and_raise(ActiveRecord::ConnectionFailed, 'server closed the connection')
+      allow(connection).to receive(:execute).with('SELECT 1').and_raise(ActiveRecord::ConnectionFailed, 'server closed the connection')
 
-      expect { loader.load(file) }.to raise_error(ActiveRecord::ConnectionFailed)
-      expect(connection).to have_received(:execute).with('SELECT 1;').once
+      expect { loader.load(file) }.to raise_error(described_class::LoadError, /structure\.sql:1: server closed the connection/) { |error|
+        expect(error.cause).to be_a(ActiveRecord::ConnectionFailed)
+      }
+      expect(connection).to have_received(:execute).with('SELECT 1').once
     end
   end
 

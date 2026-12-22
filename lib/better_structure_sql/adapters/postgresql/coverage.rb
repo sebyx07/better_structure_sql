@@ -121,10 +121,11 @@ module BetterStructureSql
           LEFT JOIN pg_class rel ON rel.oid = CASE d.classid WHEN 'pg_class'::regclass THEN d.objid
             ELSE COALESCE(def.adrelid, con.conrelid, rew.ev_class, trg.tgrelid, pol.polrelid) END
           LEFT JOIN pg_type typ ON typ.oid = CASE d.classid WHEN 'pg_type'::regclass THEN d.objid ELSE con.contypid END
-          LEFT JOIN pg_proc pro ON d.classid = 'pg_proc'::regclass AND pro.oid = d.objid
           WHERE (d.deptype = 'n' OR d.classid = 'pg_class'::regclass AND rel.relispartition)
             AND rel.relkind IS DISTINCT FROM 'f'
-            AND COALESCE(rel.relnamespace, typ.typnamespace, pro.pronamespace) = '#{DUMPED_SCHEMA}'::regnamespace
+            AND (COALESCE(rel.relnamespace, typ.typnamespace) = '#{DUMPED_SCHEMA}'::regnamespace
+              OR d.classid IN ('pg_proc'::regclass, 'pg_ts_config'::regclass, 'pg_ts_dict'::regclass, 'pg_statistic_ext'::regclass)
+                AND (pg_identify_object(d.classid, d.objid, 0)).schema = '#{DUMPED_SCHEMA}')
           GROUP BY 1, 2, 3
         SQL
 

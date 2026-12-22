@@ -57,6 +57,8 @@ CREATE TABLE tables_identity_wide (
 ALTER SEQUENCE tables_identity_wide_id_seq AS bigint;
 ALTER SEQUENCE "tables Wide small" AS integer START WITH -1 INCREMENT BY -1 MINVALUE -100000 MAXVALUE -1 CACHE 5 CYCLE RESTART;
 ALTER SEQUENCE tables_identity_wide_large_seq AS integer;
+-- LIKE copies the sequence as bigint, with the limits of the column's type
+CREATE TABLE tables_identity_copy (LIKE tables_identity_wide INCLUDING IDENTITY);
 
 -- Partitions: plain ones, then every way to differ from the parent
 CREATE TABLE tables_parts (id integer NOT NULL, kind text NOT NULL, amount integer DEFAULT 1, body text, PRIMARY KEY (id, kind), UNIQUE (amount, kind, id))

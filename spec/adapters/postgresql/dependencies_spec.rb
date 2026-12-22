@@ -34,10 +34,18 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
       )
     end
 
-    it 'need what their column defaults call' do
-      connection.execute('ALTER VIEW deps_base ALTER COLUMN id SET DEFAULT deps_f()')
+    it 'need their column defaults, which are nodes of their own; what names the view itself comes after it' do
+      connection.execute(<<~SQL)
+        ALTER VIEW deps_base ALTER COLUMN id SET DEFAULT deps_f();
+        ALTER VIEW deps_base ALTER COLUMN name SET DEFAULT 'deps_base'::regclass::text;
+      SQL
 
-      expect(dependencies['relation:deps_base']).to eq(['function:deps_f()', 'relation:deps_t'])
+      expect(dependencies).to eq(
+        'default:deps_base.id' => ['function:deps_f()'],
+        'function:deps_f()' => ['relation:deps_top'],
+        'relation:deps_base' => ['default:deps_base.id', 'relation:deps_t'],
+        'relation:deps_top' => ['relation:deps_base']
+      )
     end
 
     it 'need what the indexes and statistics of a materialized view call' do
@@ -101,8 +109,71 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
       expect(dependencies['relation:deps_b']).to eq(['function:deps_calls_f()', 'function:deps_f()', 'relation:deps_v', 'relation:deps_z'])
     end
 
+    it 'need the tables a body names, a partition through its root and an identity sequence through its table' do
+      connection.execute(<<~SQL)
+        CREATE TABLE deps_t (id integer);
+        CREATE TABLE deps_i (id integer GENERATED ALWAYS AS IDENTITY);
+        CREATE TABLE deps_parts (id integer) PARTITION BY RANGE (id);
+        CREATE TABLE deps_part PARTITION OF deps_parts DEFAULT;
+        CREATE FUNCTION deps_reads() RETURNS bigint LANGUAGE plpgsql STABLE
+          AS 'BEGIN RETURN (SELECT count(*) FROM public.deps_t, public.deps_part, public.deps_i_id_seq); END';
+        CREATE MATERIALIZED VIEW deps_b AS SELECT deps_reads() AS n;
+      SQL
+
+      expect(dependencies['relation:deps_b']).to eq(['function:deps_reads()', 'relation:deps_i', 'relation:deps_parts', 'relation:deps_t'])
+    end
+
+    it 'do not need what another materialized view they read was made of' do
+      connection.execute(<<~SQL)
+        CREATE FUNCTION deps_plain() RETURNS bigint LANGUAGE sql STABLE AS 'SELECT 1';
+        CREATE MATERIALIZED VIEW deps_b AS SELECT n + deps_plain() AS n FROM deps_a;
+      SQL
+
+      expect(dependencies['relation:deps_b']).to eq(['function:deps_plain()', 'relation:deps_a'])
+    end
+
+    it 'need a view with a "$" in its name' do
+      connection.execute(<<~SQL)
+        CREATE VIEW deps_x$view AS SELECT 1 AS n;
+        CREATE VIEW deps_y AS SELECT 1 AS n;
+        CREATE FUNCTION deps_names() RETURNS bigint LANGUAGE plpgsql STABLE AS '
+          DECLARE total bigint;
+          BEGIN
+            EXECUTE $q$SELECT count(*) FROM public.Deps_X$view, public.deps_y$q$ INTO total;
+            RETURN total;
+          END';
+        CREATE MATERIALIZED VIEW deps_b AS SELECT deps_names() AS n;
+      SQL
+
+      expect(dependencies['relation:deps_b']).to eq(['function:deps_names()', 'relation:deps_x$view', 'relation:deps_y'])
+    end
+
+    it 'do not need what only a comment names, which could hide that this needs them' do
+      connection.execute(<<~SQL)
+        CREATE FUNCTION deps_commented() RETURNS bigint LANGUAGE sql STABLE AS '
+          SELECT 1 -- for deps_y
+          /* and /* once more */ deps_y */';
+        CREATE MATERIALIZED VIEW deps_x AS SELECT deps_commented() AS n;
+        CREATE FUNCTION deps_reads() RETURNS bigint LANGUAGE sql STABLE AS 'SELECT count(*) FROM public.deps_x';
+        CREATE MATERIALIZED VIEW deps_y AS SELECT deps_reads() AS n;
+      SQL
+
+      expect(dependencies).to include('relation:deps_x' => ['function:deps_commented()'], 'relation:deps_y' => ['function:deps_reads()', 'relation:deps_x'])
+    end
+
+    it 'take for a comment only what is one' do
+      connection.execute(<<~'SQL')
+        CREATE FUNCTION deps_strings() RETURNS text LANGUAGE sql STABLE AS $body$
+          SELECT '--' || E'\'--' || $$ ' -- $$ || $q$ -- $q$ || '/*' || "a--b" || n || '*/' FROM (SELECT 'x' AS "a--b", n FROM public.deps_z) AS z
+        $body$;
+        CREATE MATERIALIZED VIEW deps_b AS SELECT deps_strings() AS n;
+      SQL
+
+      expect(dependencies['relation:deps_b']).to eq(['function:deps_strings()', 'relation:deps_z'])
+    end
+
     it 'keep the recorded order when a view named in the body needs them' do
-      connection.execute("CREATE OR REPLACE FUNCTION deps_f() RETURNS bigint LANGUAGE sql STABLE AS 'SELECT 1 -- deps_top, deps_a'")
+      connection.execute("CREATE OR REPLACE FUNCTION deps_f() RETURNS bigint LANGUAGE sql STABLE AS $$ SELECT length('deps_top, deps_a')::bigint $$")
       connection.execute('CREATE VIEW deps_top AS SELECT n FROM deps_a')
 
       expect(dependencies['relation:deps_a']).to eq(['relation:deps_v'])
@@ -248,6 +319,23 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
         'default:deps_a.pair' => ['relation:deps_pair'],
         'function:deps_sum(deps_pair)' => ['relation:deps_pair'],
         'relation:deps_a' => ['check:deps_a.deps_check', 'default:deps_a.own', 'default:deps_a.pair']
+      )
+    end
+
+    it 'need the table whose identity column has the sequence they name, unless it is their own' do
+      connection.execute(<<~SQL)
+        CREATE TABLE deps_identity (id integer GENERATED ALWAYS AS IDENTITY, own bigint);
+        ALTER TABLE deps_identity ALTER COLUMN own SET DEFAULT nextval('deps_identity_id_seq');
+        CREATE TABLE deps_a (n bigint DEFAULT nextval('deps_identity_id_seq'), CHECK (n <> 'deps_identity_id_seq'::regclass::bigint));
+        CREATE VIEW deps_v AS SELECT last_value FROM deps_identity_id_seq;
+      SQL
+
+      expect(dependencies).to eq(
+        'check:deps_a.deps_a_n_check' => ['relation:deps_identity'],
+        'default:deps_a.n' => ['relation:deps_identity'],
+        'function:deps_sum(deps_pair)' => ['relation:deps_pair'],
+        'relation:deps_a' => ['check:deps_a.deps_a_n_check', 'default:deps_a.n'],
+        'relation:deps_v' => ['relation:deps_identity']
       )
     end
 

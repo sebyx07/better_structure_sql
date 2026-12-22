@@ -33,6 +33,19 @@ CREATE TABLE mycode_dates (id INT, name VARCHAR(9), created_at DATETIME);
 PREPARE statement FROM @sql;
 EXECUTE statement;
 
+-- and after SELECT STRAIGHT_JOIN: without the qualifier, id is a column of both tables
+
+SET @sql = CONCAT('CREATE VIEW mycode_v_straight_join AS SELECT STRAIGHT_JOIN `', DATABASE(), '`.id FROM `', DATABASE(), '` STRAIGHT_JOIN mycode_dates');
+PREPARE statement FROM @sql;
+EXECUTE statement;
+
+-- A text that reads like a FROM is not one: these two views would need each other
+
+SET @sql = CONCAT('CREATE VIEW mycode_v_text AS SELECT ''from `', DATABASE(), '`.`mycode_v_a_reads_text`'' AS text');
+PREPARE statement FROM @sql;
+EXECUTE statement;
+CREATE VIEW mycode_v_a_reads_text AS SELECT text FROM mycode_v_text;
+
 -- A view calls a function, a function reads a view
 
 DELIMITER $$

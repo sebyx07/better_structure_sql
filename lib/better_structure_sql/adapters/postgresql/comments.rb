@@ -56,7 +56,7 @@ module BetterStructureSql
         # One SELECT per catalog whose objects COMMENT ON can name
         #
         # The owner is what an extension has as its member: the object itself, or the
-        # table or domain it is part of. PostgreSQL 14 marks the triggers a partition gets
+        # table, domain or range type it is part of. PostgreSQL 14 marks the triggers a partition gets
         # from its parent as internal, like those of a foreign key (which have a tgconstrrelid).
         # {Indexes} skips an invalid index unless it is partitioned.
         #
@@ -96,12 +96,13 @@ module BetterStructureSql
             WHERE d.classoid = 'pg_proc'::regclass AND #{in_dumped_schema('p.pronamespace')}
             UNION ALL
             SELECT CASE t.typtype WHEN 'd' THEN 'domain' ELSE 'type' END, t.typname, NULL, NULL, NULL,
-              0, d.description, pg_type_is_visible(t.oid), 'pg_type'::regclass, t.oid
+              0, d.description, pg_type_is_visible(t.oid), 'pg_type'::regclass, COALESCE(r.rngtypid, t.oid)
             FROM pg_description d
             JOIN pg_type t ON t.oid = d.objoid
             LEFT JOIN pg_class c ON c.oid = t.typrelid
+            LEFT JOIN pg_range r ON r.rngmultitypid = t.oid
             WHERE d.classoid = 'pg_type'::regclass
-              AND t.typtype IN ('e', 'c', 'd', 'r') AND (c.oid IS NULL OR c.relkind = 'c') AND #{in_dumped_schema('t.typnamespace')}
+              AND t.typtype IN ('e', 'c', 'd', 'r', 'm') AND (c.oid IS NULL OR c.relkind = 'c') AND #{in_dumped_schema('t.typnamespace')}
             UNION ALL
             SELECT 'constraint', con.conname, NULL, c.relname, CASE con.contype WHEN 't' THEN 'trigger' ELSE 'table' END,
               0, d.description, pg_table_is_visible(c.oid), 'pg_class'::regclass, c.oid
@@ -117,7 +118,7 @@ module BetterStructureSql
             JOIN pg_type t ON t.oid = con.contypid
             WHERE d.classoid = 'pg_constraint'::regclass AND #{in_dumped_schema('t.typnamespace')}
             UNION ALL
-            SELECT 'trigger', tg.tgname, NULL, c.relname, NULL,
+            SELECT 'trigger', tg.tgname, NULL, c.relname, #{relation_type_case},
               0, d.description, pg_table_is_visible(c.oid), 'pg_class'::regclass, c.oid
             FROM pg_description d
             JOIN pg_trigger tg ON tg.oid = d.objoid

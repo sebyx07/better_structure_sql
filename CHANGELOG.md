@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `db:schema:dump_better:<name>` and `db:schema:load_better:<name>` for applications with several databases; `db:schema:versions FORMAT=json`
 - PostgreSQL: row level security (`ENABLE`, `FORCE`, policies), rewrite rules, aggregates, collations, text search dictionaries and configurations, extended statistics
 - PostgreSQL: column defaults of views; access method, storage parameters and column settings of materialized views
-- PostgreSQL: comments on types, attributes, domains, constraints, aggregates, sequences and triggers
+- PostgreSQL: comments on types, multirange types, attributes, domains, constraints, aggregates, sequences and triggers
 - PostgreSQL: column storage, compression, statistics targets and `n_distinct`; replica identity, `CLUSTER ON`, `toast.*` parameters, access methods, typed tables; named, `NOT VALID` and `NO INHERIT` not-null constraints
 - MySQL and MariaDB: events, partitions, table options, invisible columns, SRIDs and all index options. MariaDB: sequences, packages, system-versioned tables, periods, `IGNORED` and `VECTOR` indexes
 - SQLite: virtual tables (FTS5, FTS3/4, R-Tree), without their shadow tables
@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING**: `config.schemas` and on/off options are validated (see Upgrading). Configuration errors name the option, the valid values and the value given
 - A load that fails raises `SchemaLoader::LoadError` with file, line and statement, and is rolled back: whole on SQLite, up to 500 statements on PostgreSQL. A schema with `CREATE INDEX CONCURRENTLY`, which the gem never writes, cannot be loaded any more
 - **BREAKING**: a load refuses a database that already has tables of the schema. `CREATE TABLE IF NOT EXISTS` left them as they were, and their migrations were recorded as run
-- A dump deletes only files the gem wrote, and does not rewrite files that did not change. Hand-written SQL files in a schema directory are kept, except under the six-digit names of the gem (`000001.sql`). With `file_layout = :per_object`, a dump that needs the name of a hand-written file stops with an error and writes nothing
+- A dump deletes only files the gem wrote, and does not rewrite files that did not change. Hand-written SQL files in a schema directory are kept, except under the names of the gem: `_header.sql` and six digits (`000001.sql`). With `file_layout = :per_object`, a dump that needs the name of a hand-written file stops with an error and writes nothing
 - PostgreSQL: a dump reads one read-only snapshot, and the application's `statement_timeout` does not apply to it. It fails when row level security hides `schema_migrations` rows from the dumping role; those versions were left out before
 - Files in every numbered directory are loaded, `30_custom/` for example. Directories above `20_` were skipped before
 - PostgreSQL: a materialized view whose query fails on empty tables, for example a division by `count(*)`, no longer stops a load. It is created without rows, with a warning
@@ -37,18 +37,21 @@ Loss of data or settings:
 
 Dumps that did not load:
 - PostgreSQL: defaults, checks, generated columns, partition keys and indexes that call a function which needs a table; tables and types that use another table's row type; a partition or an inheritance child whose own default needs a table; inheritance children whose parents disagree about a column; extensions that require one another; materialized views that need a view or table only through a function; defaults that name a table as `'name'::regclass`; `NOT VALID` domain checks; triggers on foreign tables; dumps with an `include_*` toggle off that still commented on the objects left out
+- PostgreSQL: a default of a view whose function reads that view, and a column default that uses the sequence of another table's identity column
+- With `include_views = false`: rules and triggers of the views that were left out
 - PostgreSQL: indexes of a partitioned table on an expression, after a column in it was renamed
-- PostgreSQL: an identity column whose sequence was altered to a wider type than the column
+- PostgreSQL: an identity column whose sequence has another type than the column
+- PostgreSQL: collations of another encoding, which `pg_import_system_collations` adds
 - PostgreSQL: an extension in a schema named like the database role; the tables were created in that schema instead of `public`
 - PostgreSQL: a single file with thousands of tables ("out of shared memory")
 - PostgreSQL: foreign keys with `ON DELETE SET NULL (column)` on a partitioned table whose partitions number their columns differently
-- MySQL: keys of an `AUTO_INCREMENT` column outside the primary key, zero date defaults, spatial indexes, a `;` at the end of a line inside a string
+- MySQL: keys of an `AUTO_INCREMENT` column outside the primary key, foreign keys to columns without a unique key, zero date defaults, spatial indexes, a `;` at the end of a line inside a string
 - MySQL: a view whose table was dropped stopped the load, and a view with a column list stopped the dump. Broken views are left out with a warning
 - SQLite: views with a column list, comments inside `CREATE` statements, tables whose name starts with "sqlite"
 
 Dumps that lost or changed something:
 - PostgreSQL: a second `UNIQUE` or `EXCLUDE` constraint over the same columns disappeared when the dump was loaded; next to a primary key, the primary key took its name
-- PostgreSQL: `INCLUDE`, `WITH` and `DEFERRABLE` of primary and unique keys; what a partition has of its own (keys, defaults, `NOT NULL`, column order, names); collations of domains and composite types; unlogged sequences; extensions in `pg_catalog`
+- PostgreSQL: `INCLUDE`, `WITH` and `DEFERRABLE` of primary and unique keys; what a partition has of its own (keys, defaults, `NOT NULL`, column order, names); collations of domains and composite types; unlogged sequences; extensions in `pg_catalog`; triggers you added to a table of an extension
 - PostgreSQL: expressions that changed their text after a reload (`IN` lists, `BETWEEN`, negative constants), and overloads whose order depended on the collation of the database
 - PostgreSQL: an inheritance child lost its `CHECK` when its parent dropped the column
 - PostgreSQL: dumps depended on the session: `schema_search_path`, role settings, time zone, client encoding
@@ -56,15 +59,17 @@ Dumps that lost or changed something:
 - Line breaks inside string literals gained spaces with every dump; blank lines and trailing spaces inside function bodies, strings and views were removed
 - MySQL and MariaDB: `TIMESTAMP` defaults no longer move between time zones, and emoji in `CHECK` constraints and generated columns are kept. Table options that can hold a password are left out of the dump
 - MySQL: column comments, `SQL SECURITY INVOKER`, `ALGORITHM`, the `sql_mode` and collation code was created under, binary defaults, prefix lengths of primary keys, foreign keys to another database
-- MySQL and MariaDB: views and triggers that named the database they were dumped from, and kept reading it after a load into another one
+- MySQL and MariaDB: views and the headers of triggers named the database they were dumped from, so a load into another one failed or read the first one
 - MySQL: a comment at the end of a body swallowed the next statement
 - SQLite: firing order of triggers, `auto_vacuum`
 
 Other:
 - Several databases: identifiers are quoted for the database being dumped, `config.adapter` is honoured by the dump and applies to the primary database only
-- MySQL: a dump loads the same whatever the connection's `sql_mode` and `encoding` are, and a failed load no longer leaves the settings of the object it stopped at in the application's connection
+- MySQL: a dump loads the same whatever the connection's `sql_mode`, `encoding` and `collation` are
 - MySQL: a dump with many `CHECK` constraints took minutes
-- PostgreSQL: loading a dump no longer leaves its `search_path` in the application's connection, is not cancelled by its `statement_timeout`, and keeps every character when it has `encoding: latin1`
+- A load puts back everything it changes in the application's connection: `search_path`, the role and settings such as `app.tenant` on PostgreSQL, PRAGMAs such as `foreign_keys` on SQLite, every variable set with `SET` on MySQL
+- PostgreSQL: a load is not cancelled by the `statement_timeout` of the application, keeps every character over a connection with `encoding: latin1`, and creates tables as heap whatever `default_table_access_method` is
+- SQLite: a failed load inside a transaction of the caller is undone
 - Two dumps into the same directory at the same time crashed, or left a mixture of both
 - Dumping no longer fails on long chains of dependent objects, and reads the catalog with a constant number of queries on PostgreSQL and SQLite
 

@@ -57,6 +57,14 @@ RSpec.describe BetterStructureSql::Generators::ViewGenerator do
       end
     end
 
+    context 'when an earlier statement creates the view' do
+      it 'only sets the defaults' do
+        view = { name: 'New users', schema: 'public', exists: true, column_defaults: [{ column: 'id', default: 'next_id()' }] }
+
+        expect(generator.generate(view)).to eq('ALTER VIEW "New users" ALTER COLUMN "id" SET DEFAULT next_id();')
+      end
+    end
+
     context 'when definition already has semicolon' do
       it 'does not add duplicate semicolon' do
         view = {

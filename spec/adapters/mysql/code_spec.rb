@@ -52,13 +52,14 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
   end
 
   describe '#dump_header' do
-    it 'is empty for an ordinary Rails database: code and connection have the default of the server' do
+    it 'is empty for code that has the default of the server, whatever the connection has' do
+      stub_connection_collation('utf8mb4_bin')
+
       expect(adapter.dump_header).to be_nil
     end
 
     it 'is empty without views and stored code' do
       stub_collations({})
-      stub_connection_collation('utf8mb4_bin')
 
       expect(adapter.dump_header).to be_nil
     end
@@ -69,17 +70,10 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
       expect(adapter.dump_header).to eq("SET collation_connection = 'utf8mb4_bin';")
     end
 
-    it 'names the default when the connection has another collation, which a load would pass on' do
-      stub_connection_collation('utf8mb4_bin')
-
-      expect(adapter.dump_header).to eq("SET collation_connection = 'utf8mb4_0900_ai_ci';")
-    end
-
     it 'never sets utf8mb3, which would turn the emoji of a table default into a question mark' do
       stub_collations('utf8mb3_general_ci' => 5)
-      stub_connection_collation('utf8mb3_general_ci')
 
-      expect(adapter.dump_header).to eq("SET collation_connection = 'utf8mb4_0900_ai_ci';")
+      expect(adapter.dump_header).to be_nil
     end
   end
 
@@ -233,6 +227,14 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
         .to eq("CREATE TRIGGER /* app.x */ IF NOT EXISTS `a.b` -- it's\n " \
                "BEFORE INSERT ON users FOR EACH\n ROW SET NEW.a = app.next_id(), NEW.b = 'app.users FOR EACH ROW';")
     end
+
+    it 'drops it with the comments around the dot, and no comment or name before it' do
+      stub_triggers('t' => "CREATE DEFINER=`root`@`%` TRIGGER app/* it's */./* a.b */t -- c. d\n BEFORE /* e */ INSERT ON " \
+                           "`app` -- f. g\n . # h\n users /* i */ FOR EACH ROW SET NEW.a = app /* j */ . next_id()")
+
+      expect(adapter.fetch_triggers(connection).sole[:definition])
+        .to eq("CREATE TRIGGER t -- c. d\n BEFORE /* e */ INSERT ON users /* i */ FOR EACH ROW SET NEW.a = app /* j */ . next_id();")
+    end
   end
 
   describe '#fetch_events' do
@@ -377,6 +379,12 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
       expect(view_from("CREATE VIEW `v` AS #{select}")[:definition]).to eq(select)
     end
 
+    it 'keeps it after a STRAIGHT_JOIN that belongs to SELECT, and drops it after one that joins' do
+      select = 'select straight_join `app`.`id` AS `id`,(select straight_join `app`.`id` + 1 from `u`) AS `n` from (`t` `app` straight_join `u`)'
+
+      expect(view_from("CREATE VIEW `v` AS #{select.sub('straight_join `u`', 'straight_join `app`.`u`')}")[:definition]).to eq(select)
+    end
+
     it 'leaves out a view that reads something that was dropped, and reports it' do
       stub_views('v' => 'VIEW', 'w' => "View 'app.w' references invalid table(s) or column(s) or function(s)")
       stub_rows(/FROM information_schema.VIEWS .* ORDER BY TABLE_NAME/, %w[v w].map { |name| [name, 'NONE', 'YES', unicode, 'app'] })
@@ -400,6 +408,14 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
       expect(adapter.send(:undumped_views, connection)).to eq(
         %w[a_through b_remote].map { |name| { type: 'view', name:, reason: 'reads a table that is not in the dump' } }
       )
+    end
+
+    # Anything quadratic takes minutes
+    it 'finds any number of views that read a table of another server' do
+      dependencies = 20_000.times.to_h { |i| ["relation:v#{i}", ["relation:#{i.even? ? 'remote_users' : "v#{i - 1}"}", 'relation:users']] }
+      allow(adapter).to receive(:fetch_dependencies).and_return(dependencies)
+
+      expect(adapter.send(:views_reading, connection, %w[remote_users])).to match_array(Array.new(20_000) { |i| "v#{i}" })
     end
 
     # MariaDB opens every table the query about broken views can match, and fails when the other server is down
@@ -461,6 +477,16 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
           'b' => 'select `x`.`id` AS `id` from `app`.`a` `x` join `app`.`users` where `app`.`users`.`id` = `x`.`id`'
         )
       ).to eq('relation:a' => %w[relation:users], 'relation:b' => %w[relation:a relation:users])
+    end
+
+    it 'ignores what looks like a relation in a string, a name, a column after STRAIGHT_JOIN or a call on MariaDB' do
+      expect(
+        dependencies_on_mariadb(
+          'a' => "select 'from `app`.`b`' AS `from ``app``.``c```,'it''s \\' join `app`.`d`' AS `s` from `app`.`users`",
+          'b' => 'select straight_join `app`.`e` AS `e`,extract(year from `app`.`f`) AS `y`,`app`.`g`(1) AS `g` from `app`.`users` `app`',
+          'c' => "select 'from `app`.`b`' AS `s`"
+        )
+      ).to eq('relation:a' => %w[relation:users], 'relation:b' => %w[relation:users])
     end
   end
 end

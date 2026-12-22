@@ -39,6 +39,34 @@ RSpec.describe BetterStructureSql::DetachedParts do
     )
   end
 
+  it 'splits the detached defaults of views off and leaves the others' do
+    settings = %w[id note].map { |column| { column:, default: "#{column}()" } }
+    views = [{ schema: 'public', name: 'a', definition: 'SELECT 1', column_defaults: settings }, { schema: 'public', name: 'b', definition: 'SELECT 2' }]
+    order = BetterStructureSql::CreationOrder.new(
+      'default:a.id' => ['function:id()'], 'default:a.note' => ['function:note()'], 'function:id()' => ['relation:a'],
+      'relation:a' => %w[default:a.id default:a.note]
+    )
+
+    expect(described_class.split_views(views, order)).to eq(
+      [
+        [{ schema: 'public', name: 'a', definition: 'SELECT 1', column_defaults: settings.last(1) }, views.last],
+        [{ schema: 'public', name: 'a', exists: true, column_defaults: settings.first(1) }]
+      ]
+    )
+  end
+
+  it 'looks at each of 5,000 tables with a detached default of its own only once' do
+    names = (1..5_000).map { |index| "t#{index}" }
+    order = BetterStructureSql::CreationOrder.new(
+      names.flat_map { |name| [["relation:#{name}", ["default:#{name}.#{name}"]], ["default:#{name}.#{name}", ["relation:#{name}"]]] }.to_h
+    )
+    tables = names.map { |name| { name:, columns: [{ name:, default: "'#{name}'::regclass" }], constraints: [] } }
+
+    started = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
+    expect(described_class.new(tables, order).parts.pluck(:table)).to eq(names)
+    expect(Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - started).to be < 5
+  end
+
   describe 'partitions, whose dependencies are reported for the root of their tree' do
     it 'take the default of a partition out of the partition' do
       parts = detach([table('orders', partitions: [table('orders_1', 'highest()'), table('orders_2')])], 'default:orders.v')

@@ -3,7 +3,7 @@
 # Creates the objects of a dump, as far as their order matters: raises when something is missing and
 # hands defaults and checks down to partitions and inheritance children the way PostgreSQL does.
 #
-# Objects are hashes with :key and :needs (dependency keys). Tables look like those of the adapter,
+# Objects are hashes with :key and :needs (dependency keys). Tables and views look like those of the adapter,
 # with one column "v"; a default or check definition that starts with "function:" is the key of a function.
 class SimulatedDatabase
   # Something an object needs does not exist yet, or a check exists already
@@ -20,13 +20,26 @@ class SimulatedDatabase
 
   def execute(object)
     return alter(object) if object.key?(:owner)
+    return give_view_default(object) unless object.key?(:key)
 
     exist!(object[:key], *object[:needs])
     @keys << object[:key]
-    create_table(object, object[:inherits]) if object[:kind] == :table
+    case object[:kind]
+    when :table then create_table(object, object[:inherits])
+    when :view
+      @defaults[object[:name]] = nil
+      give_view_default(object)
+    end
   end
 
   private
+
+  # Of a view that was created before, in the same statement or in an earlier one
+  def give_view_default(view)
+    default = view[:column_defaults]&.first&.fetch(:default) or return
+    exist!("default of #{view[:name]}", "relation:#{view[:name]}", default)
+    @defaults[view[:name]] = default
+  end
 
   def create_table(table, parents)
     name = table[:name]

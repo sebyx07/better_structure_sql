@@ -74,16 +74,16 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
     describe '#fetch_extensions' do
       it 'returns array of extension hashes' do
         result = [
-          { 'extname' => 'pgcrypto', 'extversion' => '1.3', 'schema_name' => 'public' },
-          { 'extname' => 'uuid-ossp', 'extversion' => '1.1', 'schema_name' => 'public' }
+          { 'extname' => 'pgcrypto', 'quoted_name' => 'pgcrypto', 'extversion' => '1.3', 'schema_name' => 'public' },
+          { 'extname' => 'uuid-ossp', 'quoted_name' => '"uuid-ossp"', 'extversion' => '1.1', 'schema_name' => 'public' }
         ]
 
         allow(connection).to receive(:execute).and_return(result)
 
         extensions = adapter.fetch_extensions(connection)
         expect(extensions).to eq([
-          { name: 'pgcrypto', version: '1.3', schema: 'public' },
-          { name: 'uuid-ossp', version: '1.1', schema: 'public' }
+          { name: 'pgcrypto', quoted_name: 'pgcrypto', version: '1.3', schema: 'public' },
+          { name: 'uuid-ossp', quoted_name: '"uuid-ossp"', version: '1.1', schema: 'public' }
         ])
       end
 
@@ -187,7 +187,7 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
         tables_result = [{ 'oid' => 1, 'table_name' => 't', 'table_schema' => 'public', 'partition' => false }]
         columns_result = [
           { 'table_oid' => 1, 'column_name' => 'id', 'data_type' => 'bigint', 'expression' => nil,
-            'nullable' => false, 'identity' => 'd', 'generated' => '', 'seqstart' => 5, 'seqincrement' => 1,
+            'nullable' => false, 'identity' => 'd', 'generated' => '', 'sequence_type' => 'bigint', 'seqstart' => 5, 'seqincrement' => 1,
             'seqmin' => 1, 'seqmax' => 100, 'seqcache' => 1, 'seqcycle' => false },
           { 'table_oid' => 1, 'column_name' => 'total', 'data_type' => 'integer', 'expression' => '(a + b)',
             'nullable' => true, 'identity' => '', 'generated' => 's' }

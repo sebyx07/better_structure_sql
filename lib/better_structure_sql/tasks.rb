@@ -184,7 +184,9 @@ module BetterStructureSql
 
       def schema_path(db_config)
         name = db_config.name
-        path = ActiveRecord::Tasks::DatabaseTasks.schema_dump_path(db_config, :sql)
+        # Rails 8.1 has a schema_format per database; the one of the application does not count, these tasks write SQL
+        format = db_config.configuration_hash.fetch(:schema_format, :sql).to_sym
+        path = ActiveRecord::Tasks::DatabaseTasks.schema_dump_path(db_config, format)
         raise ConfigurationError, "the #{name} database has no schema file: schema_dump is false in config/database.yml" unless path
         return path unless path.end_with?('.rb')
 

@@ -55,7 +55,8 @@ module BetterStructureSql
               NULLIF(parent_ns.nspname, '#{DUMPED_SCHEMA}') AS parent_schema,
               c.relpersistence = 'u' AS unlogged,
               CASE WHEN c.reloftype <> 0 THEN format_type(c.reloftype, NULL) END AS of_type,
-              CASE WHEN am.amname <> COALESCE(parent_am.amname, 'heap') THEN am.amname END AS access_method,
+              am.amname AS access_method,
+              parent_am.amname AS parent_access_method,
               NULLIF(concat_ws(', ', #{options_list('c.reloptions')}, #{options_list('toast.reloptions', prefix: 'toast.')}), '')
                 AS storage_parameters,
               (
@@ -128,7 +129,7 @@ module BetterStructureSql
             partitions: [],
             owned_sequences: sequences[oid],
             unlogged: row['unlogged'],
-            access_method: row['access_method'],
+            access_method: chosen_access_method(row, partition),
             storage_parameters: row['storage_parameters'],
             inherits: JSON.parse(row['inherits'] || '[]'),
             parents: row['partition'] ? [] : parents.map { |parent| parent.slice(:schema, :name) }
@@ -144,6 +145,12 @@ module BetterStructureSql
 
           same_keys = constraints.all? { |constraint| !inherited_key?(constraint) || constraint[:generated] }
           same_keys && same_columns_as_parent?(columns, parent_columns) ? :of : :attached
+        end
+
+        # Access method CREATE TABLE has to name. Only PARTITION OF takes the one of the parent (PostgreSQL 17+)
+        def chosen_access_method(row, partition)
+          default = (row['parent_access_method'] if partition == :of) || 'heap'
+          row['access_method'] unless row['access_method'] == default
         end
 
         # What to change about parents that disagree about a column while their child is created

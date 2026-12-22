@@ -186,6 +186,18 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Types do
       expect(collation('types_split')).to include(provider: 'libc', locale: nil, lc_collate: 'C', lc_ctype: 'POSIX', comment: 'Two settings')
     end
 
+    # pg_import_system_collations adds the locales of other encodings, and here even one of the same name
+    it 'leaves out collations of another encoding, which CREATE COLLATION refuses' do
+      connection.execute(<<~SQL)
+        CREATE COLLATION types_de (locale = 'C');
+        UPDATE pg_collation SET collencoding = pg_char_to_encoding('LATIN1'), collcollate = 'de_DE', collctype = 'de_DE' WHERE collname = 'types_de';
+        CREATE COLLATION types_utf8 (locale = 'C');
+        UPDATE pg_collation SET collencoding = pg_char_to_encoding('UTF8') WHERE collname = 'types_utf8';
+      SQL
+
+      expect(adapter.fetch_collations(connection).pluck(:name)).to eq(%w[types_utf8])
+    end
+
     it 'returns tailoring rules and builtin collations' do
       skip 'requires PostgreSQL 17' if server_version < 170_000
       connection.execute(<<~SQL)

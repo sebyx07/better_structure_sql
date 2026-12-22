@@ -17,6 +17,8 @@ CREATE TABLE mytables_my_columns (
   KEY mytables_my_multi ((cast(tags -> '$[*]' AS unsigned ARRAY))),
   SPATIAL KEY mytables_my_place (place)
 );
+-- Only the second key can stand for the AUTO_INCREMENT column
+CREATE TABLE mytables_my_counter (a int, id int NOT NULL AUTO_INCREMENT, KEY mytables_my_a ((abs(a)), id), KEY mytables_my_b (id));
 CREATE TABLE mytables_my_fulltext (id int PRIMARY KEY, a text, FULLTEXT KEY mytables_my_ngram (a) WITH PARSER ngram COMMENT 'n');
 CREATE TABLE mytables_my_checks (
   id int PRIMARY KEY,

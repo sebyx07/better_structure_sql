@@ -65,6 +65,31 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Indexes do
     SQL
   end
 
+  it 'does not take a renamed column for the one an index is named after because both names start the same' do
+    connection.execute(<<~SQL)
+      DROP TABLE visits_2024;
+      CREATE INDEX visits_cast ON visits ((page::varchar), lower(page));
+      ALTER TABLE visits RENAME COLUMN page TO page2;
+    SQL
+
+    expect(statements).to eq([<<~SQL.chomp])
+      CREATE INDEX visits_cast ON ONLY public.visits USING btree (((page2)::character varying), lower(page2));
+      CREATE INDEX visits_2023_page_lower_idx ON public.visits_2023 USING btree (((page2)::character varying), lower(page2));
+      ALTER INDEX "visits_cast" ATTACH PARTITION "visits_2023_page_lower_idx";
+    SQL
+  end
+
+  it 'recognizes names that end in a number, or got one because the index has the name already' do
+    connection.execute(<<~SQL)
+      ALTER TABLE visits RENAME COLUMN page TO page2;
+      CREATE INDEX visits_numbers ON visits ((page2::varchar), (page2::varchar(3)), lower(page2), lower(page2 || 'x'), md5(page2));
+    SQL
+
+    expect(connection.select_values("SELECT relname FROM pg_class WHERE relname LIKE 'visits\\_202%idx'")).to all(end_with('_page2_page21_lower_lower1_md5_idx'))
+    expect(statements).to contain_exactly(start_with('CREATE INDEX visits_numbers ON public.visits USING btree (').and(end_with(');')))
+    expect(statements.first.lines.size).to eq(1)
+  end
+
   it 'recognizes the generated names of expressions' do
     connection.execute(<<~SQL)
       CREATE INDEX visits_all ON visits

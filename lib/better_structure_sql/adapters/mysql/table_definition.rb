@@ -83,7 +83,8 @@ module BetterStructureSql
         # @return [Array<Hash>] CHECK constraints of the table with :name, :definition and :type
         attr_reader :constraints
 
-        # @return [Array<Hash>] Secondary keys with :name, :kind (e.g. "UNIQUE"), :columns, :parts and :options
+        # @return [Array<Hash>] Secondary keys with :name, :kind (e.g. "UNIQUE"), :parts, :columns (one for each
+        #   part, nil for an expression) and :options
         attr_reader :keys
 
         # @return [Array<Hash>] Foreign keys with :name, :columns, :foreign_schema (nil for the current database),
@@ -223,9 +224,9 @@ module BetterStructureSql
           [list(match[:key_parts]), match[:options].rstrip]
         end
 
-        # Functional key parts have no column
+        # @return [Array<String, nil>] The column of each part, nil for an expression
         def key_columns(parts)
-          parts.filter_map { |part| part[/\A#{IDENTIFIER}/o] }.map { |name| unquote(name) }
+          parts.map { |part| part.match(/\A#{IDENTIFIER}/o) { |name| unquote(name[0]) } }
         end
 
         # @param group [String] Comma-separated list in parentheses
