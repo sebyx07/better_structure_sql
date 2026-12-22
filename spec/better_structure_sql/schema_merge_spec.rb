@@ -457,14 +457,30 @@ RSpec.describe BetterStructureSql::SchemaMerge do
 
         expect_conflict(*versions.map { |policies, expression| schema(policies:, tables: with_column[expression]) }, 'table users', 'policy a on users')
 
-        # The policy does not name the column, or the function in the column
-        indirect = %(CREATE POLICY "b" ON "public"."users"\n  AS RESTRICTIVE\n  USING ((SELECT public.gate()));)
-        functions['gate'] = 'count(*) > 0 FROM users NATURAL JOIN teams'
-        versions = [[[policy, indirect], 'tenant = 1'], [[policy, indirect], 'true'], [[indirect], 'tenant = 1']]
-        expect_conflict(*versions.map { |policies, expression| schema(policies:, tables: with_column[expression]) }, 'table users', 'policy a on users')
+        # The policy does not name the function in the column
         versions = [[[policy, reading], 'true'], [[policy, reading], 'false'], [[reading], 'true']]
         expect_conflict(*versions.map { |policies, body| schema(policies:, tables: with_column['public.one()'], one: body) }, 'function one()', 'policy a on users')
       end
+
+      it 'is a conflict when one side changes a column a policy compares without its name, and the other one another policy' do
+        tables = lambda do |*columns|
+          [table('memberships', '"tenant" integer', *columns), table('teams', '"tenant" integer', '"allowed" boolean', '"region" integer'), *users]
+        end
+        functions['gate'] = 'EXISTS (SELECT 1 FROM memberships NATURAL JOIN teams)'
+        indirect = %(CREATE POLICY "b" ON "public"."users"\n  AS RESTRICTIVE\n  USING ((SELECT public.gate()));)
+        generated = ->(expression) { %("allowed" boolean GENERATED ALWAYS AS (#{expression}) STORED) }
+
+        [[[generated['tenant = 1']], [generated['true']]], [[], ['"region" integer DEFAULT 0']]].each do |before, after|
+          versions = [[[policy, indirect], before], [[policy, indirect], after], [[indirect], before]]
+          expect_conflict(*versions.map { |policies, columns| schema(policies:, tables: tables[*columns]) }, 'table memberships', 'policy a on users')
+        end
+      end
+    end
+
+    it 'is not one for a new column, which no policy of the other side knows' do
+      with_column = [users.first.sub("\n);", ",\n  \"twice\" integer GENERATED ALWAYS AS ((tenant * 2)) STORED\n);")]
+
+      expect(merge(dump(tables: users), dump(tables: with_column), dump(tables: users, policies:)).to_s).to eq(dump(tables: with_column, policies:))
     end
 
     it 'is not one when both changed it alike, or for different tables' do

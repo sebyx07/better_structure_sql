@@ -263,12 +263,16 @@ module BetterStructureSql
         case entry.object.object_type
         when *ROW_SECURITY then [table_of(entry), *tables_secured_with(table_of(entry))].uniq
         when *QUERIES then tables_secured_with(Names.words_of(entry.object))
-        when 'table'
-          columns = side.new?(entry) ? [] : side.new_elements(entry).select(&:column?)
-          # A query may use a column without its name, with NATURAL JOIN for example. Only a generated one shows other rows then
-          columns.flat_map { |column| tables_secured_with(column.text.match?(GENERATED) ? table_of(entry) : table_of(entry) | Names.words(column.name)) }.uniq
+        when 'table' then side.new?(entry) ? [] : tables_secured_with_columns(side, entry)
         else []
         end
+      end
+
+      # The tables with a policy that uses a column of the table that is not what it was. NATURAL JOIN uses all of them
+      # without their names, new ones too, and a generated column can matter to others
+      def tables_secured_with_columns(side, table)
+        names = side.changed_columns(table).map { |column| column.text.match?(GENERATED) ? Set[] : Names.words(column.name) }
+        [Set['natural'], *names].flat_map { |words| tables_secured_with(table_of(table) | words) }.uniq
       end
 
       # The tables with a policy that uses the name

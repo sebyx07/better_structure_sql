@@ -73,6 +73,16 @@ module BetterStructureSql
         (old ? beyond(entry, old) : elements(entry)) || []
       end
 
+      # @param entry [Dump::Entry] CREATE TABLE statement of this side
+      # @return [Array<Table::Element>] Columns that have another shape than in the base, as they were and as they are
+      def changed_columns(entry)
+        old = @base[entry.key]
+        return [] unless old && elements(old) && elements(entry)
+
+        kept = elements(old).map(&:key) & elements(entry).map(&:key)
+        [*beyond(old, entry), *beyond(entry, old)].select { |element| element.column? && kept.include?(element.key) }
+      end
+
       # @param entry [Dump::Entry]
       # @return [Array<Table::Element>, nil] Its columns and constraints, nil when it is not a table that has a list of them
       def elements(entry) = table(entry)&.elements
