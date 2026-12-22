@@ -29,8 +29,10 @@ module BetterStructureSql
       INDEX_ORDER = / (?:ASC|DESC|NULLS (?:FIRST|LAST))\b/
       # Types that a policy can use, and that show other rows with another text
       QUERIES = [*Names::ROUTINES, 'view', 'materialized view'].freeze
-      # Stands among the words of a policy that may use whole rows. No name is a word with a space
+      # Stand among the words of a policy that uses whole rows, and of one that calls a function, which may. No name is
+      # a word with a space
       WHOLE_ROWS = Set['whole rows'].freeze
+      FREE_TEXT = Set['free text'].freeze
       # The same, and what gives a policy the values it compares
       USED_BY_POLICIES = [*QUERIES, 'type', 'domain', 'sequence', 'collation'].freeze
       # Types that decide together who sees which rows of a table
@@ -266,7 +268,7 @@ module BetterStructureSql
         end
         (ours.keys & theirs.keys).each do |table|
           changes = [*ours[table], *theirs[table]]
-          # Two new columns, for example, are no reason alone
+          # Two new columns, for example, are no reason alone when only a function may read them
           changes.map(&:first).each { |entry| dispute(entry, 'both sides changed who sees which rows of one table') } if changes.any?(&:last)
         end
       end
@@ -274,14 +276,14 @@ module BetterStructureSql
       # The tables whose rows a statement can show or hide: a policy also depends on the functions, views and types it
       # uses, on those they use, and on the types and policies of the tables it reads
       #
-      # @return [Array<Array(Set, Boolean)>] Table, and whether a policy names what changed. It may also read whole rows
-      #   with a new column in them, or call a function with EXECUTE, which may use anything
+      # @return [Array<Array(Set, Boolean)>] Table, and whether a policy surely uses what changed. It may also call a
+      #   function that reads whole rows with a new column in them, or one with EXECUTE, which may use anything
       def secured_tables(side, entry)
         type = entry.object.object_type
         return [] unless type == 'table' || ROW_SECURITY.include?(type) || USED_BY_POLICIES.include?(type)
 
         possible = tables_secured_with(Set['execute'])
-        possible |= tables_secured_with(table_of(entry) | WHOLE_ROWS) if type == 'table' && !side.new?(entry)
+        possible |= tables_secured_with(table_of(entry) | FREE_TEXT) if type == 'table' && !side.new?(entry)
         certain = names_for_policies(side, entry).flat_map { |name| tables_secured_with(name) }
         certain << table_of(entry) if ROW_SECURITY.include?(type)
         certain.uniq.map { |table| [table, true] } + (possible - certain).map { |table| [table, false] }
@@ -290,7 +292,7 @@ module BetterStructureSql
       # @return [Array<Set<String>>] Words by which a policy, or something it uses, names what changed
       def names_for_policies(side, entry)
         case entry.object.object_type
-        when 'table' then side.changed_columns(entry).map { |column| table_of(entry) | Names.words(column.name) }
+        when 'table' then side.new?(entry) ? [] : [WHOLE_ROWS, *side.changed_columns(entry).map { |column| Names.words(column.name) }].map { |words| table_of(entry) | words }
         when *ROW_SECURITY then [table_of(entry)]
         else [Names.words_of(entry.object)]
         end
@@ -348,7 +350,8 @@ module BetterStructureSql
       # a function is as it was written, so anything may be in there
       def words_and_rows(entry)
         words = Names.words(entry.text)
-        Names::ROUTINES.include?(entry.object.object_type) || entry.text.include?('.*') ? words | WHOLE_ROWS : words
+        words |= WHOLE_ROWS if entry.text.include?('.*')
+        Names::ROUTINES.include?(entry.object.object_type) ? words | FREE_TEXT : words
       end
 
       def table_of(entry) = Names.words(entry.object.name.split(' on ').last)

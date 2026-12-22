@@ -526,6 +526,13 @@ RSpec.describe BetterStructureSql::SchemaMerge do
         versions = [{ policies: [policy, whole] }, { policies: [policy, whole], tables: with_column }, { policies: [whole] }]
 
         expect_conflict(*versions.map { |change| schema(**change) }, 'table users', 'policy a on users')
+
+        # Two new columns, each harmless without the other one
+        tables = lambda do |*names|
+          %w[teams users].map { |table| table(table, '"tenant" integer', *("\"#{table}_note\" text" if names.include?(table))) }
+        end
+        both = %(CREATE POLICY "b" ON "public"."users"\n  USING ((EXISTS ( SELECT 1\n   FROM teams\n  WHERE ((NOT (teams.* IS NOT NULL)) AND (NOT (users.* IS NOT NULL))))));)
+        expect_conflict(*[[], %w[teams], %w[users]].map { |names| schema(policies: [both], tables: tables[*names]) }, 'table teams', 'table users')
       end
     end
 
