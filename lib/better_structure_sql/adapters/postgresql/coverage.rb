@@ -124,8 +124,12 @@ module BetterStructureSql
           WHERE (d.deptype = 'n' OR d.classid = 'pg_class'::regclass AND rel.relispartition)
             AND rel.relkind IS DISTINCT FROM 'f'
             AND (COALESCE(rel.relnamespace, typ.typnamespace) = '#{DUMPED_SCHEMA}'::regnamespace
-              OR d.classid IN ('pg_proc'::regclass, 'pg_ts_config'::regclass, 'pg_ts_dict'::regclass, 'pg_statistic_ext'::regclass)
-                AND (pg_identify_object(d.classid, d.objid, 0)).schema = '#{DUMPED_SCHEMA}')
+              OR d.classid IN ('pg_proc'::regclass, 'pg_ts_config'::regclass, 'pg_ts_dict'::regclass)
+                AND (pg_identify_object(d.classid, d.objid, 0)).schema = '#{DUMPED_SCHEMA}'
+              OR d.classid = 'pg_statistic_ext'::regclass AND EXISTS (
+                SELECT 1 FROM pg_statistic_ext s JOIN pg_class t ON t.oid = s.stxrelid
+                WHERE s.oid = d.objid AND s.stxnamespace = '#{DUMPED_SCHEMA}'::regnamespace AND t.relnamespace = s.stxnamespace
+              ))
           GROUP BY 1, 2, 3
         SQL
 

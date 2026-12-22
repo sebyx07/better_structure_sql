@@ -34,6 +34,10 @@ RSpec.describe BetterStructureSql::SqlLexer do
         expect(texts.flat_map { |sql| split(sql, dialect) }).to eq([])
       end
 
+      it 'leaves a comment without an end for the server to refuse: the file may be cut off' do
+        expect(split("SELECT 1;\n/* a; b\n", dialect)).to eq(['SELECT 1;', '/* a; b'])
+      end
+
       it 'keeps a last statement that has no ";"' do
         expect(split("SELECT 1;\nSELECT 2 \n\n", dialect)).to eq(['SELECT 1;', 'SELECT 2'])
         expect(split("SELECT 1; SELECT 'open; \n", dialect)).to eq(['SELECT 1;', "SELECT 'open;"])
@@ -192,7 +196,8 @@ RSpec.describe BetterStructureSql::SqlLexer do
           END outer_block;
         SQL
         "CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN SET NEW.a = 'x;'; END;",
-        'CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO BEGIN DELETE FROM a; DELETE FROM b; END;'
+        'CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO BEGIN DELETE FROM a; DELETE FROM b; END;',
+        'CREATE PROCEDURE q() BEGIN WHILE x DO SET x = 0; END /* of the loop */ WHILE; SELECT 1; END;'
       )
     end
 
@@ -278,6 +283,14 @@ RSpec.describe BetterStructureSql::SqlLexer do
         "SELECT 'it\\'s;', \"a\\\", \"b;\";",
         '/*!50003 SET SQL_MODE=@OLD_SQL_MODE */;',
         "SELECT 'C:\\', 'x;';"
+      )
+    end
+
+    it 'ignores the case of such a variable, and one that is only named like the setting' do
+      expect_whole(
+        :mysql,
+        "SET @Old = @@sql_mode, sql_mode = 'NO_BACKSLASH_ESCAPES';", "SELECT 'C:\\', 'x;';", 'SET sql_mode = @OLD;',
+        "SET @sql_mode = 'NO_BACKSLASH_ESCAPES';", "SELECT 'it\\'s;';", "SET @@sql_mode = 'NO_BACKSLASH_ESCAPES';", "SELECT 'C:\\', 'x;';"
       )
     end
 

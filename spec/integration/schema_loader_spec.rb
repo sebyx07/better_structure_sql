@@ -223,6 +223,20 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       expect(connection.select_values('SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef ORDER BY adrelid')).to eq(["'C:\\'::text", "';'::text"])
     end
 
+    it 'reads backslashes as a file means them that turns the setting off' do
+      skip 'PostgreSQL 19 has no other setting' if connection.database_version >= 190_000
+
+      connection.execute('SET escape_string_warning = off')
+      loader.load(write('structure.sql', "SET standard_conforming_strings = off;\nCREATE TABLE a (s text DEFAULT E'x' || 'a\\\\b');\n"))
+
+      expect(connection.select_value('SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef')).to eq("('x'::text || 'a\\b'::text)")
+    end
+
+    it 'refuses a file that ends within a comment' do
+      expect(load_error(write('structure.sql', "CREATE TABLE a (id int);\n/* cut off")).message).to include('structure.sql:2: ', 'unterminated /* comment')
+      expect(tables).to eq([])
+    end
+
     it 'creates a table that names no access method as heap, whatever the default of the session is' do
       connection.execute('CREATE ACCESS METHOD other_heap TYPE TABLE HANDLER heap_tableam_handler; SET default_table_access_method = other_heap')
       file = write('structure.sql', <<~SQL)
@@ -285,7 +299,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       SQL
       before = connection.select_rows(hidden)
       statements = <<~SQL
-        SET app.kept = 'example';
+        RESET app.kept;
         SET SESSION app.tenant TO 'example';
         SELECT pg_catalog.set_config('app.user.id', '1', false);
         SET work_mem = '7MB';

@@ -157,7 +157,7 @@ module BetterStructureSql
 
         # A comment of SQL or PL/pgSQL, or what can hold a "--" that is none: a string, a quoted name
         COMMENT_OR_QUOTED = %r{
-          (?<comment> --[^\n]*+ | (?<block> /\*(?:[^/*]++|/(?!\*)|\*(?!/)|\g<block>)*+\*/ )) |
+          (?<comment> --[^\r\n]*+ | (?<block> /\*(?:[^/*]++|/(?!\*)|\*(?!/)|\g<block>)*+\*/ )) |
           (?<![[:word:]$])[eE]'(?:[^'\\]++|\\.|'')*+' | '[^']*+' | "[^"]*+" |
           (?<![[:word:]$])\$(?<tag>(?:[[:alpha:]_][[:word:]]*+)?+)\$.*?\$\k<tag>\$
         }mx

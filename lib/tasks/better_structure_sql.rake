@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Loading the file again (Rails.application.load_tasks in two test files) would add every action a second time
-return if Rake::Task.task_defined?('db:schema:dump_better')
+return if Rake::Task.task_defined?('db:schema:dump_better') && Rake::Task['db:schema:dump_better'].actions.any?
 
 require 'better_structure_sql/tasks'
 

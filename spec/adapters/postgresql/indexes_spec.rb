@@ -79,6 +79,12 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Indexes do
     SQL
   end
 
+  it 'does not take a word of a longer column name for the old name' do
+    connection.execute('DROP TABLE visits_2024; CREATE INDEX visits_cast ON visits ((page::varchar)); ALTER TABLE visits RENAME COLUMN page TO "path page"')
+
+    expect(statements.first).to include('CREATE INDEX visits_2023_page_idx ON public.visits_2023')
+  end
+
   it 'recognizes names that end in a number, or got one because the index has the name already' do
     connection.execute(<<~SQL)
       ALTER TABLE visits RENAME COLUMN page TO page2;

@@ -4,11 +4,13 @@
 CREATE TABLE mytables_84_parent (
   id int PRIMARY KEY, code int, region int, branch int,
   UNIQUE KEY mytables_84_unique (region, branch), KEY mytables_84_code (code),
-  UNIQUE KEY mytables_84_expression (branch, (abs(code)))
+  UNIQUE KEY mytables_84_expression (branch, (abs(code))),
+  name varchar(20), KEY mytables_84_name (name), UNIQUE KEY mytables_84_prefix (name(5))
 );
 SET @saved_restriction = @@restrict_fk_on_non_standard_key, restrict_fk_on_non_standard_key = OFF;
 CREATE TABLE mytables_84_child (
-  id int PRIMARY KEY, code int, region int, branch int, parent_id int,
+  id int PRIMARY KEY, code int, region int, branch int, parent_id int, name varchar(20),
+  CONSTRAINT mytables_84_with_prefix FOREIGN KEY (name) REFERENCES mytables_84_parent (name),
   CONSTRAINT mytables_84_not_unique FOREIGN KEY (code) REFERENCES mytables_84_parent (code),
   CONSTRAINT mytables_84_part FOREIGN KEY (region) REFERENCES mytables_84_parent (region),
   CONSTRAINT mytables_84_with_expression FOREIGN KEY (branch) REFERENCES mytables_84_parent (branch),

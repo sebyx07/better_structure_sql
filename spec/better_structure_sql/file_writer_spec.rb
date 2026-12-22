@@ -310,7 +310,7 @@ RSpec.describe BetterStructureSql::FileWriter do
 
     it 'keeps a hand-written file that quotes the comment' do
       schema_dir.join('05_tables').mkpath
-      schema_dir.join('05_tables/notes.sql').write("COMMENT ON TABLE a IS 'See the line\n  #{described_class::GENERATED_COMMENT}';")
+      schema_dir.join('05_tables/notes.sql').write("COMMENT ON TABLE a IS 'See the line\n#{described_class::GENERATED_COMMENT}\n';")
 
       write(tables: [statement('a', 'CREATE TABLE a ();')])
 

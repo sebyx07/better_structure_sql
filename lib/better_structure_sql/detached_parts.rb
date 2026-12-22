@@ -44,6 +44,7 @@ module BetterStructureSql
       @creation_order = creation_order
       @members = tables.flat_map { |table| members(table, table[:name], Array(table[:inherits])) }
       @by_name = @members.index_by(&:name)
+      @defaults = {}
       @positions = @members.each_with_index.to_h { |member, index| [member.name, index] }
       @children = @members.each_with_object(Hash.new { |hash, name| hash[name] = [] }) do |member, children|
         member.parents.each { |parent| children[parent] << member }
@@ -123,6 +124,11 @@ module BetterStructureSql
     end
 
     def default_of(member, column)
+      key = [member.name, column]
+      @defaults.fetch(key) { @defaults[key] = find_default(member, column) }
+    end
+
+    def find_default(member, column)
       setting = Array(member.table[:column_settings]).find { |candidate| candidate[:column] == column && candidate.key?(:default) }
       return setting[:default] if setting
 

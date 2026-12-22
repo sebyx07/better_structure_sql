@@ -305,9 +305,14 @@ module BetterStructureSql
       # @param table [Hash] Table metadata with optional :column_settings
       # @return [Array<String>] ALTER TABLE statements
       def column_setting_statements(table)
-        Array(table[:column_settings]).flat_map do |settings|
+        [*table[:column_settings], *typed_identities(table)].flat_map do |settings|
           settings.except(:column).map { |setting, value| alter_column(quote_identifier(table[:name]), settings[:column], setting, value) }
         end
+      end
+
+      # CREATE TABLE ... OF refuses an identity column, ALTER TABLE does not
+      def typed_identities(table)
+        table[:of_type] ? table[:columns].select { |column| column[:identity] }.map { |column| { column: column[:name], identity: column[:identity] } } : []
       end
 
       # Build ALTER TABLE statements for the parents of an inheritance child that disagree about a column

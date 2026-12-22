@@ -6,7 +6,8 @@ module BetterStructureSql
   # The dump is split into statements, so a failure names the file, the line and
   # the statement. What a failed load leaves behind depends on the database:
   #
-  # * PostgreSQL: nothing, up to STATEMENTS_PER_TRANSACTION statements. Longer loads are committed in parts.
+  # * PostgreSQL: nothing, up to STATEMENTS_PER_TRANSACTION statements. Longer loads are committed in parts,
+  #   and a COMMIT in a hand-written file is obeyed.
   # * SQLite: nothing but the PRAGMAs of the database file (user_version, ...) the dump starts with.
   # * MySQL: everything before the failing statement, because it commits after each DDL statement.
   #
@@ -24,7 +25,7 @@ module BetterStructureSql
     USER_SETTINGS = %w[session_authorization role].freeze
 
     # Nor does it list settings of the application: SET app.tenant = ..., SELECT set_config('app.tenant', ...)
-    CUSTOM_SETTING = /\A(?:SET\s+(?:SESSION\s+)?|SELECT\s+(?:pg_catalog\.)?set_config\(\s*')(\w+(?:\.\w+)+)/i
+    CUSTOM_SETTING = /\A(?:SET\s+(?:SESSION\s+)?|RESET\s+|SELECT\s+(?:pg_catalog\.)?set_config\(\s*')(\w+(?:\.\w+)+)/i
     private_constant :USER_SETTINGS, :CUSTOM_SETTING
 
     # What a load counts on: no timeout, which is meant for web requests; the strings SqlLexer reads; and
@@ -33,8 +34,8 @@ module BetterStructureSql
     private_constant :POSTGRESQL_LOAD_SETTINGS
 
     # What a dump consists of: a rollback undoes all of it, so it can run twice. Unlike a COMMIT or nextval()
-    # in a hand-written file.
-    REPEATABLE_STATEMENT = /\A(?:CREATE|ALTER|COMMENT ON|SET|INSERT INTO "schema_migrations")\b/
+    # in a hand-written file. How the server reads strings holds for the whole batch, so it cannot change in one.
+    REPEATABLE_STATEMENT = /\A(?!SET\b.*\bstandard_conforming_strings\b(?! = on;))(?:CREATE|ALTER|COMMENT ON|SET|INSERT INTO "schema_migrations")\b/i
     private_constant :REPEATABLE_STATEMENT
 
     # SQLite PRAGMAs of the connection. The others are stored in the database file, or answer a question
@@ -49,9 +50,9 @@ module BetterStructureSql
 
     # The variables a script sets for its session: SET time_zone = ..., SESSION sql_safe_updates = 0. Putting
     # "timestamp" back would stop the clock of the session.
-    MYSQL_SET_SESSION = %r{\A(?:/\*!\d*\s*)?SET\b(?!.*\b(?:GLOBAL|PERSIST))}im
+    MYSQL_SET = %r{\A(?:/\*!\d*\s*)?SET\b}i
     MYSQL_ASSIGNMENT = /(?:\bSET|,)\s*(?:(?:SESSION|LOCAL)\s+|@@(?:(?:SESSION|LOCAL)\.)?)?(?!timestamp\b)(\w+)\s*:?=/i
-    private_constant :MYSQL_SESSION_VARIABLES, :MYSQL_SET_SESSION, :MYSQL_ASSIGNMENT
+    private_constant :MYSQL_SESSION_VARIABLES, :MYSQL_SET, :MYSQL_ASSIGNMENT
 
     # Longest part of a failing statement's first line shown in the error
     MAX_EXCERPT_LENGTH = 200
@@ -60,7 +61,7 @@ module BetterStructureSql
     MAX_NAMED_TABLES = 5
 
     IDENTIFIER = /"(?:[^"]|"")+"|`(?:[^`]|``)+`|\[[^\]]+\]|[^\s"`\[\].(;]+/
-    CREATE_TABLE = /\ACREATE\s+(?:UNLOGGED\s+)?TABLE\s+IF\s+NOT\s+EXISTS\s+(?<name>#{IDENTIFIER}(?:\s*\.\s*#{IDENTIFIER})?)/i
+    CREATE_TABLE = /\ACREATE\s+(?:(?:UNLOGGED|VIRTUAL)\s+)?TABLE\s+IF\s+NOT\s+EXISTS\s+(?<name>#{IDENTIFIER}(?:\s*\.\s*#{IDENTIFIER})?)/i
     private_constant :MAX_NAMED_TABLES, :IDENTIFIER, :CREATE_TABLE
 
     # A statement and the file it was read from
@@ -356,7 +357,7 @@ module BetterStructureSql
     # @return [Array<Array(String, String)>] Names and values of the variables a load can change. One the server
     #   does not know is left out: the statement that sets it fails, and names its line.
     def mysql_session_variables(connection, statements)
-      set = statements.filter_map { |statement| statement.text if statement.text.match?(MYSQL_SET_SESSION) }
+      set = statements.filter_map { |statement| statement.text if statement.text.match?(MYSQL_SET) }
       names = MYSQL_SESSION_VARIABLES | set.flat_map { |sql| sql.scan(MYSQL_ASSIGNMENT).flatten }
 
       connection.select_rows("SHOW SESSION VARIABLES WHERE Variable_name IN (#{names.map { |name| "'#{name}'" }.join(', ')})").sort

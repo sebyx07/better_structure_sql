@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'timeout'
 
 RSpec.describe BetterStructureSql::DetachedParts do
   # Tables whose defaults of the given columns, or whose checks, call a function that needs them
@@ -65,6 +66,17 @@ RSpec.describe BetterStructureSql::DetachedParts do
     started = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
     expect(described_class.new(tables, order).parts.pluck(:table)).to eq(names)
     expect(Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - started).to be < 5
+  end
+
+  it 'looks up the default of each parent only once, however many ways lead there' do
+    layers = (1..40).map do |layer|
+      parents = layer == 1 ? ['t'] : %W[t#{layer - 1}_1 t#{layer - 1}_2]
+      [child("t#{layer}_1", parents), child("t#{layer}_2", parents)]
+    end
+    parts = nil
+
+    expect { Timeout.timeout(5) { parts = detach([table('t', 'next_number()'), *layers.flatten(1)], 'default:t.v').parts } }.not_to raise_error
+    expect(parts.pluck(:table)).to eq(['t'])
   end
 
   describe 'partitions, whose dependencies are reported for the root of their tree' do

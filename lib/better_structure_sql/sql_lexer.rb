@@ -42,7 +42,7 @@ module BetterStructureSql
     BODY_KEYWORDS = {
       postgresql: /BEGIN#{BLANK}ATOMIC|CASE|END/,
       mysql: /
-        BEGIN(?!\s*[,;=<>]) | RETURN | SELECT | END(?:\s+(?:IF|CASE|LOOP|WHILE|REPEAT|FOR))? | CASE | WHEN | ELSEIF | THEN |
+        BEGIN(?!\s*[,;=<>]) | RETURN | SELECT | END(?:#{BLANK}(?:IF|CASE|LOOP|WHILE|REPEAT|FOR))? | CASE | WHEN | ELSEIF | THEN |
         ELSE | DO | LOOP | WHILE | REPEAT(?!\s*\() | FOR\s+\S+\s+IN | HANDLER
       /x,
       sqlite: /BEGIN|CASE|END/
@@ -66,8 +66,9 @@ module BetterStructureSql
       '"' => /(?:[^"\\]+|\\.|"")*+"/mn
     }.freeze
 
-    # The value a MySQL statement gives to sql_mode, which decides what a backslash means from there on
-    SQL_MODE_ASSIGNMENT = %r{\A(?:/\*!\d*\s*)?SET\b.*\bsql_mode\s*=\s*('[^']*'|[^\s,;]+)}im
+    # The value a MySQL statement gives to sql_mode, which decides what a backslash means from there on. @sql_mode
+    # is a variable of the user
+    SQL_MODE_ASSIGNMENT = %r{\A(?:/\*!\d*\s*)?SET\b.*(?<!(?<!@)@)\bsql_mode\s*=\s*('[^']*'|[^\s,;]+)}im
 
     # The variable a statement keeps the current sql_mode in, to set it again later
     SAVED_SQL_MODE = %r{\A(?:/\*!\d*\s*)?SET\b.*?(@\w+)\s*=\s*@@(?:SESSION\.)?sql_mode\b}im
@@ -140,9 +141,9 @@ module BetterStructureSql
     def track_sql_mode(statement)
       sql = statement.b
       variable = sql[SAVED_SQL_MODE, 1]
-      @saved_sql_modes[variable] = @sql_mode if variable
-      value = sql[SQL_MODE_ASSIGNMENT, 1]
-      @sql_mode = @saved_sql_modes.fetch(value) { value.upcase } if value
+      @saved_sql_modes[variable.upcase] = @sql_mode if variable
+      value = sql[SQL_MODE_ASSIGNMENT, 1]&.upcase
+      @sql_mode = @saved_sql_modes.fetch(value, value) if value
     end
 
     # Moves right after the next token that needs a closer look
@@ -176,13 +177,17 @@ module BetterStructureSql
       nil while @scanner.skip(/\s+/) || skip_comment
     end
 
-    # A conditional comment (/*! ... */) is code, not a comment
+    # A conditional comment (/*! ... */) is code, not a comment. One without an end is left for the server
+    # to refuse: the file may be cut off.
     def skip_comment
       return if @dialect == :mysql && @scanner.match?(%r{/\*M?!})
 
+      start = @scanner.pos
       token = @scanner.scan(@dialect == :mysql ? %r{#|--(?=\s|\z)|/\*} : %r{--|/\*})
-      skip_quoted(token) if token
-      token
+      return token if token.nil? || skip_quoted(token)
+
+      @scanner.pos = start
+      nil
     end
 
     def skip_statement
@@ -264,6 +269,7 @@ module BetterStructureSql
       while depth.positive? && (token = skip_to(%r{/\*|\*/}))
         depth += token == '/*' ? 1 : -1
       end
+      depth.zero?
     end
 
     # The code inside may hold strings and comments with a "*/" of their own

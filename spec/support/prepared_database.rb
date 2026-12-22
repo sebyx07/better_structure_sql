@@ -45,7 +45,7 @@ module PreparedDatabase
 
     # Under another name until it is complete
     def build(server, config, template, name)
-      server.select_values("SELECT datname FROM pg_database WHERE datname LIKE 'bss\\_template\\_#{name}\\_%'")
+      server.select_values("SELECT datname FROM pg_database WHERE datname ~ '^bss_template_#{name}_([0-9a-f]+|incomplete)$'")
             .each { |stale| drop_database(server, stale) }
       server.execute("CREATE DATABASE bss_template_#{name}_incomplete")
       yield config.merge(database: "bss_template_#{name}_incomplete")

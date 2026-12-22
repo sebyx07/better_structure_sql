@@ -5,6 +5,10 @@ module BetterStructureSql
     module Mysql
       # Foreign keys
       module ForeignKeys
+        # Part of a key: the first characters of a column
+        PREFIX = /`\(\d+\)/
+        private_constant :PREFIX
+
         # Fetch all foreign keys from the current database
         #
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
@@ -40,13 +44,14 @@ module BetterStructureSql
         # Primary and unique keys of every table, empty for a server that does not care
         #
         # @return [Hash<Array(String, String), Array<Array<String, nil>>>] [database (nil for the current one), table]
-        #   => columns of each such key, nil for an expression
+        #   => columns of each such key, nil for an expression or the first characters of a column
         def unique_keys(connection, tables)
           return {} if mariadb? || !version_at_least?(database_version, '8.4')
 
           tables.to_h do |table|
             definition = table[:definition]
-            [[nil, table[:name]], [definition.primary_key, *definition.keys.select { |key| key[:kind] == 'UNIQUE' }.pluck(:columns)]]
+            keys = definition.keys.select { |key| key[:kind] == 'UNIQUE' }.map { |key| key[:columns].zip(key[:parts]).map { |column, part| column unless part.match?(PREFIX) } }
+            [[nil, table[:name]], [(definition.primary_key unless definition.primary_key_definition&.match?(PREFIX)), *keys].compact]
           end.merge(foreign_unique_keys(connection, tables))
         end
 
@@ -56,7 +61,7 @@ module BetterStructureSql
           return {} if databases.empty?
 
           rows = connection.select_rows(<<~SQL.squish)
-            SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME
+            SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, CASE WHEN SUB_PART IS NULL THEN COLUMN_NAME END
             FROM information_schema.STATISTICS
             WHERE TABLE_SCHEMA IN (#{quoted_list(connection, databases)})
             ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX

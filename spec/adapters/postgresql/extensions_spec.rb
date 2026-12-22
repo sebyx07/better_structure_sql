@@ -98,7 +98,8 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Extensions do
       adapter = BetterStructureSql::Adapters::PostgresqlAdapter.new(connection)
 
       expect(adapter.search_path_statement('"$user", "a,b", public')).to eq('SET search_path TO "a,b", public;')
-      expect(adapter.search_path_statement('public,"$user",other')).to eq('SET search_path TO public,other;')
+      expect(adapter.search_path_statement('public,"$user",other')).to eq('SET search_path TO public, other;')
+      expect(adapter.search_path_statement(%q("a, '$user', b", "$user", public))).to eq(%q(SET search_path TO "a, '$user', b", public;))
       expect(adapter.search_path_statement('"team""$user", public')).to eq('SET search_path TO "team""$user", public;')
       expect(adapter.search_path_statement('public')).to eq('SET search_path TO public;')
     end

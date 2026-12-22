@@ -18,11 +18,11 @@ RSpec.describe 'Dumps of one schema under two default collations' do
     skip 'requires PostgreSQL 15 or newer' unless connection.adapter_name.match?(/postg/i) && connection.database_version >= 150_000
 
     @base_config = ActiveRecord::Base.connection_db_config.configuration_hash
-    @databases = { 'c' => "LOCALE 'C'", 'icu' => "LOCALE_PROVIDER icu ICU_LOCALE 'en' LOCALE 'C'" }.map do |name, options|
-      "#{@base_config[:database]}_collation_#{name}".tap do |database|
-        connection.drop_database(database)
-        connection.execute("CREATE DATABASE #{connection.quote_table_name(database)} TEMPLATE template0 ENCODING 'UTF8' #{options}")
-      end
+    @databases = []
+    { 'c' => "LOCALE 'C'", 'icu' => "LOCALE_PROVIDER icu ICU_LOCALE 'en' LOCALE 'C'" }.each do |name, options|
+      database = "bss_collation_#{name}_#{SecureRandom.hex(6)}"
+      connection.execute("CREATE DATABASE #{connection.quote_table_name(database)} TEMPLATE template0 ENCODING 'UTF8' #{options}")
+      @databases << database
     end
   end
 

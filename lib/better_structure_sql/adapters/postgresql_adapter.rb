@@ -80,7 +80,8 @@ module BetterStructureSql
       # @param search_path [String] Configured search path
       # @return [String] SQL statement
       def search_path_statement(search_path)
-        search_path = search_path.sub(/(?<![^\s,])(["'])\$user\1\s*,\s*/, '') if extension_in_role_schema?(connection)
+        entries = search_path.scan(/"(?:[^"]|"")*"|'(?:[^']|'')*'|[^\s,"']+/)
+        search_path = entries.grep_v(/\A(["'])\$user\1\z/).join(', ') if extension_in_role_schema?(connection)
         "SET search_path TO #{search_path};"
       end
 

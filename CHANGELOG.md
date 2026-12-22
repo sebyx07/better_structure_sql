@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **BREAKING**: `config.schemas` and on/off options are validated (see Upgrading). Configuration errors name the option, the valid values and the value given
+- **BREAKING**: `Introspection` returns the same keys on every database. `fetch_comments` returns a list with the kind, name and table of each comment instead of six hashes. On MySQL, `fetch_triggers` has `:table_name` instead of `:table`, and columns have the complete `:type` instead of `:data_type`, `:length`, `:precision` and `:scale`
 - A load that fails raises `SchemaLoader::LoadError` with file, line and statement, and is rolled back: whole on SQLite, up to 500 statements on PostgreSQL. A schema with `CREATE INDEX CONCURRENTLY`, which the gem never writes, cannot be loaded any more
 - **BREAKING**: a load refuses a database that already has tables of the schema. `CREATE TABLE IF NOT EXISTS` left them as they were, and their migrations were recorded as run
 - A dump deletes only files the gem wrote, and does not rewrite files that did not change. Hand-written SQL files in a schema directory are kept, except under the names of the gem: `_header.sql` and six digits (`000001.sql`). With `file_layout = :per_object`, a dump that needs the name of a hand-written file stops with an error and writes nothing
@@ -52,6 +53,7 @@ Dumps that did not load:
 Dumps that lost or changed something:
 - PostgreSQL: a second `UNIQUE` or `EXCLUDE` constraint over the same columns disappeared when the dump was loaded; next to a primary key, the primary key took its name
 - PostgreSQL: `INCLUDE`, `WITH` and `DEFERRABLE` of primary and unique keys; what a partition has of its own (keys, defaults, `NOT NULL`, column order, names); collations of domains and composite types; unlogged sequences; extensions in `pg_catalog`; triggers you added to a table of an extension
+- PostgreSQL: the identity of a column in a table created with `CREATE TABLE ... OF type`
 - PostgreSQL: expressions that changed their text after a reload (`IN` lists, `BETWEEN`, negative constants), and overloads whose order depended on the collation of the database
 - PostgreSQL: an inheritance child lost its `CHECK` when its parent dropped the column
 - PostgreSQL: dumps depended on the session: `schema_search_path`, role settings, time zone, client encoding
@@ -66,6 +68,7 @@ Dumps that lost or changed something:
 Other:
 - Several databases: identifiers are quoted for the database being dumped, `config.adapter` is honoured by the dump and applies to the primary database only
 - MySQL: a dump loads the same whatever the connection's `sql_mode`, `encoding` and `collation` are
+- A file that ends within a comment is refused, because it may be cut off
 - MySQL: a dump with many `CHECK` constraints took minutes
 - A load puts back everything it changes in the application's connection: `search_path`, the role and settings such as `app.tenant` on PostgreSQL, PRAGMAs such as `foreign_keys` on SQLite, every variable set with `SET` on MySQL
 - PostgreSQL: a load is not cancelled by the `statement_timeout` of the application, keeps every character over a connection with `encoding: latin1`, and creates tables as heap whatever `default_table_access_method` is

@@ -358,15 +358,15 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
 
     describe 'to columns that are no complete key' do
       before do
-        parent = "CREATE TABLE `p` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `u` (`a`,`b`),\n  KEY `k` (`c`),\n  UNIQUE KEY `f` (`d`,(abs(`a`)))\n) ENGINE=InnoDB"
-        references = ['`id`', '`a`, `b`', '`a`', '`c`', '`d`'].map.with_index { |key, i| "  CONSTRAINT `f#{i}` FOREIGN KEY (`x`) REFERENCES `p` (#{key})" }
+        parent = "CREATE TABLE `p` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `u` (`a`,`b`),\n  KEY `k` (`c`),\n  UNIQUE KEY `f` (`d`,(abs(`a`))),\n  UNIQUE KEY `g` (`e`(5))\n) ENGINE=InnoDB"
+        references = ['`id`', '`a`, `b`', '`a`', '`c`', '`d`', '`e`'].map.with_index { |key, i| "  CONSTRAINT `f#{i}` FOREIGN KEY (`x`) REFERENCES `p` (#{key})" }
         stub_tables({ 'c' => "CREATE TABLE `c` (\n  `x` int DEFAULT NULL,\n#{references.join(",\n")}\n) ENGINE=InnoDB", 'p' => parent })
       end
 
       it 'asks MySQL 8.4 to allow them' do
         off = { restrict_fk_on_non_standard_key: 'OFF' }
 
-        expect(foreign_keys.pluck(:settings)).to eq([{}, {}, off, off, off])
+        expect(foreign_keys.pluck(:settings)).to eq([{}, {}, off, off, off, off])
       end
 
       it 'asks for them in another database too, whose keys the dump does not hold' do
