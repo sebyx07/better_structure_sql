@@ -13,6 +13,12 @@ BEGIN
   END IF;
 END;
 
+CREATE PROCEDURE `purge_audit_logs`(IN days int)
+    COMMENT 'Called every night by an event'
+BEGIN
+  DELETE FROM audit_logs WHERE logged_on < CURRENT_DATE - INTERVAL days DAY;
+END;
+
 CREATE PROCEDURE `update_product_stock`(
   IN product_id_param INT,
   IN quantity_param INT

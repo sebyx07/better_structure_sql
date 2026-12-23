@@ -26,21 +26,16 @@ Gem::Specification.new do |spec|
   spec.metadata['bug_tracker_uri'] = 'https://github.com/sebyx07/better_structure_sql/issues'
   spec.metadata['rubygems_mfa_required'] = 'true'
 
-  spec.files = Dir.chdir(__dir__) do
-    Dir[
-      'lib/**/*',
-      'app/**/*',
-      'config/routes.rb', # config/database.yml is the spec suite's, not the gem's
-      'LICENSE',
-      'README.md',
-      'CHANGELOG.md'
-    ].reject { |f| File.directory?(f) }
+  # config/database.yml is the spec suite's and CLAUDE.md files are for the repository's agents
+  shipped = ['lib/**/*', 'app/**/*', 'exe/*', 'config/routes.rb', 'LICENSE', 'README.md', 'CHANGELOG.md']
+  spec.files = Dir[*shipped, base: __dir__].reject do |file|
+    File.directory?(File.join(__dir__, file)) || File.basename(file) == 'CLAUDE.md'
   end
   spec.bindir = 'exe'
-  spec.executables = spec.files.grep(%r{\Aexe/}) { |f| File.basename(f) }
+  spec.executables = ['better_structure_sql']
   spec.require_paths = ['lib']
 
   spec.add_dependency 'pg', '>= 1.0'
   spec.add_dependency 'rails', '>= 7.1'
-  spec.add_dependency 'rubyzip', '>= 2.0.0'
+  spec.add_dependency 'rubyzip', '>= 2.1.0'
 end

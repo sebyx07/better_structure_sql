@@ -1,41 +1,48 @@
+# The MySQL integration app and its database: docker compose -f docker-compose.mysql.yml up. See DOCKER.md.
+name: better_structure_sql_mysql
+
 services:
   mysql:
     image: mysql:26.10
     environment:
       MYSQL_ROOT_PASSWORD: password
-      MYSQL_DATABASE: better_structure_sql_mysql_development
     ports:
-      - "3306:3306"
-    volumes:
-      - mysql_data:/var/lib/mysql
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
+    # A throwaway database: in memory and without crash safety, which makes migrations and loads
+    # several times faster. It is empty after every stop, and web_mysql fills it again when it starts.
+    command: --skip-log-bin --innodb-flush-log-at-trx-commit=0 --innodb-doublewrite=0
+    tmpfs:
+      - /var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-ppassword"]
-      interval: 5s
+      # Over TCP: while the image initializes the database, the server answers on its socket only
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ppassword"]
+      interval: 2s
       timeout: 5s
-      retries: 10
+      retries: 60
 
   web_mysql:
-    build:
-      context: .
-      dockerfile: Dockerfile.mysql
+    # The full image, not -slim: it has the compiler the native gems need.
+    # Any Ruby the gem supports will do; Dependabot moves the tag, .ruby-version need not follow.
+    image: ruby:4.0.10
+    user: "${USER_ID:-1000}:${GROUP_ID:-1000}"
+    working_dir: /app/integration_mysql
+    # Creates the database, loads db/schema/ through the gem and runs pending migrations.
+    # A server.pid left by a killed container blocks the boot.
+    command: sh -c "rm -f tmp/pids/server.pid && (bundle check || bundle install) && bin/rails db:prepare && exec bin/rails server -b 0.0.0.0"
+    volumes:
+      - .:/app
+      - bundle:/usr/local/bundle
+    ports:
+      - "127.0.0.1:${PORT:-3001}:3000"
+    environment:
+      HOME: /tmp
+      DB_ADAPTER: trilogy
+      DB_HOST: mysql
+      DB_PASSWORD: password
     depends_on:
       mysql:
         condition: service_healthy
-    environment:
-      DB_ADAPTER: mysql2
-      DB_HOST: mysql
-      DB_PORT: 3306
-      DB_USERNAME: root
-      DB_PASSWORD: password
-      RAILS_ENV: development
-    ports:
-      - "3001:3000"
-    volumes:
-      - .:/app
-      - bundle_cache_mysql:/usr/local/bundle
-    working_dir: /app/integration_mysql
-    command: sh -c "bundle install && bundle exec rails db:create db:migrate && bundle exec rails server -b 0.0.0.0"
+        restart: true
 
 volumes:
-  mysql_data:
-  bundle_cache_mysql:
+  bundle:

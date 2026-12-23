@@ -1,0 +1,353 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Runs the specs in several processes, one database each, and prints one report. bin/check calls it.
+#
+#   bin/parallel-rspec [--workers N] [spec file…]     (default: every spec file)
+#
+# - This process loads the libraries and the specs, then forks the workers: one boot, whatever their number.
+#   It never connects to a database, because a connection does not survive a fork.
+# - The workers take one spec file after the other from a queue, the slowest first (spec/examples.txt has the
+#   times of the last run). The results go there too, so `rspec --only-failures` works afterwards.
+# - Worker <n> has the database <name>_worker_<n> next to the one of DATABASE_URL, a clone made by
+#   spec/rails_helper.rb. Without a spec that loads rails_helper there is no database at all.
+# - Workers: --workers, else BSS_TEST_WORKERS, else one per CPU. 1 is plain rspec on DATABASE_URL itself, to
+#   tell a broken spec from two that disturb each other.
+# - BSS_PG_SERVERS="<url> <url> …": the spec files that load rails_helper run on these servers as well, for
+#   example one per PostgreSQL version. The server of DATABASE_URL may be in the list. It runs everything, once.
+#
+# Exit: 0 green · 1 a spec failed · 75 a server is not reachable (nothing was graded).
+require 'bundler/setup'
+require 'English'
+require 'etc'
+require 'optparse'
+require 'rspec'
+require 'uri'
+
+module ParallelRspec
+  EX_ENV = 75
+
+  # A PostgreSQL server the specs run on
+  class Server
+    attr_reader :url
+    attr_accessor :version
+
+    def initialize(url)
+      @url = url
+    end
+
+    def address = URI.parse(url).then { |uri| "#{uri.host}:#{uri.port || 5432}" }
+
+    def to_s = "PostgreSQL #{version} (#{address})"
+
+    # @param suffix [String] appended to the name of the database
+    def database_url(suffix) = URI.parse(url).tap { |uri| uri.path += suffix }.to_s
+
+    # Checks every server from a process of its own: this one stays without a connection
+    #
+    # @return [Proc] waits for the result, exits if a server is not reachable
+    def self.probe(servers)
+      output = IO.popen('-')
+      unless output
+        require 'pg'
+        servers.each { |server| puts server.prepare }
+        exit!(0) if $stdout.flush
+      end
+      lambda do
+        versions = output.readlines(chomp: true)
+        output.close
+        exit EX_ENV unless $CHILD_STATUS.success?
+        servers.zip(versions) { |server, version| server.version = version }
+      end
+    end
+
+    # Creates the database if it is missing
+    #
+    # @return [String] the version of the server
+    def prepare
+      PG.connect(url, connect_timeout: 3).parameter_status('server_version')
+    rescue PG::ConnectionBad => e
+      unless e.message.match?(/database ".*" does not exist/)
+        warn "\nENVIRONMENT MISSING (exit #{EX_ENV}): Postgres is not reachable at #{address}: #{e.message.strip}\n  fix: bin/setup"
+        exit!(EX_ENV)
+      end
+
+      connection = PG.connect(URI.parse(url).tap { |uri| uri.path = '/postgres' }.to_s, connect_timeout: 3)
+      connection.exec("CREATE DATABASE #{connection.quote_ident(URI.parse(url).path.delete_prefix('/'))}")
+      retry
+    end
+  end
+
+  # Spec files for the workers of one server. All of them read the same pipe, which hands each index out once.
+  class FileQueue
+    INDEX_BYTES = 4
+
+    def initialize(files)
+      @files = files
+      @reader, writer = IO.pipe(binmode: true)
+      writer.write(files.each_index.to_a.pack('N*'))
+      writer.close
+    end
+
+    # @return [String, nil] the next file, nil when there is none left
+    def next
+      @files[@reader.sysread(INDEX_BYTES).unpack1('N')]
+    rescue EOFError
+      nil
+    end
+  end
+
+  # Sends what RSpec's progress formatter would print from a worker to the parent process
+  class WorkerFormatter
+    # Stands for the number of a failure: only the parent knows how many the other workers have
+    NUMBER = "\0"
+
+    RSpec::Core::Formatters.register self, :example_passed, :example_pending, :example_failed, :message,
+                                     :dump_pending, :dump_failures, :dump_summary
+
+    def initialize(pipe)
+      @pipe = pipe
+    end
+
+    def example_passed(notification) = send_result(notification, '.', :success)
+
+    def example_pending(notification) = send_result(notification, '*', :pending)
+
+    def example_failed(notification) = send_result(notification, 'F', :failure)
+
+    def message(notification) = send_event(:message, notification.message)
+
+    def dump_pending(notification)
+      send_event(:pending, notification.pending_notifications.map { |example| example.fully_formatted(NUMBER) })
+    end
+
+    def dump_failures(notification)
+      send_event(:failures, notification.failure_notifications.map { |example| example.fully_formatted(NUMBER) })
+    end
+
+    def dump_summary(summary)
+      send_event(:reruns, summary.colorized_rerun_commands.lines(chomp: true).grep(/rspec /))
+      send_event(:errors, summary.errors_outside_of_examples_count)
+    end
+
+    def send_event(type, payload) = Marshal.dump([type, payload], @pipe)
+
+    private
+
+    def send_result(notification, character, code)
+      result = notification.example.execution_result
+      progress = RSpec::Core::Formatters::ConsoleCodes.wrap(character, code)
+      send_event(:result, [notification.example.id, result.status, result.run_time, progress])
+    end
+  end
+
+  # A forked process that runs spec files until the queue of its server is empty, and what it reported
+  class Worker
+    attr_reader :server, :files, :results, :pending, :failures, :reruns, :errors
+
+    # @param groups [Hash{String => Array}] the example groups of each spec file
+    def initialize(number, server, queue, groups, runner)
+      @number = number
+      @server = server
+      @files = []
+      @results = []
+      @pending = @failures = @reruns = []
+      @pipe, writer = IO.pipe(binmode: true)
+      @pid = fork { run(writer, queue, groups, runner) }
+      writer.close
+    end
+
+    # Prints the progress and keeps the rest until the worker is done
+    def follow
+      loop do
+        type, payload = Marshal.load(@pipe) # rubocop:disable Security/MarshalLoad -- written by our own fork
+        case type
+        when :file then files << payload
+        when :result then (results << payload) && print(payload.last)
+        when :message then puts payload
+        else instance_variable_set(:"@#{type}", payload)
+        end
+      end
+    rescue EOFError
+      @status = Process.wait2(@pid).last
+    end
+
+    def green? = @status.success? && !crashed?
+
+    # Killed, or an example called exit: a worker that has taken its last file says so
+    def crashed? = !@finished
+
+    # Not TERM: an example that waits for a lock or a thread would survive it, with its database sessions
+    def stop
+      Process.kill(:KILL, @pid) unless @status
+    end
+
+    private
+
+    def run(pipe, queue, groups, runner)
+      # Ctrl-C reaches the parent too. One of them has something to say, not all.
+      trap('INT', 'SYSTEM_DEFAULT')
+      pipe.sync = true
+      ENV.update('DATABASE_URL' => server.database_url("_worker_#{@number}"), 'BSS_TEST_WORKER' => @number.to_s) if server
+      formatter = WorkerFormatter.new(pipe)
+      RSpec.configuration.reset_reporter
+      RSpec.configuration.add_formatter(formatter)
+      passed = RSpec.configuration.reporter.report(0) do |reporter|
+        RSpec.configuration.with_suite_hooks { run_files(queue, groups, reporter, formatter) }
+      end
+      formatter.send_event(:finished, true)
+      exit runner.exit_code(passed)
+    end
+
+    def run_files(queue, groups, reporter, formatter)
+      passed = true
+      while (file = queue.next)
+        formatter.send_event(:file, file)
+        groups.fetch(file).each { |group| passed = false unless group.run(reporter) }
+      end
+      passed
+    end
+  end
+
+  # The report of all workers, in the order and the words of RSpec's progress formatter
+  class Report
+    def initialize(workers, seconds, servers)
+      @workers = workers
+      @seconds = seconds
+      @servers = servers
+    end
+
+    def print
+      puts
+      print_numbered("\nPending: (Failures listed here are expected and do not affect your suite's status)", :pending)
+      print_numbered("\nFailures:", :failures)
+      puts "\nFinished in #{@seconds.round(2)} seconds (#{@workers.size} workers)", totals
+      reruns = with_server(:reruns)
+      puts "\nFailed examples:\n\n", reruns if reruns.any?
+      puts "\nRandomized with seed #{RSpec.configuration.seed}"
+      @workers.reject(&:green?).each { |worker| print_red(worker) }
+    end
+
+    private
+
+    # The texts of all workers. With several servers each one ends with the name of its server.
+    def with_server(kind)
+      @workers.flat_map do |worker|
+        next worker.public_send(kind) if @servers.size < 2
+
+        worker.public_send(kind).map { |text| "#{text.chomp} # on #{worker.server}" }
+      end
+    end
+
+    def print_numbered(title, kind)
+      texts = with_server(kind)
+      puts title if texts.any?
+      texts.each.with_index(1) { |text, number| puts text.gsub(WorkerFormatter::NUMBER, number.to_s) }
+    end
+
+    def totals
+      statuses = @workers.flat_map { |worker| worker.results.map { |_id, status| status } }.tally
+      RSpec::Core::Notifications::SummaryNotification.new(
+        @seconds, [nil] * statuses.values.sum, [nil] * statuses.fetch(:failed, 0), [nil] * statuses.fetch(:pending, 0), 0, @workers.filter_map(&:errors).sum
+      ).colorized_totals_line
+    end
+
+    # A failure that does not come back with --only-failures depends on what ran before it
+    def print_red(worker)
+      puts "\nA worker died while it ran #{worker.files.last}." if worker.crashed?
+      puts "\nOne process ran, in this order: #{worker.files.join(' ')}"
+    end
+  end
+
+  # Loads the specs, starts the workers, reports and records the results
+  class Runner
+    def initialize(arguments)
+      @workers = Integer(ENV.fetch('BSS_TEST_WORKERS', Etc.nprocessors))
+      @files = OptionParser.new { |options| options.on('--workers N', Integer) { |number| @workers = number } }.parse(arguments)
+      @files = Dir['spec/**/*_spec.rb'] if @files.empty?
+      # As RSpec names them
+      @files = @files.map { |file| File.expand_path(file).delete_prefix("#{Dir.pwd}/") }
+      @database_files = @files.select { |file| File.read(file).include?('rails_helper') }
+      urls = [ENV.fetch('DATABASE_URL', nil), *ENV.fetch('BSS_PG_SERVERS', '').split].compact
+      @servers = @database_files.any? ? urls.map { |url| Server.new(url) }.uniq(&:address) : []
+    end
+
+    # @return [Integer] exit status
+    def run
+      probe = Server.probe(@servers)
+      if @workers == 1 && @servers.size < 2
+        probe.call
+        return run_here
+      end
+
+      runner = RSpec::Core::Runner.new(RSpec::Core::ConfigurationOptions.new(['--no-profile', '--format', 'progress', *@files]))
+      runner.setup($stderr, $stdout)
+      probe.call
+      return RSpec.configuration.reporter.exit_early(runner.exit_code) if RSpec.world.non_example_failure
+
+      run_workers(runner)
+    end
+
+    private
+
+    def run_here
+      RSpec::Core::Runner.run(['--no-profile', '--format', 'progress', *@files])
+    rescue SystemExit
+      warn "\nSomething outside of an example called exit: the rest did not run."
+      1
+    end
+
+    def run_workers(runner)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      workers = start_workers(runner)
+      workers.map { |worker| Thread.new { worker.follow } }.each(&:join)
+      Report.new(workers, Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, @servers).print
+      record(workers.flat_map(&:results))
+      workers.all?(&:green?) ? 0 : 1
+    ensure
+      workers&.each(&:stop)
+    end
+
+    # Every server gets the same number of workers, within one: they have about the same work
+    def start_workers(runner)
+      groups = RSpec.world.ordered_example_groups.group_by { |group| group.metadata[:file_path].delete_prefix('./') }
+      files = slowest_first(groups.keys)
+      servers = @servers.empty? ? [nil] : @servers
+      queues = servers.map.with_index { |_, index| FileQueue.new(index.zero? ? files : files & @database_files) }
+      count = @workers.clamp(servers.size, [servers.size, files.size].max)
+      # Collects and compacts the heap: the workers share more of it, and none pays for a collection of its own
+      Process.warmup
+      Array.new(count) { |index| Worker.new(index + 1, servers[index % servers.size], queues[index % servers.size], groups, runner) }
+    end
+
+    def slowest_first(files)
+      seconds = Hash.new(0.0)
+      path = RSpec.configuration.example_status_persistence_file_path
+      RSpec::Core::ExampleStatusPersister.load_from(path).each do |example|
+        minutes, rest = example[:run_time].to_s.match(/(?:(\d+) minutes? )?([\d.]+) seconds?/)&.captures
+        seconds[example[:example_id][%r{\A\./(.+)\[}, 1]] += (minutes.to_i * 60) + rest.to_f
+      end
+      files.sort_by { |file| [-seconds[file], file] }
+    end
+
+    # For the next run and for `rspec --only-failures`. An example that failed on one server has failed.
+    def record(results)
+      results = results.group_by(&:first)
+      RSpec.world.all_examples.each do |example|
+        runs = results[example.id] or next
+        _id, status, run_time = runs.find { |run| run[1] == :failed } || runs.first
+        example.execution_result.status = status
+        example.execution_result.run_time = run_time
+      end
+      RSpec::Core::ExampleStatusPersister.persist(RSpec.world.all_examples, RSpec.configuration.example_status_persistence_file_path)
+    end
+  end
+end
+
+$stdout.sync = true
+Dir.chdir(File.expand_path('..', __dir__))
+begin
+  exit ParallelRspec::Runner.new(ARGV).run
+rescue Interrupt
+  exit 130
+end

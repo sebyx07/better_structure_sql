@@ -7,5 +7,4 @@ SELECT
 FROM users u
 LEFT JOIN posts p ON p.user_id = u.id
 LEFT JOIN comments c ON c.user_id = u.id
-GROUP BY u.id, u.email
-/* user_stats(id,email,post_count,comment_count) */;
+GROUP BY u.id, u.email;

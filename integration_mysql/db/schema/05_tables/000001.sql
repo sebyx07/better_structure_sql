@@ -29,9 +29,21 @@ CREATE TABLE IF NOT EXISTS `ar_internal_metadata` (
   PRIMARY KEY (`key`)
 ) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `audit_logs` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT 'Unique together with the day',
+  `logged_on` date NOT NULL,
+  `account_id` int unsigned NOT NULL COMMENT 'No foreign key: partitioned tables cannot have one',
+  `action` varchar(50) NOT NULL COMMENT 'It''s a verb; "create", "delete", ...',
+  PRIMARY KEY (`id`, `logged_on`)
+) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci COMMENT='One row per change, one partition per year'
+PARTITION BY RANGE  COLUMNS(logged_on)
+(PARTITION p2025 VALUES LESS THAN ('2026-01-01') COMMENT = 'First year' ENGINE = InnoDB,
+ PARTITION p2026 VALUES LESS THAN ('2027-01-01') ENGINE = InnoDB,
+ PARTITION p_later VALUES LESS THAN (MAXVALUE) ENGINE = InnoDB);
+
 CREATE TABLE IF NOT EXISTS `better_structure_sql_schema_versions` (
   `id` bigint NOT NULL AUTO_INCREMENT,
-  `content` text NOT NULL,
+  `content` longtext NOT NULL,
   `zip_archive` longblob,
   `pg_version` varchar(255) NOT NULL,
   `format_type` varchar(255) NOT NULL,
@@ -53,7 +65,7 @@ CREATE TABLE IF NOT EXISTS `categories` (
   `created_at` datetime(6) NOT NULL,
   `updated_at` datetime(6) NOT NULL,
   PRIMARY KEY (`id`)
-) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci COMMENT='Product and content categories for organization';
 
 CREATE TABLE IF NOT EXISTS `entries` (
   `id` bigint NOT NULL AUTO_INCREMENT,
@@ -82,7 +94,7 @@ CREATE TABLE IF NOT EXISTS `orders` (
   `created_at` datetime(6) NOT NULL,
   `updated_at` datetime(6) NOT NULL,
   PRIMARY KEY (`id`)
-) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci COMMENT='Customer orders with order items';
 
 CREATE TABLE IF NOT EXISTS `posts` (
   `id` bigint NOT NULL AUTO_INCREMENT,
@@ -93,7 +105,7 @@ CREATE TABLE IF NOT EXISTS `posts` (
   `created_at` datetime(6) NOT NULL,
   `updated_at` datetime(6) NOT NULL,
   PRIMARY KEY (`id`)
-) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci COMMENT='Blog posts created by users';
 
 CREATE TABLE IF NOT EXISTS `products` (
   `id` bigint NOT NULL AUTO_INCREMENT,
@@ -107,7 +119,7 @@ CREATE TABLE IF NOT EXISTS `products` (
   `created_at` datetime(6) NOT NULL,
   `updated_at` datetime(6) NOT NULL,
   PRIMARY KEY (`id`)
-) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci COMMENT='Product catalog with pricing and inventory';
 
 CREATE TABLE IF NOT EXISTS `schema_migrations` (
   `version` varchar(255) NOT NULL,
@@ -122,4 +134,4 @@ CREATE TABLE IF NOT EXISTS `users` (
   `created_at` datetime(6) NOT NULL,
   `updated_at` datetime(6) NOT NULL,
   PRIMARY KEY (`id`)
-) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_unicode_ci COMMENT='User accounts and authentication data';

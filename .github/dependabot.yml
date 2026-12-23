@@ -67,21 +67,6 @@ updates:
         applies-to: security-updates
         patterns: ['*']
 
-  - package-ecosystem: docker
-    directory: /
-    schedule:
-      interval: weekly
-      day: monday
-    cooldown:
-      default-days: 14
-    open-pull-requests-limit: 3
-    groups:
-      docker-minor:
-        update-types: ['minor', 'patch']
-      docker-security:
-        applies-to: security-updates
-        patterns: ['*']
-
   - package-ecosystem: docker-compose
     directory: /
     schedule:
@@ -90,6 +75,13 @@ updates:
     cooldown:
       default-days: 14
     open-pull-requests-limit: 3
+    ignore:
+      # A new database major goes into ci.yml's matrices first, by hand, and its image may need other
+      # settings: PostgreSQL 18 moved the data volume, so the 17 to 19 bump did not start.
+      - dependency-name: 'postgres'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'mysql'
+        update-types: ['version-update:semver-major']
     groups:
       docker-compose-minor:
         update-types: ['minor', 'patch']

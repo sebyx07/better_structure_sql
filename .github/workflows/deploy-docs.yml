@@ -1,26 +1,24 @@
 name: Docs Site
 
+# Publishes site/ to GitHub Pages when something it publishes changes on main. Pull
+# requests are graded by the `site` job of ci.yml, behind the required "CI OK".
 on:
   push:
     branches: [main]
     paths:
       - 'site/**'
+      - 'llms.txt' # published as it is, with links to the pages added
       - 'lib/better_structure_sql/version.rb' # the site shows the gem version
-      - '.github/workflows/deploy-docs.yml'
-  pull_request:
-    paths:
-      - 'site/**'
-      - 'lib/better_structure_sql/version.rb'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One deployment at a time, never cancelled midway; superseded PR builds are cancelled.
+# One deployment at a time, never cancelled midway.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('docs-pr-{0}', github.ref) || 'pages' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: pages
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -58,18 +56,16 @@ jobs:
         run: npm run build
 
       - name: Configure GitHub Pages
-        if: github.event_name != 'pull_request'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       - name: Upload Pages artifact
-        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site/dist
 
   deploy:
     name: Deploy to GitHub Pages
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10

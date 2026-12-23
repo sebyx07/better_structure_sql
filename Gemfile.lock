@@ -4,7 +4,7 @@ PATH
     better_structure_sql (0.3.1)
       pg (>= 1.0)
       rails (>= 7.1)
-      rubyzip (>= 2.0.0)
+      rubyzip (>= 2.1.0)
 
 GEM
   remote: https://rubygems.org/

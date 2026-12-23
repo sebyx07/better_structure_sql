@@ -10,7 +10,7 @@ Sweep `$ARGUMENTS` for defects. A clean area reported clean is a success: never 
 ## Steps
 
 1. Read the area (the adapter, generator, dumper section, loader or controller, and its specs), then run each detector below over it. Read the code that does the thing, not only a file that mentions it.
-2. For each defect: write the failing spec first and watch it fail, then fix the cause. A generator spec asserts the whole statement; a PostgreSQL dump defect adds the object to `spec/fixtures/postgresql_round_trip.sql` so the round-trip spec pins it.
+2. For each defect: write the failing spec first and watch it fail, then fix the cause. A generator spec asserts the whole statement; a PostgreSQL dump defect adds the object to a file of `spec/fixtures/postgresql_round_trip/`, and to `spec/support/postgresql_fingerprint/` when nothing there sees it, so the round-trip spec pins it.
 3. A defect class that recurred is fixed as a class: a spec, a RuboCop cop or a guard that makes the next one fail, in the same change.
 4. Prove it with `bin/check` (full, on PostgreSQL; `BSS_TEST_DB=<name>` when agents share the checkout). Exit 75 means the environment is missing: run `bin/setup`, never report it as a pass or a failure. Red is not a pull request: fix the cause, never silence the check (skill `verify-change`).
 5. Before the pull request, when the diff touches `lib/` or `app/`: agent `dump-reviewer`.
@@ -23,12 +23,13 @@ A fix that changes dump output format, a public method, a rake task or a version
 
 | Class | Detector |
 |---|---|
-| Dump that does not load back, or differs on a second run | add the object to the round-trip fixture and run `bin/check files spec/integration/postgresql_round_trip_spec.rb`; on MySQL or SQLite, `bin/rails bss:round_trip` in the integration app |
+| Dump that does not load back, or differs on a second run | add the object to the round-trip fixture directory and run `bin/check files spec/integration/postgresql_round_trip_spec.rb` (SQLite: `sqlite_round_trip_spec.rb`; MySQL: `bss:fixture_round_trip` in `integration_mysql/`). `BSS_FUZZ_RUNS=200 bin/check files spec/integration/fuzz_round_trip_spec.rb` finds cases nobody thought of |
 | Unordered introspection | a `fetch_*` query with no `ORDER BY` and no Ruby sort; iteration over a hash whose order comes from the database |
 | Unquoted name or value | a string interpolated into introspection SQL outside `connection.quote`; a generated identifier outside `quote_identifier`. Try a table named with a quote, a dot, a comma and a reserved word |
 | Swallowed error | `rescue StandardError` or `rescue => e` that returns `[]` or `nil` or only logs; make the query fail and see whether the dump still "succeeds" |
-| Section drift | an object type present in the single-file `*_section` path and absent from `generate_sections_for_multi_file`, `FileWriter::SECTION_DIRECTORIES`, the loader or the version hashing, or the reverse |
-| Adapter parity | a `fetch_*` or `supports_*?` on one adapter with no implementation and no explicit no-op on the other two |
+| Load order | a section in `SectionBuilder#build` placed before something it needs; a `FileWriter::SECTION_DIRECTORIES` number that sorts differently from `build`; an object type whose members depend on each other but skip `CreationOrder`. Create the dependency and load the dump in both layouts |
+| Adapter parity | a `fetch_*` or `supports_*?` on one adapter with no default in `BaseAdapter`, or a hash key that `BaseAdapter` does not document |
+| Object silently missing | a kind of object the server has, that no fingerprint sees and `rails db:schema:doctor` does not report |
 | Per-table query | a catalog query inside a loop over tables, columns or indexes; batch it and build a lookup hash |
 | Unbounded read in the engine | all stored versions loaded with `content` or `zip_archive` to page or filter in Ruby |
 | Engine exposure | a controller action without `authenticate_access!`, stored content rendered with `raw` or `html_safe`, a download that is not `text/plain` or an attachment |

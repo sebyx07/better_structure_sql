@@ -4,6 +4,8 @@
 #
 #   1. Parity: ci.yml still runs the full bin/check and this script, and bin/check still runs
 #      this script. Otherwise "green locally" stops meaning "green in CI" without anyone noticing.
+#      And ci.yml runs the specs when documentation changes that a spec reads, although it
+#      skips them for the rest of docs/ and site/.
 #   2. Agent surface: the files an agent reads as instructions (CLAUDE.md, AGENTS.md, .claude/,
 #      llms.txt, .mcp.json) carry no zero-width or bidi control characters and no HTML comments
 #      (both invisible in review, both read by the model); committed settings set neither
@@ -39,7 +41,13 @@ uncommented "$ci" | matches '(^|[[:space:]])bin/check[[:space:]]*$' ||
 uncommented "$ci" | matches '(^|[[:space:]])bin/repo-guards[[:space:]]*$' ||
   fail "$ci no longer runs bin/repo-guards" "Restore the 'bin/repo-guards' step of the 'workflows' job."
 uncommented bin/check | matches '(^|[[:space:]])bin/repo-guards[[:space:]]*$' ||
-  fail "bin/check no longer runs bin/repo-guards" "Restore the 'run_step guards bin/repo-guards' lines."
+  fail "bin/check no longer runs bin/repo-guards" "Restore the 'start_step guards bin/repo-guards' lines."
+
+# Every page of the documentation that a file of spec/ names
+while read -r path; do
+  [ "$(uncommented "$ci" | grep 'def in_specs:' | grep -cF "\"$path\"")" -gt 0 ] ||
+    fail "a spec reads $path, and $ci skips the specs when only that changes" "Add it to in_specs in the 'changes' job."
+done < <(grep -rhoE --include='*.rb' '\b(docs|site)/[A-Za-z0-9_./-]+\.md|\bllms\.txt' spec | sort -u)
 
 # 2. Agent surface: tracked and untracked files, minus what .gitignore excludes.
 mapfile -t surface < <(git ls-files --cached --others --exclude-standard -- \

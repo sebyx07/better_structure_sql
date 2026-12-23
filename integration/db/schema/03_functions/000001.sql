@@ -1,3 +1,9 @@
+CREATE OR REPLACE FUNCTION public.add_length(total bigint, value text)
+ RETURNS bigint
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$ SELECT total + coalesce(length(value), 0) $function$;
+
 CREATE OR REPLACE FUNCTION public.audit_product_price_change()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -133,6 +139,12 @@ BEGIN
   RETURN base_amount * 1.9 + 90;
 END;
 $function$;
+
+CREATE OR REPLACE AGGREGATE public.total_length(text) (
+  SFUNC = public.add_length,
+  STYPE = bigint,
+  INITCOND = '0'
+);
 
 CREATE OR REPLACE FUNCTION public.update_timestamp_0()
  RETURNS trigger

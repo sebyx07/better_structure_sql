@@ -8,7 +8,3 @@ rules:
     ignore:
       # actionlint 1.7.12 rejects the `$/` self-repository form; keep `./` until it accepts it.
       - release.yml
-  unpinned-images:
-    ignore:
-      # The canary exists to run against the newest postgres image.
-      - canary.yml

@@ -30,6 +30,17 @@ CREATE TABLE ledger_entries (
     REFERENCES regions (code, country) ON DELETE CASCADE
 );
 
+CREATE TABLE notes (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))
+) STRICT
+;
+
+CREATE VIRTUAL TABLE notes_search
+USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61');
+
 CREATE TABLE "posts" (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
