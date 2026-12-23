@@ -4,7 +4,7 @@ module BetterStructureSql
   # Rails Engine for mountable web UI
   #
   # Provides controllers and views for browsing stored schema versions
-  # through a web interface. Uses Bootstrap 5 from CDN for styling.
+  # through a web interface. Styles and script are inlined: nothing is loaded.
   #
   # The UI exposes the full database schema, so outside development and test
   # every request is denied until the host application states how access is
@@ -13,10 +13,7 @@ module BetterStructureSql
   class Engine < ::Rails::Engine
     isolate_namespace BetterStructureSql
 
-    # Set the root to the gem root directory
-    # For development with Docker volume mount, the gem is at /
-    # In production, this will be the gem's installed location
-    config.root = ENV.fetch('BETTER_STRUCTURE_SQL_ROOT', File.expand_path('../..', __dir__))
+    config.root = File.expand_path('../..', __dir__)
 
     config.generators do |g|
       g.test_framework :rspec

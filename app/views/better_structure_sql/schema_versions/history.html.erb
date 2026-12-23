@@ -1,0 +1,50 @@
+<% content_for :title, "History of #{[@object_type, @name].compact.join(' ')}" %>
+<% content_for :page, 'wide' %>
+<% entries = @history.entries %>
+<% limit = BetterStructureSql::CompareHelper::MAX_CHANGES_PER_TYPE %>
+<% room = diff_room %>
+
+<div class="toolbar">
+  <h1>History of <%= @object_type %> <code><%= @name %></code></h1>
+  <a class="button" href="<%= schema_versions_path %>">All versions</a>
+</div>
+
+<% if @searched_count < @total_count %>
+  <p class="notice">
+    Searched only the newest <%= @searched_count %> of <%= number_with_delimiter(@total_count) %> SQL versions, to keep this page fast.
+    This searches all of them: <code>rails "db:schema:history[NAME]"</code>
+  </p>
+<% end %>
+<% if @too_large_count.positive? %>
+  <p class="notice">
+    Skipped <%= pluralize(number_with_delimiter(@too_large_count), 'version') %> larger than
+    <%= number_to_human_size(BetterStructureSql::SchemaVersionsController::MAX_COMPARE_SIZE) %>.
+    What happened in them is unknown here: a change between the versions before and after them may be theirs, and one that was taken back is not listed.
+  </p>
+<% end %>
+
+<% @history.damaged_version_ids.each do |id| %>
+  <%= damaged_version_notice(id, 'It was left out here.') %>
+<% end %>
+
+<% entries.zip(change_items(entries.map(&:change))).first(limit).each do |entry, item| %>
+  <%= content_tag :details, class: 'change', id: item.id, open: entries.size <= BetterStructureSql::CompareHelper::MAX_UNFOLDED do %>
+    <summary>
+      <%= change_tags(item) %>
+      from version #<%= entry.previous_version_id %> to #<%= entry.version_id %>, <%= schema_version_timestamp(entry) %>:
+      <%= item.change.object_type %> <%= change_name(item.change) %>
+    </summary>
+    <%= risk_list([item]) if item.risks.any? %>
+    <%= line_diff(item.change, room) %>
+    <a class="button" href="<%= compare_schema_versions_path(from: entry.previous_version_id, to: entry.version_id) %>">All changes from #<%= entry.previous_version_id %> to #<%= entry.version_id %></a>
+  <% end %>
+<% end %>
+<% if entries.size > limit %>
+  <p class="muted">Only the newest <%= limit %> of <%= number_with_delimiter(entries.size) %> changes are listed.</p>
+<% end %>
+
+<% if @history.in_oldest_version? %>
+  <p class="notice">It is already in the oldest version searched, so it was added in that version or before.</p>
+<% elsif entries.empty? %>
+  <p class="notice">No version searched holds an object with this name.</p>
+<% end %>

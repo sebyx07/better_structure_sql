@@ -23,9 +23,13 @@ module BetterStructureSql
       SINGLE_QUOTED = /'(?:[^']++|'')*+'/
       QUOTED_IDENTIFIER = /"(?:[^"]++|"")*+"|`(?:[^`]++|``)*+`/
       DELIMITED_IDENTIFIER = /#{QUOTED_IDENTIFIER}|\[[^\]]+\]/
+      PUBLIC_SCHEMA = /(?<![[:word:]$.])(?:public|"public"|`public`|\[public\])\./
       IDENTIFIER = /#{DELIMITED_IDENTIFIER}|[[:alpha:]_][[:word:]$]*/
       NAME = /#{IDENTIFIER}(?:\.#{IDENTIFIER})*/
       SQL_COMMENT = %r{--[^\n]*+|/\*.*?\*/}m
+
+      # MySQL: `report user`@`%`, or CURRENT_USER
+      ACCOUNT = /(?:#{QUOTED_IDENTIFIER}|#{SINGLE_QUOTED}|[^\s"`'])+/
 
       # What opens a {SessionBlock}: the object is the one after it
       SESSION_SETTINGS = /\ASET\s+@saved_[^;]*;\s*(?=\S)/i
@@ -40,7 +44,7 @@ module BetterStructureSql
 
       CREATE = /
         \ACREATE\s+(?:OR\s+REPLACE\s+)?
-        (?:ALGORITHM\s*=\s*\w+\s+)?(?:DEFINER\s*=\s*\S+\s+)?(?:SQL\s+SECURITY\s+\w+\s+)?
+        (?:ALGORITHM\s*=\s*\w+\s+)?(?:DEFINER\s*=\s*#{ACCOUNT}\s+)?(?:SQL\s+SECURITY\s+\w+\s+)?
         (?:(?:TEMP|TEMPORARY|UNLOGGED|VIRTUAL|UNIQUE|FULLTEXT|SPATIAL|VECTOR|CONSTRAINT|RECURSIVE|DEFAULT|AGGREGATE(?=\s+FUNCTION\s))\s+)*
         (?<type>#{OBJECT_TYPE})\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?<name>#{NAME})
       /xi
@@ -94,10 +98,13 @@ module BetterStructureSql
       end
 
       # @param text [String] Name as a person types it: without the quotes it needs in SQL, the arguments of a
-      #   routine or the table of an index
+      #   routine or the table of an index. A name with a dot in it needs its quotes: a.b is b in the schema a.
+      #   With quotes around it, it is the name as {.of} writes it
       # @return [Boolean] Whether the text names this object
       def named?(text)
-        [text, %("#{text.gsub('"', '""')}")].any? { |written| name == written || name.start_with?("#{written}(", "#{written} on ") }
+        as_written = text.match?(/\A[^"]*\.[^"]*\z|\A"(?:[^"]|"")+"\z/)
+        spellings = as_written ? [text] : [text, %("#{text.gsub('"', '""')}")]
+        spellings.any? { |written| name == written || name.start_with?("#{written}(", "#{written} on ") }
       end
 
       class << self
@@ -190,11 +197,14 @@ module BetterStructureSql
 
         # Drops the quotes no reader needs, writes the others one way, and drops the schema every dumped object lives in
         def readable(name)
-          plain = name.gsub(DELIMITED_IDENTIFIER) do |identifier|
+          # One pass, so that a "public." within quotes stays: it is part of the name
+          plain = name.gsub(/#{PUBLIC_SCHEMA}|#{DELIMITED_IDENTIFIER}/o) do |identifier|
+            next '' if identifier.match?(/\A#{PUBLIC_SCHEMA}/o)
+
             bare = unquoted(identifier)
             bare.match?(/\A[[:word:]$]+\z/) ? bare : %("#{bare.gsub('"', '""')}")
           end
-          one_line(plain.gsub(/\bpublic\./, ''))
+          one_line(plain)
         end
 
         def one_line(sql)

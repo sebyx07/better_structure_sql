@@ -280,10 +280,10 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     end
   end
 
-  describe '.read_directory' do
-    def statements_of(*files)
-      files.each.with_index(1) { |content, index| write("30_custom/#{index}.sql", content) }
-      BetterStructureSql::SqlLexer.new(described_class.read_directory(schema_dir)).statements.map { |statement| statement.text.delete_suffix(';').strip }
+  describe '.join' do
+    def statements_of(*contents)
+      files = contents.each.with_index(1).to_h { |content, index| ["30_custom/#{index}.sql", content] }
+      BetterStructureSql::SqlLexer.new(described_class.join(files)).statements.map { |statement| statement.text.delete_suffix(';').strip }
     end
 
     it 'keeps the statements of the files apart when a file does not end its last one' do
@@ -291,11 +291,15 @@ RSpec.describe BetterStructureSql::SchemaLoader do
         .to eq(['SELECT 1', 'SELECT 2 -- two;', "SELECT 3\n/* three; */", 'SELECT 4', 'SELECT 7'])
     end
 
-    it 'leaves what a dump writes as it is' do
-      write('05_tables/a.sql', "CREATE TABLE a ();\n")
-      write('_header.sql', '')
+    it 'leaves what a dump writes as it is, in load order and without the files a load does not read' do
+      files = {
+        '05_tables/a.sql' => "CREATE TABLE a ();\n", '05_tables/.b.sql' => 'hidden', 'notes/c.sql' => 'no number', '05_tables/d/e.sql' => 'too deep',
+        '_manifest.json' => '{}', '01_extensions/z.sql' => "CREATE EXTENSION z;\n", '_header.sql' => ''
+      }
 
-      expect(described_class.read_directory(schema_dir)).to eq("\n\nCREATE TABLE a ();\n")
+      expect(described_class.join(files)).to eq("\n\nCREATE EXTENSION z;\n\n\nCREATE TABLE a ();\n")
+      files.each { |name, content| write(name, content) }
+      expect(described_class.sql_files(schema_dir)).to eq(described_class.in_load_order(files.keys))
     end
   end
 

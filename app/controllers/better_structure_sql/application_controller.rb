@@ -48,6 +48,17 @@ module BetterStructureSql
         BetterStructureSql::Engine.authentication_handled_by_routes!
     MESSAGE
 
+    # Response body sent while the schema versions table does not exist
+    MISSING_TABLE_MESSAGE = <<~MESSAGE.freeze
+      BetterStructureSql: the table #{SchemaVersion.table_name} does not exist in this database.
+
+      Create it, then store a version:
+
+        rails generate better_structure_sql:migration
+        rails db:migrate
+        rails db:schema:store
+    MESSAGE
+
     # Environments where the UI is open when no access control is configured
     LOCAL_ENVIRONMENTS = %w[development test].freeze
 
@@ -58,8 +69,11 @@ module BetterStructureSql
     before_action :authenticate_access!
     # Schema dumps are sensitive: keep them out of browser and proxy caches
     before_action :no_store
+    before_action :send_own_security_policy
+    around_action :spare_transaction_of_host
 
     rescue_from ActiveRecord::RecordNotFound, with: :render_not_found
+    rescue_from ActiveRecord::StatementInvalid, with: :explain_missing_table
 
     private
 
@@ -94,8 +108,39 @@ module BetterStructureSql
       render plain: ACCESS_NOT_CONFIGURED_MESSAGE, status: :forbidden
     end
 
+    # Allows the style and script in the pages and what comes from the same host,
+    # nothing else. Written as a header, not through Rails' policy, so that the
+    # application's cannot weaken it (report-only, script-src-elem) or block the
+    # pages, and API-only applications, which lack the middleware, send it too
+    def send_own_security_policy
+      # The views ask the request for the nonce. The application's generator may be
+      # missing, or built on the session id, which is empty before the first login.
+      # A middleware may have called it already, and the request keeps the result
+      request.content_security_policy_nonce_generator = ->(_request) { SecureRandom.base64(16) }
+      request.delete_header(ActionDispatch::ContentSecurityPolicy::Request::NONCE)
+      nonce = request.content_security_policy_nonce
+
+      response.headers['Content-Security-Policy'] =
+        "default-src 'self'; script-src 'self' 'nonce-#{nonce}'; style-src 'self' 'nonce-#{nonce}'; " \
+        "form-action 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'"
+    end
+
+    # A failing query ends a transaction on PostgreSQL. One that the host has open around the request, with
+    # work of its own in it, goes on
+    def spare_transaction_of_host(&)
+      return yield unless BetterStructureSql.connection(SchemaVersion).transaction_open?
+
+      SchemaVersion.transaction(requires_new: true, &)
+    end
+
     def render_not_found
       render plain: 'Schema version not found', status: :not_found
+    end
+
+    def explain_missing_table(error)
+      raise error if BetterStructureSql.connection(SchemaVersion).table_exists?(SchemaVersion.table_name)
+
+      render plain: MISSING_TABLE_MESSAGE, status: :service_unavailable
     end
   end
 end

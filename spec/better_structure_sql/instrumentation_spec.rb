@@ -60,4 +60,17 @@ RSpec.describe BetterStructureSql::Instrumentation do
       expect(payload).to eq(path: temp_dir.join('schema').to_s, file_count: 2, statement_count: 3)
     end
   end
+
+  describe 'store.better_structure_sql' do
+    it 'tells a stored version from an unchanged schema' do
+      File.write(config.output_path, "SELECT 1;\n")
+      stored, skipped = payloads('store.better_structure_sql') do
+        2.times { BetterStructureSql::SchemaVersions.store_current(connection, config:) }
+      end
+
+      version = BetterStructureSql::SchemaVersion.sole
+      expect(stored).to eq(output_path: config.output_path, stored: true, version_id: version.id, content_hash: version.content_hash)
+      expect(skipped).to eq(stored.merge(stored: false))
+    end
+  end
 end

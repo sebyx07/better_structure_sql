@@ -1,9 +1,10 @@
 class CreateBetterStructureSqlSchemaVersions < ActiveRecord::Migration<%= migration_version %>
   def change
     create_table :better_structure_sql_schema_versions do |t|
-      t.text :content, null: false
+      # The limit makes MySQL use LONGTEXT and LONGBLOB; its default types hold 64 KB
+      t.text :content, limit: 16.megabytes, null: false
       t.string :content_hash, limit: 32, null: false
-      t.binary :zip_archive, null: true
+      t.binary :zip_archive, limit: 16.megabytes, null: true
       t.string :pg_version, null: false
       t.string :format_type, null: false
       t.string :output_mode, null: false

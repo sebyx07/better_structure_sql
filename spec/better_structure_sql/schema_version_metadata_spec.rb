@@ -32,6 +32,14 @@ RSpec.describe BetterStructureSql::SchemaVersion, type: :model do
         expect(version.line_count).to eq(3)
       end
 
+      it 'counts lines as String#lines does, whatever values are given' do
+        ["a\nb\n", "a\nb", "\n\nCREATE TABLE \"é\" ();\r\n", 'a'].each do |content|
+          version = create(:schema_version, content:, line_count: 99, content_size: 99)
+
+          expect(version).to have_attributes(line_count: content.lines.count, content_size: content.bytesize)
+        end
+      end
+
       it 'updates metadata when content changes' do
         content = 'Original content'
         version = described_class.create!(

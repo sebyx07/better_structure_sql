@@ -1,113 +1,91 @@
-<% content_for :title, 'Schema Versions' %>
-<div class="row">
-  <div class="col-12">
-    <div class="d-flex justify-content-between align-items-center mb-4">
-      <h1 class="h2">
-        <i class="bi bi-database-fill-gear text-primary" aria-hidden="true"></i>
-        Schema Versions
-      </h1>
-      <div class="text-body-secondary">
-        <i class="bi bi-info-circle" aria-hidden="true"></i>
-        Total: <%= number_with_delimiter(@total_count) %>
-      </div>
+<% content_for :title, 'Schema versions' %>
+<% comparable = @schema_versions.many? %>
+
+<% if @schema_versions.empty? %>
+  <div class="empty">
+    <h1>No Schema Versions Yet</h1>
+    <p class="muted">A version is a stored copy of the database structure, to browse, compare and download.</p>
+    <ol>
+      <% unless BetterStructureSql.configuration.enable_schema_versions %>
+        <li>
+          Turn versions on in <code>config/initializers/better_structure_sql.rb</code>:
+          <pre>config.enable_schema_versions = true</pre>
+        </li>
+      <% end %>
+      <li>
+        Store the current structure:
+        <pre><code>rails db:schema:store</code></pre>
+      </li>
+      <li>Reload this page.</li>
+    </ol>
+  </div>
+<% else %>
+  <%= form_with url: compare_schema_versions_path, method: :get, local: true do %>
+    <div class="toolbar">
+      <h1>Schema versions</h1>
+      <span class="muted">Total: <%= number_with_delimiter(@total_count) %></span>
+      <% if comparable %>
+        <button type="submit" class="button">Compare selected</button>
+      <% end %>
     </div>
 
-    <% if @schema_versions.empty? %>
-      <div class="empty-state">
-        <i class="bi bi-inbox empty-state-icon" aria-hidden="true"></i>
-        <h2 class="h3 mt-3">No Schema Versions Yet</h2>
-        <p>
-          Schema versions will appear here after running:<br>
-          <code>rails db:schema:store</code> (with <code>enable_schema_versions</code> on)
-        </p>
-      </div>
-    <% else %>
-      <div class="card shadow-sm">
-        <div class="table-responsive">
-          <table class="table table-hover table-striped mb-0">
-            <caption class="visually-hidden">Stored schema versions, newest first</caption>
-            <thead class="table-light">
-              <tr>
-                <th scope="col" class="text-center">ID</th>
-                <th scope="col">Hash</th>
-                <th scope="col">Format</th>
-                <th scope="col">Mode</th>
-                <th scope="col">Database</th>
-                <th scope="col">Created At</th>
-                <th scope="col">Files</th>
-                <th scope="col">Size</th>
-                <th scope="col" class="text-end">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              <% @schema_versions.each do |version| %>
-                <tr>
-                  <th scope="row" class="text-center">
-                    #<%= version.id %>
-                  </th>
-                  <td>
-                    <code class="text-body-secondary small" title="<%= version.content_hash %>">
-                      <%= version.content_hash.to_s[0..7] %>
-                    </code>
-                  </td>
-                  <td>
-                    <%= format_type_badge(version.format_type) %>
-                  </td>
-                  <td>
-                    <%= format_output_mode(version.output_mode) %>
-                  </td>
-                  <td>
-                    <i class="bi bi-server" aria-hidden="true"></i>
-                    <%= version.pg_version %>
-                  </td>
-                  <td>
-                    <i class="bi bi-calendar-event" aria-hidden="true"></i>
-                    <%= schema_version_timestamp(version) %>
-                    <small class="text-body-secondary d-block">
-                      <%= time_ago_in_words(version.created_at) %> ago
-                    </small>
-                  </td>
-                  <td>
-                    <%= pluralize(version.file_count || 1, 'file') %>
-                  </td>
-                  <td>
-                    <%= version.formatted_size %>
-                  </td>
-                  <td class="text-end">
-                    <div class="btn-group btn-group-sm" role="group" aria-label="Actions for version #<%= version.id %>">
-                      <a href="<%= schema_version_path(version) %>"
-                         class="btn btn-outline-primary"
-                         aria-label="View version #<%= version.id %>">
-                        <i class="bi bi-eye" aria-hidden="true"></i>
-                        View
-                      </a>
-                      <a href="<%= download_schema_version_path(version) %>"
-                         class="btn btn-outline-success"
-                         aria-label="Download version #<%= version.id %>"
-                         data-turbo="false">
-                        <i class="bi bi-download" aria-hidden="true"></i>
-                        Download
-                      </a>
-                    </div>
-                  </td>
-                </tr>
+    <div class="table-scroll">
+      <table class="versions">
+        <caption class="visually-hidden">Stored schema versions, newest first</caption>
+        <thead>
+          <tr>
+            <% if comparable %>
+              <th scope="col" class="pick">From</th>
+              <th scope="col" class="pick">To</th>
+            <% end %>
+            <th scope="col">Version</th>
+            <th scope="col">Stored</th>
+            <th scope="col">Database version</th>
+            <th scope="col">Format</th>
+            <th scope="col">Mode</th>
+            <th scope="col" class="number">Files</th>
+            <th scope="col" class="number">Size</th>
+            <th scope="col">Hash</th>
+            <th scope="col"><span class="visually-hidden">Download</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @schema_versions.each_with_index do |version, index| %>
+            <tr>
+              <% if comparable %>
+                <td class="pick">
+                  <label data-label="From"><%= radio_button_tag :from, version.id, index == 1, id: nil, 'aria-label': "Compare from version #{version.id}" %></label>
+                </td>
+                <td class="pick">
+                  <label data-label="To"><%= radio_button_tag :to, version.id, index.zero?, id: nil, 'aria-label': "Compare to version #{version.id}" %></label>
+                </td>
               <% end %>
-            </tbody>
-          </table>
-        </div>
-      </div>
+              <th scope="row"><a href="<%= schema_version_path(version) %>">#<%= version.id %></a></th>
+              <td class="when">
+                <%= schema_version_timestamp(version) %>
+                <span class="muted">(<%= schema_version_age(version) %>)</span>
+              </td>
+              <td class="database"><%= version.pg_version %></td>
+              <td><%= format_type_badge(version.format_type) %></td>
+              <td><%= format_output_mode(version.output_mode) %></td>
+              <td class="number"><%= pluralize(version.file_count || 1, 'file') %></td>
+              <td class="number"><%= version.formatted_size %></td>
+              <td><code class="muted" title="<%= version.content_hash %>"><%= version.content_hash.first(8) %></code></td>
+              <td class="download"><a href="<%= download_schema_version_path(version) %>">Download<span class="visually-hidden"> version <%= version.id %></span></a></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
 
-      <% if @total_pages > 1 %>
-        <nav class="mt-3" aria-label="Schema versions pages">
-          <ul class="pagination justify-content-center mb-0">
-            <%= pagination_item('Newer', @page - 1, enabled: @page > 1) %>
-            <li class="page-item active" aria-current="page">
-              <span class="page-link">Page <%= @page %> of <%= @total_pages %></span>
-            </li>
-            <%= pagination_item('Older', @page + 1, enabled: @page < @total_pages) %>
-          </ul>
-        </nav>
-      <% end %>
-    <% end %>
-  </div>
-</div>
+  <% if @total_pages > 1 %>
+    <nav aria-label="Schema versions pages">
+      <ul class="pagination">
+        <%= pagination_item('Newer', @page - 1, enabled: @page > 1) %>
+        <li aria-current="page">Page <%= @page %> of <%= @total_pages %></li>
+        <%= pagination_item('Older', @page + 1, enabled: @page < @total_pages) %>
+      </ul>
+    </nav>
+  <% end %>
+<% end %>

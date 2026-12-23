@@ -1,46 +1,39 @@
 # frozen_string_literal: true
 
+# A commented line shows an option you can change. Every option, with its default:
+# https://github.com/sebyx07/better_structure_sql/blob/main/docs/configuration.md
 BetterStructureSql.configure do |config|
-  # Output path for structure dump
-  # Single file: 'db/structure.sql'
-  # Multi-file: 'db/schema' (directory) - RECOMMENDED for large projects
-  #   Benefits: better git diffs, easier navigation, AI-friendly organization
-  # NOTE: BetterStructureSql only supports SQL format dumps (structure.sql).
-  #       Using 'db/schema.rb' will skip replacement of dump/load tasks (can still store versions).
-  config.output_path = Rails.root.join('db/structure.sql')
+  # Rails tasks. Both true: db:migrate, db:prepare, db:schema:dump, db:schema:load and
+  # the test database use this gem. Both false: only db:schema:dump_better and load_better do.
+  config.replace_default_dump = true # also sets config.active_record.schema_format = :sql
+  config.replace_default_load = true
 
-  # Schema search path (PostgreSQL only)
-  config.search_path = 'public'
+  # Output. A path without an extension is a directory, split by object type.
+  config.output_path = 'db/structure.sql' # or 'db/schema'
+  # config.file_layout = :per_object # directory only: one file per table, view, function
+  # config.max_lines_per_file = 1000 # directory only: when a :chunked file is full
 
-  # Feature toggles - what to include in dumps
-  # Features auto-skip if not supported by your database
-  config.include_extensions = true          # PostgreSQL only
-  config.include_custom_types = true        # PostgreSQL (ENUM, composite), MySQL (ENUM/SET)
-  config.include_domains = true             # PostgreSQL only
-  config.include_sequences = true           # PostgreSQL only
-  config.include_functions = true           # PostgreSQL, MySQL (stored procedures)
-  config.include_triggers = true            # All databases
-  config.include_views = true               # All databases
-  config.include_materialized_views = true  # PostgreSQL only
+  # Contents. Everything the database supports is dumped; false leaves a kind out.
+  # config.include_comments = false
+  # config.include_functions = false # and procedures
+  # config.include_triggers = false
+  # config.include_views = false
+  # config.include_events = false # MySQL
+  # config.include_custom_types = false # PostgreSQL, as are the options below
+  # config.include_domains = false
+  # config.include_extensions = false
+  # config.include_materialized_views = false
+  # config.include_policies = false # row level security
+  # config.include_rules = false
+  # config.include_sequences = false # and MariaDB
 
-  # Output formatting
-  config.add_section_spacing = true # Add blank lines between sections
-  config.sort_tables = false        # Sort tables alphabetically (or use dependency order)
-
-  # Multi-file output settings (only used when output_path is a directory)
-  config.max_lines_per_file = 500 # Target lines per file (soft limit)
-  config.overflow_threshold = 1.1       # Allow files to be up to 10% larger to avoid tiny files
-  config.generate_manifest = true       # Generate _manifest.json with statistics
-
-  # Schema versioning (stores schema history in database for rollback/comparison)
-  config.enable_schema_versions = true  # Store versions in database
-  config.schema_versions_limit = 10     # Keep last 10 versions (0 = unlimited)
-
-  # Replace default Rails schema dump/load tasks (opt-in)
-  # When true, db:schema:dump and db:schema:load will use BetterStructureSql automatically
-  # This also automatically sets config.active_record.schema_format = :sql
-  # When false (default), use explicit tasks: db:schema:dump_better and db:schema:load_better
-  # NOTE: Only works with SQL format. Silently ignored if output_path ends with '.rb'
-  config.replace_default_dump = false
-  config.replace_default_load = false
+  # Schema versions, stored in the database by db:schema:store. They need a table:
+  # bin/rails generate better_structure_sql:migration
+  # config.enable_schema_versions = true
+  # config.schema_versions_limit = 50 # 0 keeps every version
 end
+
+# Web UI for the stored versions. It shows the whole schema, so outside development and
+# test it answers 403 until you say who may see it, here or in the routes that mount it:
+# BetterStructureSql::Engine.authenticate_with { |controller| controller.request.env['warden']&.user&.admin? }
+# BetterStructureSql::Engine.authentication_handled_by_routes!

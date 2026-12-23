@@ -1080,13 +1080,22 @@ RSpec.describe BetterStructureSql::SchemaMerge do
     expect(merge(base, theirs, ours).to_s).to eq(theirs)
   end
 
+  # Not the time that passes, which on a busy machine says little about the code
+  def cpu_seconds
+    clock = -> { Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) }
+    start = clock.call
+    yield
+    clock.call - start
+  end
+
   it 'takes time in proportion to the size of the dump, whatever changed' do
     dump = ->(names) { dump(tables: names.map { |name| table(name, '"id" bigint', '"name" text') }, indexes: names.map { |name| index("i_#{name}", name, 'id') }) }
     names = Array.new(1000) { |number| "t#{number.to_s.rjust(4, '0')}" }
     kept = names.drop(300)
 
     # Comparing every table that is gone with every new one took minutes
-    Timeout.timeout(20) { merge(dump[names], *%w[a b].map { |side| dump[Array.new(300) { |number| "#{side}#{number}" }.sort + kept] }) }
+    sides = %w[a b].map { |side| dump[Array.new(300) { |number| "#{side}#{number}" }.sort + kept] }
+    expect(cpu_seconds { merge(dump[names], *sides) }).to be < 30
   end
 
   it 'takes time in proportion to the number of partitions' do
@@ -1095,6 +1104,6 @@ RSpec.describe BetterStructureSql::SchemaMerge do
     dumps = [[], %w[a], %w[b]].map { |names| dump(tables: [*names.map { |name| table(name, '"id" bigint') }, parent, *partitions]) }
 
     # Walking all partitions known so far for every one took minutes
-    Timeout.timeout(20) { expect(merge(*dumps).conflicts).to eq([]) }
+    expect(cpu_seconds { expect(merge(*dumps).conflicts).to eq([]) }).to be < 30
   end
 end

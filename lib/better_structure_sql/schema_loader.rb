@@ -67,6 +67,10 @@ module BetterStructureSql
     CREATE_TABLE = /\ACREATE\s+(?:(?:UNLOGGED|VIRTUAL)\s+)?TABLE\s+IF\s+NOT\s+EXISTS\s+(?<name>#{IDENTIFIER}(?:\s*\.\s*#{IDENTIFIER})?)/i
     private_constant :MAX_NAMED_TABLES, :IDENTIFIER, :CREATE_TABLE
 
+    # The files of a schema directory that a load reads
+    SQL_FILES = ['_header.sql', '[0-9]*_*/*.sql'].freeze
+    private_constant :SQL_FILES
+
     # A statement and the file it was read from
     SourceStatement = Data.define(:path, :line, :text)
     private_constant :SourceStatement
@@ -80,22 +84,31 @@ module BetterStructureSql
       OpenSSL::Digest::SHA1.hexdigest(files.map { |file| File.read(file) }.join("\n"))
     end
 
-    # The SQL files of a schema directory in load order: the header, then the numbered
-    # directories and the files in them, both in byte order of their names
+    # The SQL files of a schema directory, in load order
     #
     # @param directory [Pathname, String] Schema directory
     # @return [Array<String>] Paths relative to the directory
     def self.sql_files(directory)
-      Dir.glob('_header.sql', base: directory) +
-        Dir.glob('[0-9]*_*/*.sql', base: directory).sort_by { |file| file.split('/') }
+      in_load_order(Dir.glob(SQL_FILES, base: directory).select { |name| File.file?(File.join(directory, name)) })
     end
 
-    # What a load reads from a directory, as one text
+    # Picks the files that a load reads: the header, then the numbered directories and the
+    # files in them, both in byte order of their names
     #
-    # @param directory [Pathname, String] Schema directory
+    # @param names [Array<String>] Files of a schema directory, relative to it
+    # @return [Array<String>]
+    def self.in_load_order(names)
+      loaded = names.select { |name| SQL_FILES.any? { |pattern| File.fnmatch?(pattern, name, File::FNM_PATHNAME) } }
+      # The header is the only one outside a directory
+      loaded.sort_by { |name| name.include?('/') ? name.split('/') : [] }
+    end
+
+    # What a load reads from a schema directory, as one text
+    #
+    # @param files [Hash<String, String>] Contents of the directory's files by their relative paths
     # @return [String] SQL with the same statements
-    def self.read_directory(directory)
-      sql_files(directory).map { |file| terminated(File.read(File.join(directory, file))) }.join("\n\n")
+    def self.join(files)
+      in_load_order(files.keys).map { |name| terminated(files.fetch(name)) }.join("\n\n")
     end
 
     # A hand-written file may lack the last ";". The first statement of the next file would then belong to it.
@@ -117,13 +130,15 @@ module BetterStructureSql
     # The connection keeps the session settings (search_path, ...) it had before.
     #
     # @param path [String, nil] Path to schema file or directory (defaults to config.output_path)
+    # @param format [Symbol] :sql or :ruby (defaults to what the name of the file says)
     # @return [void]
     # @raise [LoadError] If there is no schema at the path or a statement fails
-    def load(path = nil)
+    def load(path = nil, format: nil)
       full_path = Rails.root.join(path || config.output_path)
+      format ||= full_path.file? && full_path.extname == '.rb' ? :ruby : :sql
 
       Instrumentation.instrument(:load, path: full_path.to_s) do |event|
-        if full_path.file? && full_path.extname == '.rb'
+        if format == :ruby
           # Not load_schema_current: that one loads the file into every database of the environment
           ActiveRecord::Tasks::DatabaseTasks.load_schema(ActiveRecord::Base.connection_db_config, :ruby, full_path.to_s)
         else

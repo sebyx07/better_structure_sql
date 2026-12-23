@@ -69,6 +69,7 @@ module BetterStructureSql
 
             lines = history.entries.flat_map { |entry| ["version #{entry.version_id}, #{time(entry.created_at)}", entry.change.to_s, ''] }
             lines << "#{name} is already in the oldest stored version" if known
+            lines.concat(history.damaged_version_ids.map { |id| "Left out version #{id}, which is damaged: its content does not match its hash" })
             [lines, 0]
           end
         end

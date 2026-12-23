@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Dumps contain much of what earlier versions left out without saying so, and `rails db:schema:doctor` names most of what is still left out ([the full list](docs/known-limits.md)). A PostgreSQL dump of plain tables, indexes and foreign keys changes by one line break at the end of the file.
+
 ### Added
 - `rails db:schema:verify` compares the committed schema with the database, object by object. It exits 1 on a difference and 2 when it could not compare, because the database does not answer for example. Made for CI: it never writes the committed files
 - `rails db:schema:diff[from,to]` compares two stored versions, or one with the database; `rails db:schema:history[object]` lists the versions that added, changed or removed an object. Both, like `verify`, flag changes that lose data, row level security policies that were changed or dropped, and row level security that was switched off or is no longer forced
@@ -15,31 +17,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `better_structure_sql merge-driver`: a git merge driver that merges dumps object by object and column by column. Branches that each add a table and a migration merge without a conflict; what may not fit together, such as an index on a column the other branch dropped, is one. Use it with a single file: in a directory git merges every file on its own. See [the guide](docs/guides/large-schemas.md)
 - `config.file_layout = :per_object` writes one file per table, view or function, so a change touches only the files of the objects that changed
 - `db:schema:dump_better:<name>` and `db:schema:load_better:<name>` for applications with several databases; `db:schema:versions FORMAT=json`
+- `ActiveSupport::Notifications` events `dump`, `load` and `store.better_structure_sql`
+- `rails generate better_structure_sql:install --schema-versions`
+- A running development server reloads its models when the schema at `output_path` changes
 - PostgreSQL: row level security (`ENABLE`, `FORCE`, policies), rewrite rules, aggregates, collations, text search dictionaries and configurations, extended statistics
 - PostgreSQL: column defaults of views; access method, storage parameters and column settings of materialized views
 - PostgreSQL: comments on types, multirange types, attributes, domains, constraints, aggregates, sequences and triggers
 - PostgreSQL: column storage, compression, statistics targets and `n_distinct`; replica identity, `CLUSTER ON`, `toast.*` parameters, access methods, typed tables; named, `NOT VALID` and `NO INHERIT` not-null constraints
 - MySQL and MariaDB: events, partitions, table options, invisible columns, SRIDs and all index options. MariaDB: sequences, packages, system-versioned tables, periods, `IGNORED` and `VECTOR` indexes
 - SQLite: virtual tables (FTS5, FTS3/4, R-Tree), without their shadow tables
+- Web UI: compare two versions, history of an object, line numbers, colours, outline with filter, links to a line
 
 ### Changed
 - **BREAKING**: `config.schemas` and on/off options are validated (see Upgrading). Configuration errors name the option, the valid values and the value given
-- **BREAKING**: `Introspection` on MySQL: columns have the complete `:type` and no longer `:data_type`, `:column_type`, `:extra`, `:length`, `:precision` and `:scale`, indexes no longer have `:type`, and triggers have `:table_name` instead of `:table`, as on the other databases
+- **BREAKING**: removed without replacement, because the gem no longer uses them: `config.postgresql` and the adapter configuration classes (`PostgresqlConfig`, `MysqlConfig`, `SqliteConfig`), `Formatter`, `Generators::PragmaGenerator`, `Registry.clear_cache!`, `BetterStructureSql.configured?`, `major_version` and `minor_version`, `PgVersion.parse_version`, `SchemaVersions.calculate_hash_from_file`, `calculate_hash_from_directory` and `read_and_hash_content`, `ZipGenerator.create_from_directory`. `SchemaVersions.cleanup!` takes `config:` instead of a connection; `latest_hash`, `hash_exists?`, `find_by_hash` and `store` no longer accept one, which they ignored
+- **BREAKING**: `Introspection` on MySQL: columns have the complete `:type` and no longer `:data_type`, `:column_type`, `:extra`, `:length`, `:precision` and `:scale`, `:charset` and `:collation` are `nil` when a column has those of its table, indexes no longer have `:type`, and triggers have `:table_name` instead of `:table`, as on the other databases. On PostgreSQL, the `:indexes` of a materialized view are hashes instead of SQL strings
 - **BREAKING**: `config.include_rules` works and is `true` by default. It was `false` and did nothing
+- `db:schema:restore` refuses a stored version that does not match its hash, before it purges the database; a ZIP archive holds at most 65,534 files
+- **BREAKING**: the installer turns on `replace_default_dump` and `replace_default_load`, and creates the versions table only with `--schema-versions` (`--skip-migration` is gone). Existing initializers are not touched
 - **BREAKING**: a load that fails raises `SchemaLoader::LoadError` with file, line and statement, instead of `ActiveRecord::StatementInvalid`, which is its `cause`. It is rolled back: on SQLite all but the PRAGMAs the dump starts with, up to 500 statements on PostgreSQL. A schema with `CREATE INDEX CONCURRENTLY`, which the gem never writes, cannot be loaded any more
 - **BREAKING**: a load refuses a database that already has tables of the schema. `CREATE TABLE IF NOT EXISTS` left them as they were, and their migrations were recorded as run
 - A dump deletes only files the gem wrote, and does not rewrite files that did not change. Hand-written SQL files in a schema directory are kept, except under the names of the gem: `_header.sql` and six digits (`000001.sql`). With `file_layout = :per_object`, a dump that needs the name of a hand-written file stops with an error and writes nothing
 - PostgreSQL: a dump reads one read-only snapshot, and the application's `statement_timeout` does not apply to it. It fails when row level security hides `schema_migrations` rows from the dumping role; those versions were left out before
-- Files in every numbered directory are loaded, `30_custom/` for example. Directories above `20_` were skipped before
+- Files in every numbered directory are loaded, `30_custom/` for example. Directories from `30_` on were skipped before
 - PostgreSQL: a materialized view whose query fails on empty tables, for example a division by `count(*)`, no longer stops a load. It is created without rows, with a warning
 - MySQL: comments are written inside `CREATE TABLE` and `CREATE INDEX`
 - PostgreSQL: invalid indexes left by a failed `CREATE INDEX CONCURRENTLY` are not dumped
 - Tasks exit 1 with a message when they cannot do what was asked; objects that depend on each other in a cycle are named in a log warning
+- Web UI: no Bootstrap and no CDN, light and dark theme, its own Content-Security-Policy; downloads are named `schema_version_<id>.sql` or `.rb`
 
 ### Fixed
 
 Loss of data or settings:
+- `maintain_test_schema!` with a schema directory and both `replace_default_*` options off emptied the connected database in any environment, for example when a test helper ran with `RAILS_ENV=development`. It touches only the test database now, and refuses one that Rails recorded as belonging to another environment
+- `DatabaseTasks.structure_load` loaded a schema into the connected database instead of the one it was given
 - `db:schema:load_better` with a Ruby schema and several databases loaded it into every database and dropped tables of the same name there
+- `config.active_record` settings made in the application's initializers were ignored as soon as the gem was in the Gemfile
+- `replace_default_dump` left databases that only have a Ruby schema file (Solid Cache, Solid Queue, Solid Cable) empty
+- `db:schema:cleanup` with a negative `schema_versions_limit` deleted every version, and servers that stored a version at the same time pushed older ones out
+- A server whose clock is behind deleted the schema version it had just stored, and compared the next schema with the wrong one
+- MySQL without strict mode: a schema version larger than its column was cut and reported as stored
+- `SchemaVersions.restore` into another database left the application connected to that database
 - `db:schema:dump_better` overwrote `schema.rb` with SQL when `output_path` ends in `.rb`
 
 Dumps that did not load:
@@ -76,12 +94,18 @@ Other:
 - Several databases: identifiers are quoted for the database being dumped, `config.adapter` is honoured by the dump and applies to the primary database only
 - MySQL: a dump loads the same whatever the connection's `sql_mode`, `encoding` and `collation` are
 - A file that ends within a comment is refused, because it may be cut off
+- Web UI: a large download was held in memory as a whole, and a version deleted while it was read was sent as an empty file
+- `db:schema:restore` emptied the database and then failed for multi-file versions of earlier releases whose files lack a final `;`. It loads the archive now. One that is damaged, missing or not certainly the stored text is refused before the database is touched, and so is a PostgreSQL role that may drop the database but not create it again
+- `db:schema:store` skipped when the latest version had the right hash but damaged content or a damaged archive, and servers that stored at the same time could store one schema twice. A dump during the store could leave a version whose text and archive differ. A version that a restore would refuse is not stored, and the ones before it are kept
+- `rails destroy better_structure_sql:install` deleted an initializer that was edited or written by hand
 - MySQL: a dump with many `CHECK` constraints took minutes
 - A load puts back everything it changes in the application's connection: `search_path`, the role and settings such as `app.tenant` on PostgreSQL, PRAGMAs such as `foreign_keys` on SQLite, every variable set with `SET` on MySQL
 - PostgreSQL: a load is not cancelled by the `statement_timeout` of the application, keeps every character over a connection with `encoding: latin1`, creates tables as heap whatever `default_table_access_method` is, and extensions in `public` whatever `schema_search_path` is
 - SQLite: a failed load inside a transaction of the caller is undone
 - Two dumps into the same directory at the same time crashed, or left a mixture of both
 - Dumping no longer fails on long chains of dependent objects, and reads the catalog with a constant number of queries on PostgreSQL and SQLite
+- The gem works in applications that set `config.active_record.permanent_connection_checkout` to `:disallowed`
+- The initializer ran twice; the web UI failed in `api_only` applications and took minutes to download a large version; the single file, `_header.sql` and `_manifest.json` end with a newline, and a schema without tables gets no empty `-- Tables` heading
 
 ## [0.3.1] - 2026-12-21
 

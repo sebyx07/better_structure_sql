@@ -3,118 +3,150 @@
 require 'rails/railtie'
 
 module BetterStructureSql
-  # Rails integration for BetterStructureSql
+  # Rails integration: points Rails' own schema tasks at BetterStructureSql, as the configuration asks
   #
-  # Registers rake tasks, initializers, and optionally replaces
-  # default Rails schema dump/load tasks with BetterStructureSql versions.
+  # The gem's rake tasks are not listed here: {Engine} loads lib/tasks, as every Rails engine does.
   class Railtie < Rails::Railtie
     railtie_name :better_structure_sql
 
-    rake_tasks do
-      load 'tasks/better_structure_sql.rake'
+    # Runs after config/initializers, where the application configures the gem,
+    # and before a rake task or a test helper touches the schema
+    initializer 'better_structure_sql.extend_rails' do
+      config.after_initialize { |app| Railtie.extend_rails(app) }
     end
 
-    initializer 'better_structure_sql.load_config' do
-      config_file = Rails.root.join('config/initializers/better_structure_sql.rb')
-      load config_file if config_file.exist?
-    end
+    # @param app [Rails::Application]
+    # @return [void]
+    def self.extend_rails(app)
+      MigrationPatch.apply!
 
-    initializer 'better_structure_sql.replace_default_dump', after: 'active_record.set_configs' do
-      ActiveSupport.on_load(:active_record) do
-        config = BetterStructureSql.configuration
+      config = BetterStructureSql.configuration
+      # schema.rb stays with Rails; versions of it can still be stored
+      return if config.output_path.end_with?('.rb')
+      return unless config.replace_default_dump || config.replace_default_load
 
-        # Only replace tasks if using SQL format (structure.sql or directory)
-        # If using schema.rb format, silently skip replacement - we can still store versions
-        is_ruby_format = config.output_path.to_s.end_with?('.rb')
-
-        # Always apply migration patch for directory schema support in tests
-        # This fixes maintain_test_schema! when using multi-file directory mode
-        BetterStructureSql::MigrationPatch.apply!
-
-        if config.replace_default_dump && !is_ruby_format
-          # Rails copies app config into ActiveRecord before this hook can run, so set both
-          Rails.application.config.active_record.schema_format = :sql
-          ActiveRecord.schema_format = :sql
-
-          ActiveRecord::Tasks::DatabaseTasks.singleton_class.prepend(DatabaseTasksPathExtension)
-          ActiveRecord::Tasks::DatabaseTasks.singleton_class.prepend(DatabaseTasksExtension)
-        end
-
-        if config.replace_default_load && !is_ruby_format
-          ActiveRecord::Tasks::DatabaseTasks.singleton_class.prepend(DatabaseTasksPathExtension)
-          ActiveRecord::Tasks::DatabaseTasks.singleton_class.prepend(DatabaseTasksLoadExtension)
-        end
+      tasks = ActiveRecord::Tasks::DatabaseTasks.singleton_class
+      if config.replace_default_dump
+        # Rails has already copied app.config into ActiveRecord, so set both
+        app.config.active_record.schema_format = :sql
+        ActiveRecord.schema_format = :sql
+        tasks.prepend(DatabaseTasksExtension)
       end
+      tasks.prepend(DatabaseTasksLoadExtension) if config.replace_default_load
+      # Last, so Rails calls it first and the others receive the resolved format
+      tasks.prepend(DatabaseTasksPathExtension)
+      watch_schema(app.config, Rails.root.join(config.output_path).to_s)
     end
 
-    # Resolves the schema format Rails would use for a database
+    # Rails reloads the models of a running server when db/structure.sql changes; do the same for output_path
     #
-    # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database configuration
-    # @param format [Symbol, String, nil] Explicit format, nil for the database's default
-    # @return [Symbol] :sql or :ruby
-    def self.schema_format_for(db_config, format)
-      format ||= db_config.respond_to?(:schema_format) ? db_config.schema_format : ActiveRecord.schema_format
-      format.to_sym
-    end
+    # Rails' FileUpdateChecker looks at everything watched on every request, and a schema directory can hold
+    # thousands of files. Its header and section directories are enough: FileWriter replaces a changed file, which
+    # updates the mtime of its directory. EventedFileUpdateChecker hears of files only, and looks at nothing until then.
+    def self.watch_schema(app_config, path)
+      return app_config.watchable_files << path if FileWriter.new.detect_output_mode(path) == :single_file
+      return app_config.watchable_dirs[path] = [:sql] unless app_config.file_watcher <= ActiveSupport::FileUpdateChecker
 
-    # Extension to override schema_dump_path for BetterStructureSql
+      watched = [FileWriter::HEADER_FILENAME, *FileWriter::SECTION_DIRECTORIES.values.uniq]
+      app_config.watchable_files.concat(watched.map { |name| File.join(path, name) })
+    end
+    private_class_method :watch_schema
+
+    # Decides where the schema of a database lives and in which format
+    #
+    # replace_default_dump sets schema_format to :sql, which Rails applies to every
+    # database. One other than the primary that has only a Ruby schema file keeps it:
+    # the Solid gems install db/cache_schema.rb, db/queue_schema.rb and
+    # db/cable_schema.rb without any migration, so a database that ignores its file
+    # stays empty. SCHEMA_FORMAT=sql, or schema_format: sql in config/database.yml,
+    # switches such a database to SQL.
     module DatabaseTasksPathExtension
-      # Returns the configured output path for the primary database's SQL schema
-      #
-      # Other databases of a multi-database app keep the path Rails derives from
-      # their name, so every database gets its own schema file.
-      #
       # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database configuration
-      # @param format [Symbol, nil] Schema format (:sql or :ruby), nil for the database's default
-      # @return [Pathname, String, nil] Path to schema file or directory
+      # @param format [Symbol, String, nil] Schema format (:sql or :ruby), nil for the database's default
+      # @return [Pathname, String, nil] output_path for the primary database's SQL schema, else the path Rails derives
       def schema_dump_path(db_config, format = nil)
-        format = Railtie.schema_format_for(db_config, format)
-        return super unless format == :sql && db_config.primary? && db_config.schema_dump(format)
-        return super if ENV['SCHEMA']
+        format = requested_schema_format(db_config, format)
+        path = super
+        return path if path.nil? || format != :sql || ENV['SCHEMA']
+        return Rails.root.join(BetterStructureSql.configuration.output_path) if db_config.primary?
+        return path if ENV['SCHEMA_FORMAT'] || db_config.configuration_hash.key?(:schema_format) || File.exist?(path)
 
-        Rails.root.join(BetterStructureSql.configuration.output_path)
+        ruby_path = super(db_config, :ruby)
+        File.exist?(ruby_path) ? ruby_path : path
       end
-    end
 
-    # Extension to override DatabaseTasks#dump_schema for SQL format
-    module DatabaseTasksExtension
-      # Dumps schema using BetterStructureSql for SQL format
-      #
-      # Each database is dumped through its own connection into its own path.
-      #
       # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database configuration
-      # @param format [Symbol, nil] Schema format, nil for the database's default
+      # @param format [Symbol, String, nil] Schema format, nil for the database's default
+      # @param file [String, Pathname, nil] Schema file or directory, nil for the database's own
+      # @return [void]
+      def load_schema(db_config, format = nil, file = nil)
+        own_file = schema_dump_path(db_config, format)
+        file ||= own_file
+        # Rails itself asks for :sql with the Ruby schema of a database, to fill those of parallel tests
+        format = schema_format_of(file, db_config, format) if format.nil? || file.to_s == own_file.to_s
+        super(db_config, format.to_sym, file)
+      end
+
+      # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database configuration
+      # @param format [Symbol, String, nil] Schema format, nil for the database's default
       # @return [void]
       def dump_schema(db_config, format = nil)
-        format = Railtie.schema_format_for(db_config, format)
-        return super unless format == :sql
+        super(db_config, schema_format_of(schema_dump_path(db_config, format), db_config, format))
+      end
 
-        filename = schema_dump_path(db_config, format)
-        return unless filename
+      private
 
-        # Don't auto-store version here - use explicit db:schema:store task
+      # A file named in SCHEMA has the format asked for, whatever its name, as in Rails
+      def schema_format_of(path, db_config, format)
+        return requested_schema_format(db_config, format) if ENV['SCHEMA']
+
+        path.to_s.end_with?('.rb') ? :ruby : requested_schema_format(db_config, format)
+      end
+
+      # Later Rails versions have a default per database, earlier ones a single one
+      def requested_schema_format(db_config, format)
+        format ||= db_config.respond_to?(:schema_format) ? db_config.schema_format : ActiveRecord.schema_format
+        format.to_sym
+      end
+    end
+
+    # Dumps SQL schemas with {Dumper} instead of the database's command line client
+    module DatabaseTasksExtension
+      # Each database is dumped through its own connection into its own path
+      #
+      # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database configuration
+      # @param format [Symbol] Schema format, resolved by {DatabaseTasksPathExtension}
+      # @return [void]
+      def dump_schema(db_config, format)
+        return super unless format == :sql && db_config.schema_dump(format)
+
+        config = dump_configuration(db_config, schema_dump_path(db_config, format))
         with_temporary_connection(db_config) do |connection|
-          BetterStructureSql::Dumper.new(dump_configuration(filename), connection).dump(store_version: false)
+          # Storing a version is a task of its own, db:schema:store
+          Dumper.new(config, connection).dump(store_version: false)
         end
       end
 
       private
 
-      def dump_configuration(filename)
-        BetterStructureSql.configuration.dup.tap { |config| config.output_path = filename }
+      def dump_configuration(db_config, path)
+        BetterStructureSql.configuration.dup.tap do |config|
+          config.output_path = path
+          # config.adapter describes the primary database; another one may run on another server
+          config.adapter = :auto unless db_config.primary?
+        end
       end
     end
 
-    # Extension to load SQL schemas (single file or multi-file directory) with SchemaLoader
+    # Loads SQL schemas, a file or a directory, with {SchemaLoader}
     module DatabaseTasksLoadExtension
-      # Rails calls this from load_schema with the database's connection already
-      # established, then records the environment and schema checksum itself.
+      # Rails calls this from load_schema, then records the environment and schema checksum itself
       #
-      # @param _configuration [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database configuration
-      # @param filename [String, Pathname] Schema file or directory
+      # @param configuration [ActiveRecord::DatabaseConfigurations::DatabaseConfig, Symbol, Hash, String] Database to load into
+      # @param path [String, Pathname] Schema file or directory
       # @return [void]
-      def structure_load(_configuration, filename, *)
-        BetterStructureSql::SchemaLoader.new(BetterStructureSql.configuration).load(filename)
+      def structure_load(configuration, path, *)
+        load_sql_schema(configuration, path) # from MigrationPatch::DatabaseTasksPatch, which is always applied
       end
     end
   end

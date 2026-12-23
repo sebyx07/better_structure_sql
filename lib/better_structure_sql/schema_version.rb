@@ -7,7 +7,20 @@ module BetterStructureSql
   # and restoration. Supports both single-file and multi-file formats
   # with optional ZIP archive storage.
   class SchemaVersion < ActiveRecord::Base
+    # Text in UTF-8, as every dump is written and hashed: a connection with encoding: latin1 returns it in that one,
+    # a PostgreSQL database with SQL_ASCII as bytes
+    class Utf8Text < ActiveRecord::Type::Text
+      # @param value [String, nil] What the database returned
+      # @return [String, nil]
+      def deserialize(value)
+        text = super
+        text&.encoding == Encoding::BINARY ? text.dup.force_encoding(Encoding::UTF_8) : text&.encode(Encoding::UTF_8)
+      end
+    end
+
     self.table_name = 'better_structure_sql_schema_versions'
+
+    attribute :content, Utf8Text.new
 
     # Callbacks
     before_save :set_metadata
@@ -22,16 +35,16 @@ module BetterStructureSql
     validates :output_mode, presence: true, inclusion: { in: %w[single_file multi_file] }
 
     # Scopes
-    scope :latest_first, -> { order(created_at: :desc) }
+    # Ties on created_at (second-precision columns) resolve to the most recently inserted row
+    scope :latest_first, -> { order(created_at: :desc, id: :desc) }
     scope :by_format, ->(type) { where(format_type: type) }
     scope :by_output_mode, ->(mode) { where(output_mode: mode) }
-    scope :recent, ->(limit) { order(created_at: :desc).limit(limit) }
+    scope :recent, ->(limit) { latest_first.limit(limit) }
     scope :oldest_first, -> { order(created_at: :asc, id: :asc) }
 
     # Class method to get latest version
-    # Ties on created_at (second-precision columns) resolve to the most recently inserted row
     def self.latest
-      order(created_at: :desc, id: :desc).first
+      latest_first.first
     end
 
     # Instance methods
@@ -80,6 +93,13 @@ module BetterStructureSql
       content_hash == other_hash
     end
 
+    # Compares the content with its hash: MySQL without strict mode cut a schema larger than its column
+    #
+    # @return [Boolean] True if the content is what was stored
+    def intact?
+      hash_matches?(Digest::MD5.hexdigest(content))
+    end
+
     # Extracts ZIP archive to target directory
     #
     # @param target_dir [String, Pathname] Target directory path
@@ -93,11 +113,13 @@ module BetterStructureSql
 
     private
 
+    # The only place that computes size and line count: values given for them are overwritten
     def set_metadata
       return unless content_changed?
 
       self.content_size = content.bytesize
-      self.line_count = content.lines.count
+      # A last line without a newline counts too
+      self.line_count = content.count("\n") + (content.end_with?("\n") ? 0 : 1)
     end
   end
 end

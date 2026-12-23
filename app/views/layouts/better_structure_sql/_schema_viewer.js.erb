@@ -1,0 +1,342 @@
+<%#
+  Turns the plain <pre> of the show page into a viewer: line numbers, highlighting, outline.
+  Without JavaScript the page still shows the whole schema as text.
+
+  Content can be 1 MB (tens of thousands of lines), so it never becomes one element per line
+  or per token. The text is split into chunks of LINES_PER_CHUNK lines, one text node each,
+  which the browser skips while they are off screen: laying out 1 MB takes 20 ms instead of
+  900 ms on a busy machine. Colours are ranges over those nodes (CSS Custom Highlight API),
+  set only on the chunks near the viewport. The text nodes never change, so selecting and
+  find-in-page keep working, and stored content only ever passes through textContent and
+  append(), never through markup.
+%>
+(() => {
+  const LINES_PER_CHUNK = 50;
+  const MAX_LISTED = 500; // outline entries in the page at once; the filter reaches the rest
+  const MAX_COLOURED = 5000; // tokens per chunk, for chunks with absurdly long lines
+
+  const viewer = document.querySelector('[data-schema]');
+  const pane = viewer.querySelector('.code');
+  const code = pane.querySelector('code');
+  const text = code.textContent;
+
+  const element = (name, className, ...children) => {
+    const node = document.createElement(name);
+    node.className = className;
+    node.append(...children);
+    return node;
+  };
+
+  // Lines and chunks
+
+  const lineStarts = [0];
+  for (let end = text.indexOf('\n'); end !== -1 && end + 1 < text.length; end = text.indexOf('\n', end + 1)) {
+    lineStarts.push(end + 1);
+  }
+
+  const chunks = [];
+  for (let first = 0; first < lineStarts.length; first += LINES_PER_CHUNK) {
+    const next = Math.min(first + LINES_PER_CHUNK, lineStarts.length);
+    const from = lineStarts[first];
+    const to = lineStarts[next] ?? text.length;
+    const block = element('span', 'chunk', text.slice(from, to));
+    block.dataset.lines = Array.from({ length: next - first }, (_, index) => first + index + 1).join('\n');
+    block.style.setProperty('--lines', next - first);
+    chunks.push({ block, from, to });
+  }
+
+  code.style.setProperty('--digits', String(lineStarts.length).length);
+  code.replaceChildren(...chunks.map((chunk) => chunk.block));
+  pane.classList.add('enhanced');
+
+  // Index of the last item whose start is not after offset
+  const lastAt = (offset, count, startOf) => {
+    let low = 0;
+    let high = count;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (startOf(middle) <= offset) low = middle + 1; else high = middle;
+    }
+    return low - 1;
+  };
+  const lineAt = (offset) => lastAt(offset, lineStarts.length, (index) => lineStarts[index]) + 1;
+
+  // Lexer. Every pattern also matches an unterminated construct up to the end of the text,
+  // which keeps one pass over any input linear.
+
+  const BACKSLASH_STRING = /'(?:[^'\\]+|\\[^])*'?/;
+  const NAME = /(?:"[^"]*"|`[^`]*`|\[[^\]]*\]|[^\s"`(;[]+)+/;
+  const CREATE = new RegExp('CREATE (?:OR REPLACE |UNLOGGED |VIRTUAL |CONSTRAINT |' +
+    'ALGORITHM ?= ?\\w+ |DEFINER ?= ?(?:`[^`]*`|\'[^\']*\'|[^\\s`\'])+ |SQL SECURITY \\w+ )*' +
+    '((?:FOREIGN )?TABLE|(?:MATERIALIZED )?VIEW|FUNCTION|PROCEDURE|TYPE|DOMAIN|TRIGGER) (?:IF NOT EXISTS )?' +
+    `(${NAME.source})`, 'y');
+  // Generated SQL writes keywords in capitals; the rest are for function bodies
+  const SQL_KEYWORD = new RegExp('^(?:[A-Z][A-Z_]+|select|from|where|join|left|inner|on|and|or|not|null|insert|into|' +
+    'values|update|set|delete|begin|end|if|then|else|elsif|case|when|return|returns|returning|declare|for|loop|raise|' +
+    'perform|as|is|in|exists|order|by|group|limit|with|using)$');
+
+  const LANGUAGES = {
+    sql: {
+      comment: /--.*|\/\*[^]*?(?:\*\/|$)/,
+      string: new RegExp(`[eE]${BACKSLASH_STRING.source}|'[^']*'?`),
+      keyword: SQL_KEYWORD,
+      object: CREATE,
+    },
+    mysql: {
+      comment: /(?:--|#).*|\/\*[^]*?(?:\*\/|$)/,
+      string: BACKSLASH_STRING,
+      keyword: SQL_KEYWORD,
+      object: CREATE,
+    },
+    ruby: {
+      comment: /#.*/,
+      string: new RegExp(`"(?:[^"\\\\]+|\\\\[^])*"?|${BACKSLASH_STRING.source}`),
+      keyword: /^(?:do|end|true|false|nil|create_\w+|add_\w+|enable_extension)$/,
+      object: /create_(table) ("[^"]+")/y,
+    },
+  };
+
+  const isMysql = () => /^CREATE [^\n"'(]*`/m.test(text);
+  const language = LANGUAGES[pane.dataset.format === 'rb' ? 'ruby' : isMysql() ? 'mysql' : 'sql'];
+  // Numbered groups: named ones make the pass over 1 MB nearly twice as slow
+  const TOKEN = new RegExp([
+    language.comment,
+    language.string,
+    /\$(?:[A-Za-z_]\w*)?\$/, // dollar quote
+    /[A-Za-z_][\w$]*/, // word
+    /\d+(?:\.\d+)?/, // number
+  ].map((pattern) => `(${pattern.source})`).join('|') + '|"[^"]*"?|`[^`]*`?', 'g');
+
+  const tokens = [];
+  const objects = [];
+
+  // The name to show, and the one the history page tells "a.b" from a.b by: with the quotes a reader needs, see
+  // SchemaDiff::ObjectKey. The schema goes first: a quoted name may begin with "public." itself
+  const readName = (quotedName) => {
+    const inSchema = quotedName.replace(/^(?:public|"public"|`public`|\[public\])\./, '');
+    const unquote = (write) => inSchema.replace(/"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[([^\]]*)\]/g,
+      (_, double, back, bracket) => write(double?.replaceAll('""', '"') ?? back?.replaceAll('``', '`') ?? bracket));
+    return {
+      name: unquote((bare) => bare),
+      key: unquote((bare) => (/^[\p{L}\p{M}\p{N}\p{Pc}$]+$/u.test(bare) ? bare : `"${bare.replaceAll('"', '""')}"`)),
+    };
+  };
+
+  const addObject = (offset) => {
+    language.object.lastIndex = offset;
+    const [, kind, quotedName] = language.object.exec(text) ?? [];
+    if (!kind) return;
+
+    const { name, key } = readName(quotedName);
+    const label = kind.toLowerCase();
+    objects.push({ kind: label, name, key, line: lineAt(offset), search: `${label} ${name}`.toLowerCase() });
+  };
+
+  // A dollar-quoted body is code too, but it defines no objects and cannot leave its quotes
+  const lex = (source, offset, inBody) => {
+    const pattern = new RegExp(TOKEN);
+    for (let match = pattern.exec(source); match; match = pattern.exec(source)) {
+      const [, comment, string, dollar, word, number] = match;
+      const from = offset + match.index;
+      const add = (kind) => tokens.push({ kind, from, to: from + match[0].length });
+
+      if (comment) add('comment');
+      else if (string) add('string');
+      else if (number) add('number');
+      else if (word && language.keyword.test(word)) {
+        add('keyword');
+        if (!inBody && word.toLowerCase().startsWith('create')) addObject(from);
+      } else if (dollar && !inBody) {
+        const closing = source.indexOf(dollar, pattern.lastIndex);
+        const end = closing === -1 ? source.length : closing;
+        lex(source.slice(pattern.lastIndex, end), offset + pattern.lastIndex, true);
+        pattern.lastIndex = end + dollar.length;
+        if (closing === -1) return;
+      }
+    }
+  };
+  lex(text, 0, false);
+
+  // Colours
+
+  const canColour = Boolean(window.Highlight && CSS.highlights);
+  const visible = new Set();
+
+  const rangeIn = ({ block, from, to }, start, end) => new StaticRange({
+    startContainer: block.firstChild,
+    startOffset: Math.max(start, from) - from,
+    endContainer: block.firstChild,
+    endOffset: Math.min(end, to) - from,
+  });
+
+  // Replaces the four highlights: Firefox needs seconds per frame when ranges come and go one by one
+  const colour = () => {
+    const ranges = { comment: [], keyword: [], string: [], number: [] };
+    visible.forEach((chunk) => {
+      const first = Math.max(lastAt(chunk.from, tokens.length, (index) => tokens[index].from), 0);
+      for (const { kind, from, to } of tokens.slice(first, first + MAX_COLOURED)) {
+        if (from >= chunk.to) break;
+        if (to > chunk.from) ranges[kind].push(rangeIn(chunk, from, to));
+      }
+    });
+    Object.entries(ranges).forEach(([kind, list]) => CSS.highlights.set(`sql-${kind}`, new Highlight(...list)));
+  };
+
+  if (canColour) {
+    const chunkOf = new Map(chunks.map((chunk) => [chunk.block, chunk]));
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach(({ target, isIntersecting }) => {
+        const chunk = chunkOf.get(target);
+        if (isIntersecting) visible.add(chunk); else visible.delete(chunk);
+      });
+      colour();
+    }, { root: pane, rootMargin: '400px 0px' });
+    chunks.forEach((chunk) => observer.observe(chunk.block));
+  }
+
+  // Jumping to a line: #L120
+
+  const list = viewer.querySelector('.outline ul');
+  const historyLink = element('a', 'history', 'History');
+  let currentLine;
+
+  // Marks the outline entry of the current line and offers the history of that object
+  const markCurrent = () => {
+    list.querySelector('[aria-current]')?.removeAttribute('aria-current');
+    historyLink.remove();
+    const link = list.querySelector(`[href="#L${currentLine}"]`);
+    if (!link) return;
+
+    link.setAttribute('aria-current', 'location');
+    if (!viewer.dataset.historyUrl) return;
+
+    const { kind, name, key } = objects.find(({ line }) => line === currentLine);
+    historyLink.href = `${viewer.dataset.historyUrl}?${new URLSearchParams({ object_type: kind, name: key })}`;
+    historyLink.setAttribute('aria-label', `History of ${kind} ${name}`);
+    link.after(historyLink);
+  };
+
+  const reveal = (line) => {
+    const chunk = chunks[Math.floor((line - 1) / LINES_PER_CHUNK)];
+    if (!chunk) return;
+
+    const start = lineStarts[line - 1];
+    const range = document.createRange();
+    range.setStart(chunk.block.firstChild, start - chunk.from);
+    range.setEnd(chunk.block.firstChild, (lineStarts[line] ?? text.length) - chunk.from);
+    chunk.block.scrollIntoView();
+    pane.scrollTop += range.getBoundingClientRect().top - pane.getBoundingClientRect().top - pane.clientHeight / 5;
+    pane.scrollLeft = 0;
+
+    if (canColour) CSS.highlights.set('sql-target', new Highlight(rangeIn(chunk, start, lineStarts[line] ?? text.length)));
+    currentLine = line;
+    markCurrent();
+  };
+
+  const revealHash = () => {
+    const line = Number(/^#L(\d+)$/.exec(location.hash)?.[1]);
+    if (line >= 1 && line <= lineStarts.length) reveal(line);
+  };
+
+  // Outline: one tab stop, arrow keys move inside it
+
+  const outline = viewer.querySelector('.outline');
+  const filter = outline.querySelector('input');
+  const count = outline.querySelector('[role="status"]');
+
+  const listObjects = () => {
+    const terms = filter.value.toLowerCase().split(/\s+/);
+    const found = objects.filter(({ search }) => terms.every((term) => search.includes(term)));
+    const listed = found.slice(0, MAX_LISTED);
+
+    list.replaceChildren(...listed.map(({ kind, name, line }, index) => {
+      const link = element('a', '', element('span', 'name', name), ' ', element('span', 'kind', kind));
+      link.href = `#L${line}`;
+      link.title = name;
+      link.tabIndex = index === 0 ? 0 : -1;
+      return element('li', '', link);
+    }));
+    markCurrent();
+    count.textContent = listed.length < found.length
+      ? `First ${listed.length} of ${found.length}, filter to see others`
+      : `${found.length} of ${objects.length}`;
+  };
+
+  const focusLink = (link) => {
+    if (!link) return;
+    list.querySelector('[tabindex="0"]').tabIndex = -1;
+    link.tabIndex = 0;
+    link.focus();
+  };
+
+  filter.addEventListener('input', listObjects);
+  filter.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') list.querySelector('a')?.click();
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      focusLink(list.querySelector('a'));
+    }
+  });
+
+  list.addEventListener('keydown', (event) => {
+    const item = event.target.closest('li');
+    const target = {
+      ArrowDown: item.nextElementSibling,
+      ArrowUp: item.previousElementSibling,
+      Home: list.firstElementChild,
+      End: list.lastElementChild,
+    }[event.key];
+    if (target === undefined) return;
+
+    event.preventDefault();
+    if (target) focusLink(target.firstElementChild); else if (event.key === 'ArrowUp') filter.focus();
+  });
+
+  // A click on the current line's link does not change the hash
+  list.addEventListener('click', (event) => {
+    if (event.target.closest('a')?.hash === location.hash) revealHash();
+  });
+
+  if (objects.length > 0) {
+    outline.open = matchMedia('(min-width: 60rem)').matches;
+    outline.hidden = false;
+    listObjects();
+  }
+
+  // Tools
+
+  const wrap = viewer.querySelector('[data-wrap]');
+  wrap.addEventListener('click', () => {
+    wrap.setAttribute('aria-pressed', pane.classList.toggle('wrapped'));
+  });
+
+  // Firefox leaves the chunks it skips out of a copied selection. A Range has them all
+  pane.addEventListener('copy', (event) => {
+    event.clipboardData.setData('text/plain', getSelection().getRangeAt(0).toString());
+    event.preventDefault();
+  });
+
+  // Select all: the schema, not the page around it
+  pane.addEventListener('keydown', (event) => {
+    if (event.key.toLowerCase() !== 'a' || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    getSelection().selectAllChildren(code);
+  });
+
+  const copy = viewer.querySelector('[data-copy]');
+  const copied = viewer.querySelector('[data-copy-status]');
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied.textContent = 'Copied';
+    } catch {
+      // No clipboard access: plain HTTP or a denied permission
+      getSelection().selectAllChildren(code);
+      copied.textContent = 'Selected: press Ctrl+C or Cmd+C to copy';
+    }
+  });
+
+  viewer.querySelector('[data-tools]').hidden = false;
+  addEventListener('hashchange', revealHash);
+  revealHash();
+})();
