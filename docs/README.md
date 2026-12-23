@@ -19,14 +19,23 @@ The index of this directory. Add a line when you add a page. The agent brain is 
 
 | Page | What it holds |
 |---|---|
-| [`docs/installation.md`](installation.md) | Adding the gem, the initializer and the migration |
+| [`docs/installation.md`](installation.md) | Install, try it without touching Rails' tasks, databases |
+| [`docs/migration-guides/from-schema-rb-to-structure-sql.md`](migration-guides/from-schema-rb-to-structure-sql.md) | Moving an app from `schema.rb` |
+| [`docs/upgrading.md`](upgrading.md) | What the next dump changes once, breaking changes |
+| [`docs/guides/drift-check.md`](guides/drift-check.md) | `db:schema:verify` in CI, with a GitHub Actions job |
+| [`docs/guides/large-schemas.md`](guides/large-schemas.md) | One file per object, the git merge driver |
+
+## Reference for users
+
+| Page | What it holds |
+|---|---|
 | [`docs/configuration.md`](configuration.md) | Every option and its default |
-| [`docs/usage.md`](usage.md) | Rake tasks and the Ruby API |
-| [`docs/schema_versions.md`](schema_versions.md) | Storing, listing, restoring and pruning schema versions |
-| [`docs/features/multi-file-output.md`](features/multi-file-output.md) | The directory layout and chunking |
-| [`docs/features/multi-database.md`](features/multi-database.md) | PostgreSQL, MySQL and SQLite support |
-| [`docs/features/web-ui.md`](features/web-ui.md) | Mounting the engine and declaring access control |
-| [`docs/migration-guides/from-schema-rb-to-structure-sql.md`](migration-guides/from-schema-rb-to-structure-sql.md) | Moving an app from the Ruby schema file |
+| [`docs/usage.md`](usage.md) | Tasks, doctor, map, load errors, Ruby API, events, errors |
+| [`docs/features/multi-file-output.md`](features/multi-file-output.md) | Directories, the two file layouts, loading |
+| [`docs/features/multi-database.md`](features/multi-database.md) | What is dumped from PostgreSQL, MySQL, MariaDB and SQLite |
+| [`docs/known-limits.md`](known-limits.md) | What is left out on purpose, and the cases that do not work |
+| [`docs/schema_versions.md`](schema_versions.md) | Storing, comparing, restoring and pruning schema versions |
+| [`docs/features/web-ui.md`](features/web-ui.md) | Mounting the engine, access control, compare and history pages |
 
 ## Internals
 

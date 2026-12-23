@@ -1,6 +1,6 @@
 # Known limits
 
-What a dump leaves out on purpose, and the few cases that do not work. `rails db:schema:doctor` names most of what applies to your own database from the first two sections; it does not look for the rest.
+What a dump leaves out on purpose, and the few cases that do not work. `rails db:schema:doctor` names most of what applies to your own database from the first two sections; it does not look for the rest: [Check what a dump leaves out](usage.md#check-what-a-dump-leaves-out).
 
 ## Not part of a dump
 
@@ -116,12 +116,12 @@ Use the same major version in development, CI and production, and none of this s
 
 - SQLite stores Rails' query log tags (`config.active_record.query_log_tags_enabled`) inside the text of indexes and views, so they show up in the dump: `/*application='Blog'*/`.
 - PostgreSQL: a default of type `money` is printed in the server's own currency format (`lc_monetary`), so it differs between servers with another locale.
-- A schema directory with more than 65,534 files cannot be stored as a schema version.
+- A schema directory with more than 65,534 files cannot be stored as a [schema version](schema_versions.md).
 - The web UI and `db:schema:history` read stored versions in the dialect of the database that stores them. Versions of a MySQL schema stored in PostgreSQL are compared as PostgreSQL, which misses changes such as the order of triggers.
 - The gem looks for its tables and those of Rails under their usual names. With `config.active_record.table_name_prefix` or `_suffix` set, or another `schema_migrations_table_name`, a dump has that table but not the versions in it, so after a load every migration is pending. With a prefix or suffix, schema versions cannot be stored either: the generated migration creates their table with it.
 - Two dumps into one directory at the same time wait for each other, except on Windows: there they can remove each other's files. The next dump repairs that.
 - A `COMMIT` in a hand-written PostgreSQL file is obeyed: what comes before it stays when the load fails later.
-- A load that fails is undone on SQLite, except for the PRAGMAs the dump starts with, on PostgreSQL per 500 statements, and not at all on MySQL.
+- A load that fails is undone on SQLite, except for the PRAGMAs the dump starts with, on PostgreSQL per 500 statements, and not at all on MySQL: [When a load fails](usage.md#when-a-load-fails).
 - With both `replace_default_*` options off and a directory as `output_path`, `db:test:prepare` and Rails' parallel tests still look for `db/structure.sql`. Turn the options on.
 
 A case that is missing here is a bug: please [report it](https://github.com/sebyx07/better_structure_sql/issues) with the definition of the object.

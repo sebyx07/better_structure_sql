@@ -1,96 +1,38 @@
-# BetterStructureSql Documentation Site
+# Documentation site
 
-React-based documentation site with Bootstrap Darkly theme, deployed to GitHub Pages.
-
-## Features
-
-- **React 19** with React Router 7 HashRouter for GitHub Pages compatibility
-- **Bootstrap Darkly** theme from Bootswatch
-- **esbuild** for fast builds and small bundles
-- **ESLint 9** (flat config) with React, hooks and jsx-a11y rules
-- **Vitest** and React Testing Library for testing
-- **GitHub Actions** for automatic deployment
-
-## Local Development
-
-Requires Node.js 22 or newer (`.nvmrc` pins the version CI uses).
+The source of <https://sebyx07.github.io/better_structure_sql/>. A build script turns Markdown and a few JSX components into static HTML: every page is complete without JavaScript.
 
 ```bash
-# Install dependencies
-npm ci
-
-# Start dev server (http://localhost:3000)
-npm run dev
-
-# Run tests
+npm ci          # Node version: .nvmrc
+npm run dev     # http://127.0.0.1:3000/better_structure_sql/, rebuilds on change
+npm run lint    # ESLint and Prettier
 npm test
-
-# Run linter
-npm run lint
-
-# Format code
-npm run format
-
-# Build for production
-npm run build
+npm run build   # writes dist/
 ```
 
-## Project Structure
+| Path | Holds |
+|---|---|
+| `src/pages/*.md` | The documentation, one file per page |
+| `src/pages/Home.jsx`, `NotFound.jsx` | The two pages that are not documentation |
+| `src/site.js` | Addresses, and the pages in menu order |
+| `src/components/` | Page shell, navigation, code blocks. They run at build time only |
+| `src/client/` | What runs in the browser: theme, copy buttons, search, menu |
+| `src/samples/` | The two dumps on the home page, written by `scripts/samples.rb` |
+| `src/render.jsx`, `src/markdown.jsx` | Sources in, files out |
+| `scripts/` | Build, dev server |
+| `public/` | Files copied as they are |
 
-```
-site/
-├── public/              # Static assets
-├── src/
-│   ├── components/      # React components
-│   │   ├── CodeBlock/   # Syntax-highlighted code with copy button
-│   │   ├── Layout/      # Header, Footer, Layout
-│   │   └── Seo/         # Page title and meta description
-│   ├── pages/           # Route pages
-│   ├── styles/          # CSS files
-│   ├── App.jsx          # Main app component
-│   └── main.jsx         # Entry point
-├── tests/               # Test files
-├── scripts/             # esbuild build and dev scripts
-└── package.json
-```
+## Add a page
 
-## Build Configuration
+1. Write `src/pages/<slug>.md`. It starts with `title`, `description` and, if the menu needs a shorter name, `nav`.
+2. Add the slug to `NAV` in `src/site.js`.
 
-- **esbuild** handles bundling and transpilation
-- **Hash routing** (`#/`) for GitHub Pages compatibility
-- **Code splitting** for optimal loading
-- **Bootstrap Darkly** theme included
+Link from the site root, `/configuration/#output`: the build adds the base path, and a test fails on a link that leads nowhere. After the language of a code block you can write a caption: ` ```ruby config/routes.rb `. `> [!NOTE]` and `> [!WARNING]` make callouts.
+
+## What the tests hold the pages to
+
+Every option and default in `configuration.rb` is on the configuration page. No page names an option, a rake task, a class or a method that the gem does not have. No page names a database version: those are in `.github/workflows/ci.yml`.
 
 ## Deployment
 
-`.github/workflows/deploy-docs.yml` lints, tests and builds the site on every pull request that touches `site/`. On pushes to `main` it also deploys `dist/` with the official GitHub Pages actions (`upload-pages-artifact` + `deploy-pages`). The repository's Pages source must be set to **GitHub Actions** (Settings → Pages); the `gh-pages` branch is no longer used.
-
-The gem version shown on the site is read from `lib/better_structure_sql/version.rb` at build time, so a release redeploys the site with the new version.
-
-## Adding Content
-
-1. Create new page components in `src/pages/`
-2. Add routes in `src/App.jsx`
-3. Update navigation in `src/components/Layout/Header.jsx`
-4. Follow SOLID principles (keep files under 300 lines)
-
-## Code Quality
-
-- ESLint with React, hooks and accessibility rules
-- Prettier for consistent formatting
-- Accessibility (WCAG 2.1 AA) compliance
-- Vitest for unit and integration testing
-
-## Theme
-
-Using **Bootswatch Darkly** theme with Bootstrap 5:
-- Dark background (#222)
-- Primary blue (#375a7f)
-- Clean, modern aesthetic
-- Fully responsive
-
-## Performance
-
-- Bundle size: ~205KB gzipped (JS + CSS)
-- First Contentful Paint: < 1.5s
-- Lighthouse score target: 90+
+`.github/workflows/ci.yml` (job `site`) runs lint, tests and build on every pull request. `.github/workflows/deploy-docs.yml` publishes `dist/` from `main`.

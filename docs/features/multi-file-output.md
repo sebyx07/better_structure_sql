@@ -1,73 +1,129 @@
 # Multi-file output
 
-Split the dump into one directory per object type, in files of bounded size. Diffs touch only the files that changed, and no file is too large to read.
+Write the dump as a directory of SQL files instead of one file. Two layouts: files of about 500 lines, or one file per object.
+
+Which one to pick, and how to stop merge conflicts in the dump: [Large schemas and merge conflicts](../guides/large-schemas.md).
 
 ## Enable
 
 ```ruby
 BetterStructureSql.configure do |config|
-  config.output_path = 'db/schema'     # no file extension = directory mode
-  config.max_lines_per_file = 500
-  config.overflow_threshold = 1.1
-  config.generate_manifest = true
+  config.output_path = 'db/schema'       # no file extension: a directory
+  config.file_layout = :per_object       # or :chunked, the default
 end
 ```
 
-Mode is decided by the path alone: `File.extname(output_path)` empty (or a trailing `/`) means multi-file.
+The path alone decides between file and directory: no file extension, or a trailing `/`, means a directory.
 
-## Layout
+## Directories
+
+The number is the load order. Both layouts use the same directories, and a directory appears only when it has content.
+
+| Path | Holds |
+|---|---|
+| `_header.sql` | Session settings: `SET ...` on PostgreSQL, `PRAGMA` on SQLite. Mostly empty on MySQL and MariaDB |
+| `_manifest.json` | See [Manifest](#manifest) |
+| `01_extensions/` | Extensions; on SQLite the persistent PRAGMAs |
+| `02_types/` | Collations, text search dictionaries and configurations, then enum, composite and range types and domains |
+| `03_functions/` | Functions that need no table or view, and the types that need one of them |
+| `04_sequences/` | Sequences |
+| `05_tables/` | Tables, each with its partitions; a function, type or view that a table needs |
+| `06_indexes/` | Indexes, extended statistics, table settings; a function that an index needs |
+| `07_foreign_keys/` | Foreign keys. Not on SQLite, where they are part of `CREATE TABLE` |
+| `08_views/` | Views, materialized views, and the functions and types that need a table or view |
+| `09_triggers/` | Triggers, rules |
+| `10_comments/` | Comments |
+| `11_policies/` | Row level security |
+| `12_events/` | MySQL events |
+| `20_migrations/` | `INSERT INTO schema_migrations` |
+
+## Layout: chunked
+
+`config.file_layout = :chunked`, the default. Files are `000001.sql`, `000002.sql`, ... in each directory.
+
+- Statements are appended to a file until it reaches `max_lines_per_file` (500).
+- A statement that would cross the limit still goes in the current file while the result stays within `max_lines_per_file * overflow_threshold` (1.1); otherwise it starts a new file.
+- One statement is never split. One that does not fit even with the overflow gets a file of its own.
+- The blank line between statements counts.
+- The same schema always gives the same split. A new table can move the ones after it into the next file.
+
+## Layout: one file per object
+
+`config.file_layout = :per_object`. A file is named after its table or object:
 
 ```
 db/schema/
-├── _header.sql              # session settings, e.g. SET search_path (PostgreSQL), PRAGMA (SQLite)
-├── _manifest.json           # file and line counts
-├── 01_extensions/
-├── 02_types/                # enums, composite types, domains
-├── 03_functions/
-├── 04_sequences/
+├── _header.sql
+├── _manifest.json
+├── 04_sequences/               # PostgreSQL: of the bigserial keys
+│   ├── orders_id_seq.sql
+│   └── users_id_seq.sql
 ├── 05_tables/
+│   ├── ar_internal_metadata.sql
+│   ├── orders.sql
+│   ├── schema_migrations.sql
+│   └── users.sql
 ├── 06_indexes/
+│   ├── orders.sql              # every index of orders
+│   └── users.sql
 ├── 07_foreign_keys/
-├── 08_views/                # views, then materialized views
-├── 09_triggers/
-├── 10_comments/
-└── 20_migrations/           # INSERT INTO schema_migrations
+│   └── orders.sql
+├── 08_views/
+│   ├── active_users.sql
+│   └── ~1-active_admins.sql    # reads active_users, so it loads after it
+└── 20_migrations/
+    └── 000001.sql              # the version list, always chunked
 ```
 
-| Rule | Detail |
+- What belongs to a table (indexes, foreign keys, triggers, comments, policies) is one file per table.
+- Everything in a directory loads in byte order of the file names. `~1-`, `~2-`, ... is the depth in the dependency order of the directory. `~` sorts after letters and digits, so an object loads after everything it needs.
+- A name that is not a safe file name on every platform (upper case, spaces, punctuation, longer than 100 characters) becomes a readable part plus eight characters of its digest: `Order Items` is `order_items-` followed by the digest.
+- A file name depends on the object's name and its depth. Adding an unrelated table renames nothing; an object that starts to depend on another one of its directory is renamed.
+- `max_lines_per_file` applies only to `20_migrations/`.
+
+## Your own files
+
+A dump deletes the files an earlier dump wrote and this one did not, in either layout. A file with unchanged content is not rewritten. A hand-written `.sql` file in a numbered directory is kept, and loaded: the loader executes every file there.
+
+| Name in a directory of the dump | Belongs to |
 |---|---|
-| Directory names | Fixed, defined in [`file_writer.rb`](../../lib/better_structure_sql/file_writer.rb). The numeric prefix is the load order. |
-| Empty sections | No directory is written. SQLite has no `07_foreign_keys` (keys are inline). |
-| File names | `000001.sql`, `000002.sql`, ... per directory. |
-| Stale files | A dump removes files and directories left by a previous, larger dump. |
+| With a second dot, such as `jobs.custom.sql` | You. The gem never uses such a name |
+| `_header.sql`, and six digits, such as `000007.sql` | The gem, whoever wrote the file: a dump replaces or deletes it |
+| Any other name, when the first line of the file is `-- Generated by better_structure_sql. The next dump overwrites changes made here.` | The gem |
+| Any other name | You. With one file per object, a dump that needs the name stops with an error and writes nothing |
 
-## Chunking
+SQL that is not part of the dump fits best in a directory of its own: `30_custom/` loads after everything else. The loader reads only directories whose name starts with a digit and has an underscore, in byte order of their names, so give the number two digits. `db:schema:verify` does not compare your files, because no dump contains what they do; schema versions store them.
 
-- Objects are appended to a file until it reaches `max_lines_per_file`.
-- An object that would cross the limit still goes in the current file if the result stays within `max_lines_per_file * overflow_threshold`; otherwise it starts a new file.
-- One object is never split. An object longer than the limit gets a file of its own.
-- `schema_migrations` versions are written as one `INSERT` per file, sized from `max_lines_per_file`.
-- The blank line between objects counts toward the limit.
-- The same schema always produces the same split.
+Two dumps into one directory at the same time do not mix: the second one waits until the first has written its files (not on Windows).
 
 ## Manifest
 
-`_manifest.json` (written when `generate_manifest` is true):
+`_manifest.json` is written when `generate_manifest` is true. It is informational: the loader goes by names, not by the manifest.
+
+In the chunked layout it counts files and lines:
 
 ```json
 {
   "version": "1.0",
-  "total_files": 12,
-  "total_lines": 2369,
+  "total_files": 3,
+  "total_lines": 1021,
   "max_lines_per_file": 500,
   "directories": {
-    "01_extensions": { "files": 1, "lines": 3 },
-    "05_tables": { "files": 2, "lines": 979 }
+    "05_tables": {
+      "files": 2,
+      "lines": 979
+    },
+    "20_migrations": {
+      "files": 1,
+      "lines": 42
+    }
   }
 }
 ```
 
-It is informational. The loader orders files by directory and file name, not by the manifest.
+`_header.sql` is not counted.
+
+With one file per object it names only the layout: `"file_layout": "per_object"`. Counts change with nearly every schema change, so two branches would conflict in them, or merge into a wrong number.
 
 ## Loading
 
@@ -75,17 +131,27 @@ It is informational. The loader orders files by directory and file name, not by 
 rails db:schema:load_better
 ```
 
-`SchemaLoader` executes `_header.sql`, then every `.sql` file of every numbered directory in sorted order. With `config.replace_default_load = true`, `rails db:schema:load`, `db:setup` and the test-schema maintenance in `rails_helper` use the same loader.
+`SchemaLoader` executes `_header.sql`, then the files of every numbered directory in name order. With `config.replace_default_load = true`, `rails db:schema:load`, `db:setup` and the test-schema maintenance in `rails_helper` use the same loader.
 
-The gem also patches ActiveRecord so a schema directory works where Rails expects a file, whatever the `replace_default_*` options say: the schema checksum is computed over all `.sql` files, the schema-file check accepts a directory that contains `.sql` files, and Rails' `structure_load` hands a directory to `SchemaLoader` (so `rails db:schema:load` loads one even with `replace_default_load` off). `maintain_test_schema!` delegates to Rails when `replace_default_dump` or `replace_default_load` is on, because Rails then resolves the directory itself; with both off and a directory at `output_path`, it purges the test database and loads the directory through Rails' `load_schema` when the checksum differs (recording the environment and `schema_sha1`), then checks for pending migrations. Source: [`migration_patch.rb`](../../lib/better_structure_sql/migration_patch.rb).
+Rails expects a file at the schema path. The gem patches ActiveRecord so a directory works there, whatever the `replace_default_*` options say:
+
+| Rails step | With a directory |
+|---|---|
+| Schema checksum (`schema_sha1`) | Computed over all `.sql` files of the directory, yours included |
+| Schema file check | Accepts a directory that contains `.sql` files |
+| `structure_load` | Hands the directory to `SchemaLoader` |
+| `maintain_test_schema!` | Reloads the test database when the checksum differs, then checks for pending migrations. Only `db:test:prepare` and parallel tests need the options on: [Known limits](../known-limits.md#surprises) |
+
+Source: [`migration_patch.rb`](../../lib/better_structure_sql/migration_patch.rb).
 
 ## With schema versions
 
-A multi-file version stores the concatenated text plus a ZIP of the directory. `rails db:schema:store` leaves the directory on disk untouched; see [../schema_versions.md](../schema_versions.md#storing). The web UI offers the ZIP as a download.
+A multi-file version stores the concatenated text plus a ZIP of the directory. `rails db:schema:store` leaves the directory on disk untouched; see [Schema versions](../schema_versions.md#storing). The web UI offers the ZIP as a download.
 
-## Switching modes
+## Switching
 
 | From | To | Steps |
 |---|---|---|
 | `db/structure.sql` | `db/schema` | Change `output_path`, dump, `git rm db/structure.sql`, commit the directory |
 | `db/schema` | `db/structure.sql` | Change `output_path`, dump, `git rm -r db/schema`, commit the file |
+| `:chunked` | `:per_object`, or back | Change `file_layout`, dump, commit. The dump removes the files of the other layout |

@@ -156,4 +156,15 @@ RSpec.describe 'better_structure_sql merge-driver' do
     expect(File.read(File.join(repository, 'README.md')))
       .to eq("# Schema\n\n<<<<<<< ours\nWritten by a tool.\n=======\nGenerated, do not edit.\n>>>>>>> theirs\n")
   end
+
+  it 'is set up the same way in the usage text and in every guide' do
+    root = File.expand_path('../..', __dir__)
+    usage, = Open3.capture2(RbConfig.ruby, File.join(root, 'exe/better_structure_sql'), '--help')
+    setup = usage.lines.map(&:strip).grep(/merge\.schema\.driver|merge=schema/)
+
+    expect(setup.size).to eq(2)
+    %w[docs/guides/large-schemas.md site/src/pages/multi-file.md llms.txt].each do |guide|
+      expect(File.read(File.join(root, guide)).lines.map(&:strip)).to include(*setup)
+    end
+  end
 end

@@ -2,75 +2,83 @@
 
 ## Requirements
 
-| Need | Source of truth |
+| Need | Where it is stated |
 |---|---|
-| Ruby and Rails versions | [`better_structure_sql.gemspec`](../better_structure_sql.gemspec) |
-| Versions tested | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
-| A database gem | `pg` is a dependency of this gem; add `mysql2` or `trilogy`, or `sqlite3`, yourself for those adapters |
+| Ruby and Rails | Minimum versions: [`better_structure_sql.gemspec`](../better_structure_sql.gemspec) |
+| Database servers | Versions tested: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
+| Database gem | `pg` comes with this gem; MySQL needs `mysql2` or `trilogy`, SQLite needs `sqlite3` in your Gemfile |
 
-No database client binary (`pg_dump`, `mysqldump`, `sqlite3`) is needed.
+No `pg_dump`, `mysqldump` or `sqlite3` binary is needed.
 
 ## Install
 
-```ruby
-# Gemfile
-gem 'better_structure_sql'
-```
-
 ```bash
-bundle install
+bundle add better_structure_sql
 rails generate better_structure_sql:install
 rails db:migrate
 ```
 
-The generator creates:
+The generator writes `config/initializers/better_structure_sql.rb`, with `replace_default_dump` and `replace_default_load` on. From then on Rails' own tasks use the gem:
 
-| File | Purpose |
+| Task | Does |
 |---|---|
-| `config/initializers/better_structure_sql.rb` | Configuration ([reference](configuration.md)) |
-| `db/migrate/*_create_better_structure_sql_schema_versions.rb` | Table for [schema versions](schema_versions.md) |
+| `db:migrate`, `db:schema:dump` | Write `db/structure.sql` |
+| `db:schema:load`, `db:setup`, `db:prepare`, `db:test:prepare` | Load it |
 
-Skip the table with `rails generate better_structure_sql:install --skip-migration`, and set `config.enable_schema_versions = false` in the generated initializer. Add the table later with `rails generate better_structure_sql:migration`.
+`db:migrate` writes the dump even when no migration is pending. Commit it:
 
-## First dump
+```bash
+git add db/structure.sql config/initializers/better_structure_sql.rb
+rails db:test:prepare       # proves that the dump loads
+```
+
+Coming from `db/schema.rb`: [From schema.rb to structure.sql](migration-guides/from-schema-rb-to-structure-sql.md). Coming from Rails' own `structure.sql`: the first dump rewrites the whole file, in the format shown in the [README](../README.md).
+
+## Try it without touching Rails' tasks
+
+```ruby
+# config/initializers/better_structure_sql.rb
+BetterStructureSql.configure do |config|
+  config.output_path = 'db/better_structure.sql'
+end
+```
 
 ```bash
 rails db:schema:dump_better
 ```
 
-This writes `config.output_path` (`db/structure.sql` unless changed) and prints the size. Commit the result.
+With both `replace_default_*` options off, Rails' own tasks do what they did before: only the tasks of the gem, such as `db:schema:dump_better` and `db:schema:load_better`, use it.
 
-## Replace the Rails tasks
+## Next steps
 
-```ruby
-# config/initializers/better_structure_sql.rb
-BetterStructureSql.configure do |config|
-  config.replace_default_dump = true   # rails db:schema:dump, and the dump after db:migrate
-  config.replace_default_load = true   # rails db:schema:load, db:setup, db:test:prepare
-end
-```
-
-`replace_default_dump` sets `config.active_record.schema_format = :sql` for you. Without these options, use `db:schema:dump_better` and `db:schema:load_better` explicitly.
+| You want to | Read |
+|---|---|
+| One file per table, fewer merge conflicts | [Large schemas and merge conflicts](guides/large-schemas.md) |
+| CI to fail when the dump is out of date | [Drift check in CI](guides/drift-check.md) |
+| To know what your dump leaves out | [`db:schema:doctor`](usage.md#check-what-a-dump-leaves-out) |
+| A history of the schema, in the database | [Schema versions](schema_versions.md) |
+| Every option | [Configuration](configuration.md) |
 
 ## Databases
 
 The adapter is chosen from `ActiveRecord::Base.connection.adapter_name`:
 
-| Connection adapter | Adapter used | Extra gem |
+| Connection adapter | Database | Extra gem |
 |---|---|---|
 | `postgresql`, `postgis` | PostgreSQL | none |
-| `mysql2`, `trilogy` | MySQL, MariaDB | the driver you use: `mysql2` or `trilogy` |
+| `mysql2`, `trilogy` | MySQL, MariaDB | the driver you use |
 | `sqlite3` | SQLite | `sqlite3` |
 
-Any other adapter raises `BetterStructureSql::Error`. PostgreSQL is the primary target; MySQL and SQLite are round-trip tested in CI. On MySQL, load dumps through the gem (`replace_default_load = true` or `db:schema:load_better`): Rails' own load cannot read them, see [Loading a MySQL dump](features/multi-database.md#loading-a-mysql-dump). What each adapter dumps: [features/multi-database.md](features/multi-database.md).
+Any other adapter raises `BetterStructureSql::AdapterError`. What each database dumps: [Database adapters](features/multi-database.md).
 
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
-| `Schema versions table does not exist` | Run `rails generate better_structure_sql:migration` then `rails db:migrate`. |
-| `Schema versioning is not enabled.` | Set `config.enable_schema_versions = true`. |
-| `rails db:schema:dump` still calls `pg_dump` | Set `config.replace_default_dump = true`; check `output_path` does not end in `.rb`. |
-| `MySQL support requires the mysql2 gem` (or `the trilogy gem`) / `SQLite support requires the sqlite3 gem` | Add the named gem to your Gemfile. |
+| `The database has tables of this schema already` | A schema loads into an empty database: `rails db:drop db:create db:schema:load`. To update the one you have, run `rails db:migrate`. |
+| `rails db:schema:dump` still calls `pg_dump` | Set `config.replace_default_dump = true`; check that `output_path` does not end in `.rb`. |
+| `MySQL support requires the mysql2 gem` (or `the trilogy gem`), `SQLite support requires the sqlite3 gem` | Add the named gem to your Gemfile. |
 | `Unsupported database adapter` | Only PostgreSQL, MySQL and SQLite connections are supported. |
-| Web UI answers `403 Forbidden` in production | Declare access control: [features/web-ui.md](features/web-ui.md). |
+| `Schema versioning is not enabled.` | Set `config.enable_schema_versions = true`. |
+| `Schema versions table does not exist` | `rails generate better_structure_sql:migration`, then `rails db:migrate`. |
+| The web UI answers `403 Forbidden` in production | Declare access control: [Web UI](features/web-ui.md#access-control). |
