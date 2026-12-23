@@ -167,6 +167,15 @@ RSpec.describe BetterStructureSql::MigrationPatch do
       expect(tables).to include('bss_patch_users')
     end
 
+    it 'loads the schema into an in-memory test database, which stays connected' do
+      in_memory = sqlite_config(':memory:')
+      connect(in_memory)
+      ActiveRecord::Base.configurations = [in_memory]
+      migration.maintain_test_schema!
+
+      expect(ActiveRecord::Base.connection.tables).to include('bss_patch_users')
+    end
+
     it 'keeps an in-memory database when the test database is another one in memory' do
       connect(sqlite_config(':memory:'))
       ActiveRecord::Base.connection.create_table(:kept)

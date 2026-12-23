@@ -158,7 +158,7 @@ module BetterStructureSql
           # Not before it is this one's turn: another process may have dumped and stored a newer schema meanwhile
           schema, files = read_schema(config)
           latest = versions.latest_first.select(:id, :content_hash, :format_type, :output_mode, :created_at).first
-          unchanged = latest && same_schema?(latest, schema) && damage_of(versions.find(latest.id)).nil?
+          unchanged = latest && same_schema?(latest, schema) && obstacle_to_restore(versions.find(latest.id)).nil?
           next StoreResult.new(skipped: true, version_id: latest.id, hash: latest.content_hash, total_count: versions.count) if unchanged
 
           version = store(pg_version:, created_at: created_after(latest&.created_at), **schema, **archive_of(files))
@@ -187,8 +187,15 @@ module BetterStructureSql
 
       # Before the cleanup deletes what could be restored. The version is the one read back: the database may have cut it
       def refuse_unrestorable(version)
-        damage = damage_of(version) || Dir.mktmpdir('schema_version') { |directory| extraction_damage_of(version, File.join(directory, 'schema')) }
-        raise SchemaVersionError, "The schema was not stored, because it could not be restored: #{damage}" if damage
+        obstacle = obstacle_to_restore(version)
+        raise SchemaVersionError, "The schema was not stored, because it could not be restored: #{obstacle}" if obstacle
+      end
+
+      # What a restore on this server would refuse the version for
+      #
+      # @return [String, nil] nil if nothing
+      def obstacle_to_restore(version)
+        damage_of(version) || Dir.mktmpdir('schema_version') { |directory| extraction_damage_of(version, File.join(directory, 'schema')) }
       end
 
       # Ranked from the newest: whatever another process stores or deletes meanwhile, a version
@@ -278,14 +285,16 @@ module BetterStructureSql
 
       # Whether a load of the files executes the text of a version
       #
-      # Up to 0.3.1 the text was the files as they are, joined by an empty line. Then every file has to end its
-      # last statement: otherwise the text does not tell where a file ended, and nothing could vouch for the archive.
+      # Up to 0.3.1 the text was the files as they are, joined by an empty line, which does not tell where a file
+      # ended. Two views without a ";" and a comment between them give the same text wherever the archive divides
+      # them, and a load of the wrong half fails after the purge. So no file may leave its last statement open:
+      # then each boundary is one between two statements, and any division of them loads the same.
       def text_of?(files, version)
         text = version.content.b
         return true if SchemaLoader.join(files).b == text
 
         loaded = files.values_at(*SchemaLoader.in_load_order(files.keys))
-        loaded.join("\n\n").b == text && loaded.all? { |sql| ends_last_statement?(sql) }
+        loaded.all? { |sql| ends_last_statement?(sql) } && loaded.join("\n\n").b == text
       end
 
       def ends_last_statement?(sql)

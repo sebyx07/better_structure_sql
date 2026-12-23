@@ -262,6 +262,17 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       expect(BetterStructureSql::SchemaVersion.count).to eq(0)
     end
 
+    it 'does not skip for a version that this server could not extract' do
+      first = BetterStructureSql::SchemaVersions.store_current(connection).version
+      allow(BetterStructureSql::ZipGenerator).to receive(:extract_to_directory).and_wrap_original do |original, zip, directory|
+        original.call(zip, directory)
+        File.delete(File.join(directory, '01_tables/000001.sql')) if zip == first.zip_archive
+      end
+      File.rename(multi_file_path.join('01_tables/000001.sql'), multi_file_path.join('01_tables/000002.sql'))
+
+      expect(BetterStructureSql::SchemaVersions.store_current(connection)).to have_attributes(stored?: true, hash: first.content_hash)
+    end
+
     it 'stores the files behind a link to a directory, as a load reads them' do
       temp_dir.join('shared').mkpath
       temp_dir.join('shared/view.sql').write('CREATE VIEW v AS SELECT 1;')
