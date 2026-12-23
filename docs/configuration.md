@@ -1,104 +1,6 @@
 # Configuration
 
-Source of truth: [`lib/better_structure_sql/configuration.rb`](../lib/better_structure_sql/configuration.rb). Set options in `config/initializers/better_structure_sql.rb`:
-
-```ruby
-BetterStructureSql.configure do |config|
-  config.output_path = 'db/structure.sql'
-end
-```
-
-`Dumper#dump` calls `config.validate!` and raises `BetterStructureSql::ConfigurationError` on an invalid value.
-
-## Options
-
-### Output
-
-| Option | Default | Effect |
-|---|---|---|
-| `output_path` | `'db/structure.sql'` | Where the dump is written, relative to `Rails.root`. A path with no file extension (or ending in `/`) selects [multi-file mode](features/multi-file-output.md). Must not be blank. Accepts a `Pathname`. |
-| `replace_default_dump` | `false` | `rails db:schema:dump` (and the dump after `db:migrate`) uses this gem for the SQL format. Also sets `config.active_record.schema_format = :sql`. |
-| `replace_default_load` | `false` | `rails db:schema:load` uses `BetterStructureSql::SchemaLoader`, which loads a file or a directory. Required on MySQL and MariaDB to load a dump with `rails db:schema:load`: Rails' own load goes through the `mysql` client, which cannot read it. |
-| `adapter` | `:auto` | `:auto`, `:postgresql`, `:mysql` or `:sqlite`. `:auto` detects from the connection. See [Options with no or partial effect](#options-with-no-or-partial-effect). |
-
-Both `replace_default_*` options are ignored when `output_path` ends in `.rb`.
-
-Multiple databases: `output_path` applies to the primary database only. Other databases keep the Rails path (`db/<name>_structure.sql`) and are dumped and loaded by this gem at that path. A `SCHEMA=` environment variable overrides the path, as in Rails.
-
-### What to include
-
-All default to `true` except `include_rules`. An option for an object type the database lacks is harmless: the adapter returns an empty list.
-
-| Option | Dumps | Databases |
-|---|---|---|
-| `include_extensions` | `CREATE EXTENSION`; on SQLite, PRAGMA settings | PostgreSQL, SQLite |
-| `include_custom_types` | `CREATE TYPE` for enum, composite and range types | PostgreSQL |
-| `include_domains` | `CREATE DOMAIN` | PostgreSQL |
-| `include_sequences` | `CREATE SEQUENCE` | PostgreSQL |
-| `include_functions` | Functions and procedures | PostgreSQL, MySQL |
-| `include_views` | `CREATE OR REPLACE VIEW`; on SQLite the original `CREATE VIEW` statement | all |
-| `include_materialized_views` | `CREATE MATERIALIZED VIEW` | PostgreSQL |
-| `include_triggers` | `CREATE TRIGGER` | all |
-| `include_comments` | `COMMENT ON` for tables, columns, indexes, views, functions; table comments on MySQL | PostgreSQL, MySQL |
-
-Tables, indexes, foreign keys and the `schema_migrations` rows are always dumped.
-
-### Formatting
-
-| Option | Default | Effect |
-|---|---|---|
-| `search_path` | `'"$user", public'` | PostgreSQL only: written as `SET search_path TO <value>;`. Must not be blank. |
-| `sort_tables` | `true` | Sort tables by name. `false` keeps the order the adapter returns, which is also by name on PostgreSQL. |
-| `indent_size` | `2` | Spaces per indent level in generated statements. Positive integer. |
-| `add_section_spacing` | `true` | Blank line between sections in single-file output. |
-
-### Multi-file
-
-Used only when `output_path` is a directory.
-
-| Option | Default | Effect |
-|---|---|---|
-| `max_lines_per_file` | `500` | Soft line limit per file. Positive integer. Also sets how many `schema_migrations` versions go in one file. |
-| `overflow_threshold` | `1.1` | A file may reach `max_lines_per_file * overflow_threshold` before a new one starts. Must be `>= 1.0`. |
-| `generate_manifest` | `true` | Write `_manifest.json` with file and line counts. `false` also removes a manifest left by an earlier dump. |
-
-### Schema versions
-
-| Option | Default | Effect |
-|---|---|---|
-| `enable_schema_versions` | `false` | Required by `db:schema:store`, `db:schema:versions` and `db:schema:cleanup`. |
-| `schema_versions_limit` | `10` | Versions kept after a store. `0` keeps all. Non-negative integer. |
-
-See [schema_versions.md](schema_versions.md).
-
-## Generated initializer vs defaults
-
-`rails generate better_structure_sql:install` writes an initializer that differs from the defaults above:
-
-| Option | Default | Generated initializer |
-|---|---|---|
-| `enable_schema_versions` | `false` | `true` |
-| `sort_tables` | `true` | `false` |
-| `search_path` | `'"$user", public'` | `'public'` |
-
-## Options with no or partial effect
-
-These exist on `Configuration` and are validated, but the dump does not change with them yet. Do not rely on them.
-
-| Option | State |
-|---|---|
-| `schemas` | Default `['public']`. Must be a non-empty array. Not read by introspection: PostgreSQL objects are read from `public` only. |
-| `include_rules` | Default `false`. No rule introspection or generator exists. |
-| `adapter` | Read by introspection and version detection, but `Dumper` picks headers and quoting from the auto-detected adapter. Leave it at `:auto`. |
-| `postgresql` | Reader for an empty `PostgresqlConfig` object, reserved for adapter-specific settings. |
-
-## Web UI access
-
-The engine is configured on `BetterStructureSql::Engine`, not on the configuration object: see [features/web-ui.md](features/web-ui.md).
-
-## Examples
-
-Large schema, Rails tasks replaced:
+Set options in `config/initializers/better_structure_sql.rb`. Every option has a default, so an initializer needs only the lines that differ:
 
 ```ruby
 BetterStructureSql.configure do |config|
@@ -108,27 +10,76 @@ BetterStructureSql.configure do |config|
 end
 ```
 
-Tables, indexes and foreign keys only:
+A dump validates all options first and raises `BetterStructureSql::ConfigurationError`, which names the option, what it accepts and the value it got. Source of truth: [`configuration.rb`](../lib/better_structure_sql/configuration.rb).
 
-```ruby
-BetterStructureSql.configure do |config|
-  config.include_extensions = false
-  config.include_custom_types = false
-  config.include_domains = false
-  config.include_sequences = false
-  config.include_functions = false
-  config.include_views = false
-  config.include_materialized_views = false
-  config.include_triggers = false
-  config.include_comments = false
-end
-```
+## Output
 
-Schema versions in production only:
+| Option | Default | Effect |
+|---|---|---|
+| `output_path` | `'db/structure.sql'` | Where the dump is written, relative to `Rails.root`. A path with no file extension, or ending in `/`, is a [directory](features/multi-file-output.md). Accepts a `Pathname`. |
+| `replace_default_dump` | `false` | `rails db:schema:dump`, and the dump after `db:migrate`, use this gem. Sets `schema_format = :sql`. |
+| `replace_default_load` | `false` | `rails db:schema:load`, `db:setup` and `db:test:prepare` load through this gem. On MySQL and MariaDB those tasks need it to load a single file: Rails' own load goes through the `mysql` client, which [cannot read the dump](features/multi-database.md#loading-a-mysql-dump). |
+| `adapter` | `:auto` | `:auto` detects the database from the connection. `:postgresql`, `:mysql` or `:sqlite` force one for the primary database, for a connection adapter the gem does not know by name. |
 
-```ruby
-BetterStructureSql.configure do |config|
-  config.enable_schema_versions = Rails.env.production?
-  config.schema_versions_limit = 20
-end
-```
+Both `replace_default_*` options are ignored when `output_path` ends in `.rb`.
+
+### Several databases
+
+`output_path` belongs to the primary database. The others keep the path Rails gives them (`db/<name>_structure.sql`) and are dumped and loaded by this gem at that path. A non-primary database that has only a Ruby schema file (`db/queue_schema.rb` from Solid Queue, for example) keeps it; `schema_format: sql` in `config/database.yml` switches it. `SCHEMA=` and `SCHEMA_FORMAT=` override the path and the format, as in Rails.
+
+## Directory output
+
+Used when `output_path` is a directory. Details: [Multi-file output](features/multi-file-output.md).
+
+| Option | Default | Effect |
+|---|---|---|
+| `file_layout` | `:chunked` | `:chunked`: files of about `max_lines_per_file` lines. `:per_object`: one file per table, view, function, ... |
+| `max_lines_per_file` | `500` | Line limit of a file in the chunked layout, and of the `schema_migrations` files in both. |
+| `overflow_threshold` | `1.1` | A file may reach `max_lines_per_file * overflow_threshold` before a new one starts. At least `1.0`. |
+| `generate_manifest` | `true` | Write `_manifest.json`. `false` also removes the one an earlier dump left. |
+
+## What to include
+
+All are `true`. An option for an object type the database lacks does nothing. What each database dumps: [Database adapters](features/multi-database.md).
+
+| Option | Covers | Databases |
+|---|---|---|
+| `include_extensions` | Extensions; on SQLite the persistent PRAGMAs | PostgreSQL, SQLite |
+| `include_custom_types` | Enum, composite and range types, collations, text search configurations | PostgreSQL |
+| `include_domains` | Domains | PostgreSQL |
+| `include_sequences` | Sequences | PostgreSQL, MariaDB |
+| `include_functions` | Functions, procedures, aggregates | PostgreSQL, MySQL, MariaDB |
+| `include_views` | Views, with their triggers and rules | all |
+| `include_materialized_views` | Materialized views and their indexes | PostgreSQL |
+| `include_triggers` | Triggers | all |
+| `include_rules` | Rewrite rules | PostgreSQL |
+| `include_policies` | Row level security and its policies | PostgreSQL |
+| `include_events` | Scheduled events | MySQL, MariaDB |
+| `include_comments` | Comments. On MySQL and MariaDB those of tables, columns and indexes: routines and events keep theirs | PostgreSQL, MySQL, MariaDB |
+
+Tables, indexes, extended statistics, foreign keys and the `schema_migrations` rows are always dumped.
+
+Switching an option off can leave a dump that does not load, when a table needs what is missing. `rails db:schema:doctor` names what each switched-off option leaves out, not whether something needs it.
+
+## Formatting
+
+| Option | Default | Effect |
+|---|---|---|
+| `search_path` | `'"$user", public'` | PostgreSQL: written as `SET search_path TO <value>;`. |
+| `sort_tables` | `true` | Sort tables by name. `false` keeps the order the adapter returns, which is by name on PostgreSQL too. |
+| `indent_size` | `2` | Spaces per indent level. |
+| `add_section_spacing` | `true` | Blank line between sections in a single file. |
+| `schemas` | `['public']` | The only accepted value: a dump contains the PostgreSQL schema `public` and nothing else. |
+
+## Schema versions
+
+| Option | Default | Effect |
+|---|---|---|
+| `enable_schema_versions` | `false` | Needed by `db:schema:store`, `db:schema:versions` and `db:schema:cleanup`. |
+| `schema_versions_limit` | `10` | Versions kept after a store. `0` keeps all. |
+
+See [Schema versions](schema_versions.md). Access to the web UI is configured on `BetterStructureSql::Engine`: [Web UI](features/web-ui.md#access-control).
+
+## The generated initializer
+
+`rails generate better_structure_sql:install` writes an initializer that turns on `replace_default_dump` and `replace_default_load`. Options that applications often change follow as comments; the tables above have all of them. `--schema-versions` also creates the versions table migration and turns on `enable_schema_versions`. An initializer that exists is kept.

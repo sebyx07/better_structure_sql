@@ -4,32 +4,53 @@
 
 ```bash
 bin/setup                                  # once: gems, PostgreSQL, test database
-bin/check                                  # rubocop + full rspec (the CI gate)
+bin/check                                  # the gate: repo guards, rubocop, full rspec
 bin/check fast                             # rubocop on changed files + specs that need no database
-bin/check files spec/formatter_spec.rb     # only the named files
+bin/check files spec/configuration_spec.rb # only the named files or directories
 ```
 
-`bin/check` uses `DATABASE_URL` when exported, otherwise the PostgreSQL container `bin/setup` starts. Exit 75 means the environment is missing (run `bin/setup`); exit 1 means a check failed, and the output names the command to rerun.
+`bin/check` spreads the specs over one process per CPU, each with a database of its own; `BSS_TEST_WORKERS=1` runs them in one. It uses `DATABASE_URL` when exported, otherwise the PostgreSQL container `bin/setup` starts. Missing databases are created. The container keeps its data in RAM, so it is empty after a restart. Exit 75 means the environment is missing (run `bin/setup`); exit 1 means a check failed, and the output names the command to rerun.
 
-Direct commands, when you need RSpec options:
+The header comment of each script in [`bin/`](../bin) has all its options. Direct commands, when you need RSpec's own:
 
 ```bash
-RAILS_ENV=test DATABASE_URL=postgresql://... bundle exec rspec spec/adapters
+RAILS_ENV=test DATABASE_URL=postgresql://... bundle exec rspec spec/adapters --format documentation
 bundle exec rubocop
+```
+
+## Round trip
+
+The strongest check the project has: dump, load the dump into an empty database, dump again. The two dumps must be byte-identical, and the server must describe both databases the same way, which catches what is lost identically on both sides. It runs in every layout: one file, chunked files, one file per object.
+
+| Database | Command | Input | Compares |
+|---|---|---|---|
+| PostgreSQL | `spec/integration/postgresql_round_trip_spec.rb`, part of `bin/check` | `spec/fixtures/postgresql_round_trip/`, loaded in name order | Dumps, and every query of `spec/support/postgresql_fingerprint/` (one `SELECT` per file, returning text lines) |
+| SQLite | `spec/integration/sqlite_round_trip_spec.rb`, part of `bin/check` | `spec/fixtures/sqlite_round_trip/` | Dumps, and `sqlite_master` |
+| MySQL, MariaDB | `bin/rails bss:fixture_round_trip` in `integration_mysql/`, run by CI | `spec/fixtures/mysql_round_trip/` | Dumps, and `SHOW CREATE` of every object |
+| Any | `bss:round_trip` in each integration app, run by CI | The app's own migrations | The same |
+
+A first line `-- requires server_version_num >= 180000` (PostgreSQL), `-- requires mariadb` or `-- requires mysql >= 8.4` skips a fixture on other servers.
+
+`spec/integration/fuzz_round_trip_spec.rb` puts generated schemas through the same cycle, on PostgreSQL and SQLite. A failure prints the smallest schema it could find and its seed: `BSS_FUZZ_SEED=42` runs one seed, `BSS_FUZZ_RUNS=500` many. Without either it checks three fixed seeds, so a pull request does not fail over a schema it has nothing to do with; the canary draws random ones.
+
+The integration apps are separate Rails applications with their own `Gemfile`, not part of `bin/check`. How to run each one: its `CLAUDE.md`. For example:
+
+```bash
+cd integration_sqlite && bundle install && bundle exec rake db:create db:migrate bss:round_trip
+cd integration_mysql && bundle install && DB_PORT=3306 bin/rails db:create db:migrate bss:round_trip bss:fixture_round_trip
 ```
 
 ## Layout
 
 | Path | Covers | Needs a database |
 |---|---|---|
-| `spec/configuration_spec.rb`, `spec/formatter_spec.rb` | Configuration validation, formatting | no |
 | `spec/generators/` | One spec per SQL generator, fed plain hashes | no |
-| `spec/adapters/` | Adapter introspection and the registry, on stubbed connections; the SQLite adapter also on a real in-memory database | no |
-| `spec/better_structure_sql/` | File writer, manifest, schema versions, store result | specs that load `rails_helper` do |
-| `spec/controllers/`, `spec/helpers/`, `spec/routing/` | Web UI engine | yes |
-| `spec/integration/` | Edge cases, schema version deduplication and validations | specs that load `rails_helper` do |
-| `spec/integration/postgresql_round_trip_spec.rb` | The PostgreSQL round trip (below) | PostgreSQL only |
-| `spec/factories/`, `spec/fixtures/` | FactoryBot factories, SQL fixtures | - |
+| `spec/adapters/` | Catalog queries and capability flags on stubbed connections; `spec/adapters/postgresql/` on a real server | `postgresql/` and `coverage_spec.rb` |
+| `spec/better_structure_sql/` | Everything else in `lib/` | some |
+| `spec/generators_rails/` | The install generator | no |
+| `spec/controllers/`, `spec/requests/`, `spec/helpers/`, `spec/routing/` | Web UI engine | yes |
+| `spec/tasks/` | Rake tasks | yes |
+| `spec/integration/` | Round trips, loader, file layouts, merge driver, query budget, schema versions | yes |
 
 `spec/spec_helper.rb` loads the gem without Rails. `spec/rails_helper.rb` boots a minimal Rails application, connects, and creates the schema versions table; a spec that requires it needs the database.
 
@@ -38,49 +59,24 @@ bundle exec rubocop
 | Change | Spec to add |
 |---|---|
 | New or changed generator output | `spec/generators/<name>_generator_spec.rb`: assert the exact SQL string |
-| Adapter query or capability flag | `spec/adapters/<db>_adapter_spec.rb`; keep the three adapters' `supports_*?` flags consistent |
-| PostgreSQL feature end to end | `spec/fixtures/postgresql_round_trip.sql` and `spec/integration/postgresql_round_trip_spec.rb` |
-| MySQL or SQLite behaviour | The adapter spec, plus a migration in `integration_mysql/` or `integration_sqlite/` so `bss:round_trip` covers it |
-| Section order, chunking, directory names | `spec/better_structure_sql/file_writer_spec.rb` and a load round-trip in `spec/integration/` |
-| Schema version storage, hashing, retention | `spec/better_structure_sql/schema_versions_spec.rb` or `spec/integration/` |
-| Web UI | `spec/controllers/better_structure_sql/`; include the access-control cases |
+| A database feature end to end | A fixture file that creates it. On PostgreSQL also a fingerprint file that sees it |
+| Section order | `spec/better_structure_sql/section_builder_spec.rb` and a fixture where the order matters |
+| File names, chunking | `spec/better_structure_sql/file_writer_spec.rb` |
+| Schema version storage, hashing, retention | `spec/better_structure_sql/schema_versions_spec.rb` |
+| Web UI | `spec/controllers/better_structure_sql/`; include the denied-access case |
 
 Rules:
 
-- Assert whole statements, not substrings, when the output format is the contract.
-- Determinism is a feature: dump twice and compare when ordering is involved.
-- Generated SQL must load back. Prefer a dump, load, dump round-trip over inspecting text.
+- Watch the spec fail before you fix the code.
+- Assert whole statements, not substrings.
+- Generated SQL must load back. Prefer a round trip to inspecting text.
 
-## Round trip
+More rules, for people and agents: [`spec/CLAUDE.md`](../spec/CLAUDE.md).
 
-The strongest check the project has: dump, load the dump into an empty database, dump again. The two dumps must be byte-identical and the database must report the same objects on both sides, which catches objects lost or altered identically in both dumps.
+## Speed
 
-| Database | Where | Compares |
-|---|---|---|
-| PostgreSQL | `spec/integration/postgresql_round_trip_spec.rb`, fixture `spec/fixtures/postgresql_round_trip.sql`. Part of `bin/check`; it drops and creates `<database>_round_trip_source` / `_round_trip_target` | Dumps, plus the catalogs |
-| MySQL, MariaDB | `bss:round_trip` in `integration_mysql/` ([`lib/tasks/round_trip.rake`](../integration_mysql/lib/tasks/round_trip.rake)) | Dumps, plus `SHOW CREATE` of every table, view, routine and trigger |
-| SQLite | `bss:round_trip` in `integration_sqlite/` ([`lib/tasks/round_trip.rake`](../integration_sqlite/lib/tasks/round_trip.rake)) | Dumps, plus `sqlite_master` |
-
-`bss:round_trip` dumps the migrated development database, purges the test database, loads the dump into it with `SchemaLoader` and dumps again. Output and, on failure, the files to diff are in `tmp/round_trip/`.
-
-```bash
-cd integration_sqlite && bundle exec rake db:create db:migrate bss:round_trip
-cd integration_mysql  && DB_ADAPTER=trilogy bin/rails db:create db:migrate bss:round_trip   # DB_ADAPTER: mysql2 (default) or trilogy
-ROUND_TRIP_LAYOUT=multi_file bin/rails bss:round_trip                                      # directory layout instead of a single file
-```
-
-The MySQL app reads `DB_HOST`, `DB_PORT`, `DB_USERNAME` and `DB_PASSWORD` (see its `config/database.yml`).
-
-## Integration apps
-
-| App | Database | Use |
-|---|---|---|
-| `integration/` | PostgreSQL | `bin/dev` boots it; exercises every PostgreSQL feature and the web UI. CI migrates it from scratch, loads the dump into an empty database and dumps again |
-| `integration_mysql/` | MySQL, MariaDB | The same migrate / load / dump cycle through `rails db:schema:load`, then `bss:round_trip` in both layouts |
-| `integration_sqlite/` | SQLite | Migrate, dump, then `bss:round_trip` in both layouts |
-
-They are separate Rails applications with their own `Gemfile`; they are not part of `bin/check`.
+`bin/bench` measures dump and load of a synthetic schema on PostgreSQL and SQLite: seconds, queries and allocated objects per phase, and peak memory. `spec/integration/query_budget_spec.rb` fails when the number of queries of a dump grows with the schema.
 
 ## CI
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) is the source of truth for the versions tested. Besides rubocop and the spec suite, it runs all three integration apps (`integration-postgresql`, `integration-mysql`, `integration-sqlite`); the database servers and MySQL drivers each one runs against are the matrix of its job.
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) is the source of truth for the versions tested. It runs the spec suite and all three integration apps, and builds and installs the gem: a pull request on a selection of the servers, a push to `main` on every supported one. The jobs are described in [`.github/CLAUDE.md`](../.github/CLAUDE.md).

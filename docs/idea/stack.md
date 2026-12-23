@@ -19,8 +19,8 @@
   integration apps, the package build and workflow lint.
 - **Local database:** `bin/setup` starts PostgreSQL in a Docker container, or uses
   `DATABASE_URL`.
-- **Docs site:** React, React Router and esbuild in `site/`, with ESLint and Vitest; Node from
-  `site/.nvmrc`.
+- **Docs site:** static pages in `site/`, written in Markdown, rendered with React and esbuild at
+  build time; ESLint and Vitest; Node from `site/.nvmrc`.
 
 Exact versions are in `Gemfile.lock` and `site/package-lock.json`; Dependabot keeps them current
 (`.github/dependabot.yml`).
