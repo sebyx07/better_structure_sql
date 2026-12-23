@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    better_structure_sql (0.3.1)
+    better_structure_sql (0.4.0)
       pg (>= 1.0)
       rails (>= 7.1)
       rubyzip (>= 2.1.0)

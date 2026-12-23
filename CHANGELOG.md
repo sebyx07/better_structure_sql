@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+### Changed
+
+### Fixed
+
+## [0.4.0] - 2026-12-23
+
 Dumps contain much of what earlier versions left out without saying so, and `rails db:schema:doctor` names most of what is still left out ([the full list](https://github.com/sebyx07/better_structure_sql/blob/main/docs/known-limits.md)). A PostgreSQL dump of plain tables, indexes and foreign keys changes by one line break at the end of the file.
 
 ### Upgrading
