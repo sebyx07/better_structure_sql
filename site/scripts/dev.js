@@ -1,31 +1,48 @@
-import * as esbuild from 'esbuild';
-import { readFileSync, writeFileSync, mkdirSync } from 'fs';
-import { sharedOptions } from './esbuild.shared.js';
+import { createServer } from 'node:http';
+import { existsSync, readFileSync, watch } from 'node:fs';
+import { extname, join, normalize } from 'node:path';
+import { BASE } from '../src/site.js';
+import { build } from './build.js';
 
 const PORT = 3000;
+const TYPES = {
+  '.css': 'text/css',
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript',
+  '.json': 'application/json',
+  '.md': 'text/markdown; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.txt': 'text/plain; charset=utf-8',
+  '.woff2': 'font/woff2',
+};
 
-// Ensure public/dist exists
-mkdirSync('public/dist', { recursive: true });
+// Serves dist/ the way GitHub Pages does: under the base path, 404.html for anything unknown
+function respond(request, response) {
+  const { pathname } = new URL(request.url, 'http://localhost');
+  if (pathname === '/') return response.writeHead(302, { location: `${BASE}/` }).end();
 
-// The template links assets under the GitHub Pages base path; the dev server serves from /
-const html = readFileSync('public/index.template.html', 'utf8')
-  .replaceAll('/better_structure_sql/', '/')
-  .replace('</head>', '  <link rel="stylesheet" href="/dist/main.css">\n  </head>')
-  .replace('</body>', '  <script type="module" src="/dist/main.js"></script>\n  </body>');
+  const relative = normalize(pathname).replace(BASE, '');
+  const file = join('dist', relative.endsWith('/') ? `${relative}index.html` : relative);
+  const found = pathname.startsWith(`${BASE}/`) && extname(file) && existsSync(file);
+  const served = found ? file : 'dist/404.html';
+  response.writeHead(found ? 200 : 404, { 'content-type': TYPES[extname(served)] ?? '' });
+  return response.end(readFileSync(served));
+}
 
-// Write as index.html so localhost:3000 works
-writeFileSync('public/index.html', html);
+let rebuild;
+function scheduleBuild() {
+  clearTimeout(rebuild);
+  rebuild = setTimeout(() => {
+    build().then(
+      () => console.log('Rebuilt'),
+      (error) => console.error(error.message),
+    );
+  }, 100);
+}
 
-const ctx = await esbuild.context({
-  ...sharedOptions,
-  outdir: 'public/dist',
-  sourcemap: true,
-  define: { ...sharedOptions.define, 'process.env.NODE_ENV': '"development"' },
+await build();
+['src', 'public'].forEach((dir) => watch(dir, { recursive: true }, scheduleBuild));
+createServer(respond).listen(PORT, '127.0.0.1', () => {
+  console.log(`http://127.0.0.1:${PORT}${BASE}/ (rebuilds on change, reload the page yourself)`);
 });
-
-await ctx.watch();
-
-const { hosts, port } = await ctx.serve({ servedir: 'public', port: PORT });
-
-console.log(`Dev server running at http://${hosts[0]}:${port}`);
-console.log('Watch mode enabled - changes will rebuild automatically');

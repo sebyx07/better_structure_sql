@@ -8,9 +8,10 @@ Requirements: the Ruby in `.ruby-version` (mise or rbenv), and either Docker or 
 
 ```bash
 bin/setup                  # Ruby, gems, PostgreSQL, test database; safe to rerun
-bin/check                  # the gate: rubocop + full rspec, the same commands CI runs
+bin/check                  # the gate: repo guards, rubocop, full rspec; CI runs it too, and more
 bin/check fast             # inner loop: rubocop on changed files + specs that need no database
 bin/check files <path>...  # only the named files
+bin/bench                  # measure dump and load of a synthetic schema
 bin/dev                    # integration app with the web UI on http://127.0.0.1:3000
 bin/stop                   # stop what bin/dev and bin/setup started
 ```
@@ -21,13 +22,14 @@ Exit code 75 from any script means the environment is missing something, not tha
 
 | Path | What |
 |---|---|
-| `lib/better_structure_sql/adapters/` | One adapter per database: introspection queries and capability flags |
+| `lib/better_structure_sql/adapters/` | One adapter per database, one module per object type: catalog queries and capability flags |
 | `lib/better_structure_sql/generators/` | One SQL generator per object type |
-| `lib/better_structure_sql/dumper.rb` | Orchestration and section order |
-| `lib/better_structure_sql/file_writer.rb`, `schema_loader.rb` | Multi-file write and load |
+| `lib/better_structure_sql/section_builder.rb` | What a dump contains, and in which order |
+| `lib/better_structure_sql/dumper.rb`, `file_writer.rb`, `schema_loader.rb` | Writing and loading: one file or a directory |
+| `lib/better_structure_sql/schema_diff.rb`, `schema_merge.rb`, `doctor.rb` | `db:schema:verify` and `diff`, the git merge driver, `db:schema:doctor` |
 | `lib/better_structure_sql/schema_versions.rb`, `schema_version.rb` | Stored versions |
 | `app/`, `config/routes.rb`, `lib/better_structure_sql/engine.rb` | Web UI engine |
-| `lib/tasks/better_structure_sql.rake` | Rake tasks |
+| `lib/tasks/`, `lib/better_structure_sql/tasks.rb`, `schema_diff/tasks.rb` | Rake tasks |
 | `spec/` | RSpec suite |
 | `integration/`, `integration_mysql/`, `integration_sqlite/` | Rails apps per database; not packaged in the gem |
 | `site/` | Docs site (React), deployed to GitHub Pages |
@@ -37,13 +39,14 @@ Rules for agents and the full code map: [CLAUDE.md](CLAUDE.md). Internals: [docs
 ## Pull requests
 
 1. Branch from `main`; keep the pull request focused on one change.
-2. Add or adjust specs for every behaviour change. An adapter change needs specs for that adapter.
+2. Add or adjust specs for every behaviour change. An object type the dump learns also goes into the round-trip fixtures: [docs/testing.md](docs/testing.md#round-trip).
 3. Keep dumps deterministic: order every introspected list, no timestamps or server versions in output.
 4. Generated SQL must load back into the database that produced it.
-5. Pass identifiers and values to introspection queries through `connection.quote` / `quote_table_name`, never raw interpolation.
+5. Pass values to catalog queries through `connection.quote`, and names into generated SQL through `quote_identifier` of `Generators::Base`. No raw interpolation.
 6. Add a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for user-visible changes.
 7. Update [README.md](README.md), `docs/` and [llms.txt](llms.txt) when options, tasks or output change.
-8. Run `bin/check` before marking the pull request ready.
+8. A dump that changes for existing users: say what the diff contains in [docs/upgrading.md](docs/upgrading.md).
+9. Run `bin/check` before marking the pull request ready.
 
 The pull request template carries this checklist.
 

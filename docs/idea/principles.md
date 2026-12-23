@@ -1,6 +1,6 @@
 # Principles
 
-The product's promises are the invariants in `CLAUDE.md` § Invariants; this page says why they
+The product's promises are the list in `CLAUDE.md` § Non-negotiables; this page says why they
 exist, and does not restate them.
 
 - **The dump is a file people commit.** It is reviewed in pull requests and diffed for years, so

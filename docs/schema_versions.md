@@ -1,6 +1,6 @@
 # Schema versions
 
-Snapshots of the dumped schema, stored in the application database. One row per distinct schema: storing an unchanged schema is a no-op.
+Snapshots of the dumped schema, stored in the application database: what the schema was at every deploy, readable without access to production. Storing an unchanged schema does nothing. Optional, off by default.
 
 ## Setup
 
@@ -12,8 +12,10 @@ BetterStructureSql.configure do |config|
 end
 ```
 
+The versions need a table. In a new installation `rails generate better_structure_sql:install --schema-versions` does both steps; otherwise:
+
 ```bash
-rails generate better_structure_sql:migration   # skipped if better_structure_sql:install already created it
+rails generate better_structure_sql:migration
 rails db:migrate
 ```
 
@@ -47,24 +49,44 @@ rails db:schema:store
 
 1. Read the file, or concatenate the directory (`_header.sql`, then each numbered directory's `.sql` files, sorted). `_manifest.json` is not part of the hash.
 2. Compute the MD5 of that content.
-3. If it equals the latest version's `content_hash`: print "No schema changes detected" and stop. Nothing is written, nothing is cleaned up.
-4. Otherwise insert a row. Multi-file mode also stores a ZIP of the directory.
+3. If it equals the latest version's `content_hash`, both are a file or both a directory, and that version could be restored (its text still has this hash, its ZIP holds the same files): print "No schema changes detected" and stop. Nothing is written, nothing is cleaned up.
+4. Otherwise insert a row. Multi-file mode also stores a ZIP of the directory. The row is read back: if a restore would refuse it, nothing is stored and the task fails.
 5. Delete the oldest versions beyond `schema_versions_limit`.
 
 The file or directory on disk is never modified.
 
-Deduplication compares against the latest version only: reverting to an older schema stores a new row.
+Deduplication compares against the latest version only: reverting to an older schema stores a new row. Several servers may store at the same time during a deploy; they store one version, not one each. While one stores, the others wait: if you call `store_current` in a transaction of your own, until that has ended. On PostgreSQL a transaction of yours must be `READ COMMITTED`, the default; others cannot see what was stored since they began, and are refused. On SQLite a transaction of yours that has already read fails with "database is locked" if another process has written since: store before you read. Two exceptions, on MySQL and MariaDB: the very first version of an application can be stored twice, or one of two transactions storing it fails with a deadlock; and MariaDB refuses to store in a transaction that has read the versions before another process stored one ("Record has changed since last read").
 
 `Dumper#dump` with `store_version: true` (the default when `enable_schema_versions` is on and no argument is given) dumps and stores in one call. It raises if storing fails, for example when the versions table has not been migrated. The `db:schema:dump_better` task passes `store_version: false`.
 
 ## Listing and cleanup
 
 ```bash
-rails db:schema:versions   # id, format, mode, files, database version, first 8 hash characters, created, size
-rails db:schema:cleanup    # delete versions beyond schema_versions_limit
+rails db:schema:versions                # id, format, mode, files, database version, hash, created, size
+rails db:schema:versions FORMAT=json    # the same as a JSON array
+rails db:schema:cleanup                 # delete versions beyond schema_versions_limit
 ```
 
-Cleanup runs automatically after every store that creates a row.
+Cleanup runs by itself after every store that creates a row.
+
+## Comparing versions
+
+```bash
+rails db:schema:diff                    # the two latest SQL versions
+rails "db:schema:diff[3,5]"             # version 3 to version 5
+rails "db:schema:diff[3]"               # version 3 to the database
+```
+
+The output lists objects, not lines: what was added, removed or changed, with [labels](guides/drift-check.md#labels-on-a-change) on changes that lose data or open access. Exit status: 0 the same, 1 different, 2 could not compare. The quotes keep the shell from reading the brackets.
+
+## History of one object
+
+```bash
+rails "db:schema:history[users]"        # any object named users
+rails "db:schema:history[users,table]"  # only the table
+```
+
+Lists the versions in which the object was added, changed or removed, newest first. A routine is named without its arguments, an index without its table. When the oldest stored version already has the object, the task says so.
 
 ## Restoring
 
@@ -75,9 +97,9 @@ CONFIRM=1 VERSION_ID=5 rails db:schema:restore
 
 Restore **replaces** the schema of the current database with the stored version:
 
-1. Read the version, and write it to a temporary directory (extracting the ZIP for multi-file versions).
-2. Purge the database: every table and all data are dropped, the `better_structure_sql_schema_versions` table and its stored versions included.
-3. Load the version with `SchemaLoader`.
+1. Check the stored text against its hash and, for a multi-file version, its ZIP against the text. If either is damaged, or a multi-file version has no ZIP, it stops here, and nothing was changed. The same goes for a multi-file version of 0.3.1 or earlier in which a file does not end its last statement with `;`: its text does not tell where that file ended, so nothing can confirm the ZIP. The message says how to use the text instead. `SchemaVersions.restore` also refuses to run in an open transaction: it reconnects, which would roll that back.
+2. Purge the database (on PostgreSQL the role needs `CREATEDB`, which is checked first): every table and all data are dropped, the `better_structure_sql_schema_versions` table and its stored versions included.
+3. Load the version with `SchemaLoader`: the text, or for a multi-file version the files of its ZIP.
 4. Record the environment and the schema checksum (`schema_sha1`) in `ar_internal_metadata`, as Rails' own schema load does.
 
 Safeguards:
@@ -95,7 +117,7 @@ It works for `sql` and `rb` versions on every supported database.
 
 | Method | Returns |
 |---|---|
-| `store_current(connection = ActiveRecord::Base.connection, config: BetterStructureSql.configuration)` | `StoreResult`. Raises `SchemaVersionError` when nothing is on disk at `output_path`. Never modifies the file or directory |
+| `store_current(connection = BetterStructureSql.connection, config: BetterStructureSql.configuration)` | `StoreResult`. Raises `SchemaVersionError` when nothing is on disk at `output_path`. Never modifies the file or directory |
 | `store(content:, content_hash:, format_type:, pg_version:, output_mode: 'single_file', zip_archive: nil, file_count: nil)` | `SchemaVersion`. No deduplication, no cleanup |
 | `latest` | Newest `SchemaVersion` or `nil` |
 | `all_versions` | Array, newest first |
@@ -106,10 +128,10 @@ It works for `sql` and `rb` versions on every supported database.
 | `latest_hash` | Hash of the newest version or `nil` |
 | `hash_exists?(hash)` | Boolean |
 | `find_by_hash(hash)` | Newest `SchemaVersion` with that hash, or `nil` |
-| `cleanup!` | Number of versions deleted |
+| `cleanup!(config: BetterStructureSql.configuration)` | Number of versions deleted |
 | `restore(version, db_config: ActiveRecord::Base.connection_db_config)` | Nothing. Purges the database, loads the version, records the environment and `schema_sha1`. No confirmation and no protected-environment check: those belong to the rake task |
 
-Query methods return `nil`, `[]` or `0` when the table does not exist; `store` and `store_current` raise.
+Query methods return `nil`, `[]`, `0` or `false` when the table does not exist; `store` and `store_current` raise.
 
 `BetterStructureSql::StoreResult`: `stored?`, `skipped?`, `version`, `version_id`, `hash`, `total_count`.
 
@@ -132,17 +154,25 @@ BetterStructureSql::SchemaVersions.store(
   content: content,
   content_hash: BetterStructureSql::SchemaVersions.calculate_hash(content),
   format_type: 'sql',
-  pg_version: BetterStructureSql::PgVersion.detect
+  pg_version: BetterStructureSql::DatabaseVersion.detect
 )
 ```
 
-Diff two versions:
+Compare two versions:
 
 ```ruby
-a, b = BetterStructureSql::SchemaVersions.find(3), BetterStructureSql::SchemaVersions.find(5)
-File.write('tmp/a.sql', a.content)
-File.write('tmp/b.sql', b.content)
-system('diff', '-u', 'tmp/a.sql', 'tmp/b.sql')
+old, new = [3, 5].map { |id| BetterStructureSql::SchemaVersions.find(id).content }
+diff = BetterStructureSql::SchemaDiff.new(old, new, dialect: :postgresql)
+puts diff
+diff.changes.select(&:destructive?).map(&:name)
+```
+
+Follow one object:
+
+```ruby
+BetterStructureSql::SchemaHistory.new('users').entries.each do |entry|
+  puts "#{entry.created_at} version #{entry.version_id}: #{entry.change.action}"
+end
 ```
 
 ## schema.rb
@@ -151,10 +181,10 @@ With `config.output_path = 'db/schema.rb'` the gem does not dump (Rails writes `
 
 ## Browsing
 
-Mount the engine to list, view and download versions in a browser: [features/web-ui.md](features/web-ui.md).
+Mount the engine to list, view, compare and download versions in a browser: [features/web-ui.md](features/web-ui.md).
 
 ## Sizing
 
 - Each version stores the full schema text, and multi-file versions also store a ZIP. Keep `schema_versions_limit` low for large schemas.
-- `ZipGenerator.extract_to_directory` raises `ZipError` for an entry that resolves outside the target directory or when the limits are exceeded; it overwrites existing files.
-- ZIP limits (file count, uncompressed size) are constants in [`zip_generator.rb`](../lib/better_structure_sql/zip_generator.rb).
+- A ZIP holds at most 65,534 files, 800 MB uncompressed. A one-file-per-object dump with more objects cannot be stored; use `file_layout = :chunked`.
+- On MySQL and MariaDB a versions table created before 0.4.0 holds 64 KB per version. Widen it: [Upgrading](upgrading.md#versions-table-on-mysql-and-mariadb).

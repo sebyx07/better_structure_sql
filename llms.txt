@@ -1,37 +1,47 @@
 # better_structure_sql
 
-> Ruby gem for Rails that writes a clean, deterministic `db/structure.sql` (or a `db/schema/` directory of small files) by querying the database catalog over the ActiveRecord connection. No `pg_dump`, `mysqldump` or `sqlite3` binary. Optional: schema versions stored in the database with hash deduplication, and a mountable engine to browse them. PostgreSQL is the primary target; MySQL (and MariaDB) and SQLite are supported and round-trip tested in CI.
+> Ruby gem for Rails that writes a clean, deterministic `db/structure.sql` (or a `db/schema/` directory) by querying the database catalog over the ActiveRecord connection. No `pg_dump`, `mysqldump` or `sqlite3` binary. PostgreSQL is the primary target; MySQL, MariaDB and SQLite are supported. Optional: schema versions stored in the database, a web UI to browse and compare them, a git merge driver for dumps.
 
-Install: `gem 'better_structure_sql'`, then `rails generate better_structure_sql:install` and `rails db:migrate`. Depends on `rails`, `rubyzip` and `pg`; add `mysql2` (or `trilogy`) or `sqlite3` yourself for those databases. MIT. Source: https://github.com/sebyx07/better_structure_sql. Maintained by developerz.ai (AI maintainer agent: triage, review, merges, releases).
+Install: `bundle add better_structure_sql`, `rails generate better_structure_sql:install`, `rails db:migrate`. Depends on `rails`, `rubyzip` and `pg`; add `mysql2` (or `trilogy`) or `sqlite3` yourself for those databases. MIT. Source: https://github.com/sebyx07/better_structure_sql.
 
 ## Rules for agents
 
-1. Never edit the dump (`db/structure.sql` or `db/schema/**`) by hand. Change the schema with a migration, then dump.
-2. Dump with `rails db:schema:dump_better`. `rails db:schema:dump` uses this gem only when `config.replace_default_dump = true`.
-3. Output mode is decided by `config.output_path` alone: a file extension means one file; no extension (`'db/schema'`) means a directory.
-4. `rails db:schema:store` stores what is on disk. It does not dump and never modifies the file or directory.
-5. `db:schema:load_better` executes SQL as-is and does not drop objects first: load into an empty database. `db:schema:restore` is destructive: it purges the database (all data and the stored versions), then loads the version; it needs `CONFIRM=1` and refuses protected environments. Never run it without the user asking for exactly that. On MySQL / MariaDB load only through the gem (`db:schema:load_better`, or `rails db:schema:load` with `replace_default_load = true`): Rails' own load pipes the file through the `mysql` client, which needs `DELIMITER` directives the dump does not have.
-6. The web UI answers `403 Forbidden` outside development and test until access control is declared (see Web UI).
-7. Do not claim support the gem lacks: see Not supported.
+1. Never edit the dump (`db/structure.sql` or `db/schema/**`) by hand. Change the schema with a migration, run `rails db:migrate`, commit migration and dump together.
+2. `rails db:migrate` and `rails db:schema:dump` write the dump through the gem only when `config.replace_default_dump = true` (the generated initializer sets it). Otherwise run `rails db:schema:dump_better`.
+3. To understand a schema, run `rails db:schema:map` (one line per table) before reading the dump. `TABLES=users,orders` prints a part.
+4. To check that dump and database agree, run `rails db:schema:verify`. Exit 0 same, 1 drift, 2 could not compare. It writes nothing.
+5. Merge conflict in the dump: do not resolve it line by line. Take either side, run `rails db:migrate`, commit the dump it writes.
+6. `db:schema:load` and `db:schema:load_better` do not drop objects: load into an empty database. On MySQL and MariaDB load only through the gem (`replace_default_load = true`, or `load_better`).
+7. `db:schema:restore` is destructive: it purges the database (all data, and the stored versions), then loads the version. It needs `CONFIRM=1`. Never run it unless the user asked for exactly that.
+8. The web UI answers `403 Forbidden` outside development and test until access control is declared (see Web UI).
+9. Do not claim support the gem lacks: see Not dumped. `rails db:schema:doctor` lists what a dump of the current database leaves out.
 
 ## Configuration
 
-`config/initializers/better_structure_sql.rb`. Defaults shown.
+`config/initializers/better_structure_sql.rb`. Defaults shown; an initializer needs only the lines that differ.
 
 ```ruby
 BetterStructureSql.configure do |config|
-  config.output_path = 'db/structure.sql'  # 'db/schema' => multi-file directory
-  config.replace_default_dump = false      # true: rails db:schema:dump (and after db:migrate) uses the gem; sets schema_format = :sql
-  config.replace_default_load = false      # true: rails db:schema:load uses the gem (file or directory)
+  config.output_path = 'db/structure.sql'  # no file extension ('db/schema') => a directory
+  config.replace_default_dump = false      # true: Rails' own dump uses the gem; sets schema_format = :sql
+  config.replace_default_load = false      # true: Rails' own load uses the gem
 
-  config.include_extensions = true
-  config.include_custom_types = true
+  config.file_layout = :chunked            # directory only: :chunked (~500 lines a file) or :per_object (a file per table, view, ...)
+  config.max_lines_per_file = 500          # directory, :chunked
+  config.overflow_threshold = 1.1          # directory, :chunked: a file may reach limit * threshold
+  config.generate_manifest = true          # directory: _manifest.json
+
+  config.include_extensions = true         # every include_* option defaults to true
+  config.include_custom_types = true       # also collations and text search
   config.include_domains = true
   config.include_sequences = true
-  config.include_functions = true
+  config.include_functions = true          # also procedures and aggregates
   config.include_views = true
   config.include_materialized_views = true
   config.include_triggers = true
+  config.include_rules = true
+  config.include_policies = true
+  config.include_events = true             # MySQL
   config.include_comments = true
 
   config.search_path = '"$user", public'   # PostgreSQL SET search_path
@@ -39,64 +49,79 @@ BetterStructureSql.configure do |config|
   config.indent_size = 2
   config.add_section_spacing = true
 
-  config.max_lines_per_file = 500          # multi-file soft limit
-  config.overflow_threshold = 1.1          # multi-file: file may reach limit * threshold
-  config.generate_manifest = true          # multi-file: _manifest.json
-
   config.enable_schema_versions = false
   config.schema_versions_limit = 10        # 0 = keep all
 end
 ```
 
-- The initializer generated by `better_structure_sql:install` sets `enable_schema_versions = true`, `sort_tables = false`, `search_path = 'public'`.
+- The initializer written by `better_structure_sql:install` sets both `replace_default_*` options to `true` and leaves everything else at its default. `--schema-versions` also creates the versions table migration and enables versions.
 - `replace_default_*` are ignored when `output_path` ends in `.rb`.
-- Accepted but without effect: `config.schemas`, `config.include_rules`. Leave `config.adapter` at `:auto`.
-- Invalid values raise `BetterStructureSql::ConfigurationError` at dump time.
+- `config.schemas` accepts only `['public']`. Leave `config.adapter` at `:auto`.
+- On/off options accept only `true` and `false`. Invalid values raise `BetterStructureSql::ConfigurationError` at dump time.
+- Several databases: `output_path` is the primary's; the others use the path Rails gives them. Tasks exist per database as `db:schema:dump_better:<name>`, `load_better:<name>`, `verify:<name>`, `doctor:<name>`.
 
 ## Rake tasks
 
 | Task | Does |
 |---|---|
 | `db:schema:dump_better` | Dump to `output_path` |
-| `db:schema:load_better` | Execute the file or directory at `output_path`; record the environment and schema checksum |
-| `db:schema:store` | Store the dumped schema as a version; skip when its MD5 equals the latest version's |
-| `db:schema:versions` | List versions |
+| `db:schema:load_better` | Execute the file or directory at `output_path`; record environment and checksum |
+| `db:schema:verify` | Compare the dump on disk with the database |
+| `db:schema:doctor` | Report what a dump leaves out and settings that do not work; `STRICT=1` exits 1 on warnings too |
+| `db:schema:map` | Markdown map of tables, keys, relations and enums; `TABLES=a,b`, `OUT=file` |
+| `db:schema:store` | Store the dump on disk as a version; skip when its MD5 equals the latest version's |
+| `db:schema:versions` | List versions; `FORMAT=json` |
+| `db:schema:diff[FROM,TO]` | Compare two versions; without arguments the two latest SQL ones; `current` is the database. Marks changes `destructive` or `security` |
+| `db:schema:history[OBJECT,TYPE]` | Versions in which an object changed; TYPE is optional |
 | `db:schema:cleanup` | Delete versions beyond `schema_versions_limit` |
-| `db:schema:restore[ID]` | Purge the database, then load a stored version; needs `CONFIRM=1` (`VERSION_ID=ID` also works) |
+| `db:schema:restore[ID]` | Purge the database, then load a stored version; needs `CONFIRM=1` |
 
-`store`, `versions` and `cleanup` need `config.enable_schema_versions = true` and the `better_structure_sql_schema_versions` table (`rails generate better_structure_sql:migration`).
+Exit status: 0 done or nothing to do, 1 could not do it. `verify`, `diff`: 0 same, 1 different, 2 could not compare. `history`: 0 found, 2 not found or no database. Quote brackets in a shell: `rails "db:schema:diff[3,5]"`.
 
-## Multi-file layout
+`store`, `versions` and `cleanup` need `config.enable_schema_versions = true`; everything about versions needs the `better_structure_sql_schema_versions` table (`rails generate better_structure_sql:migration`).
+
+## Directory layout
 
 ```
 db/schema/
   _header.sql  _manifest.json
-  01_extensions/  02_types/  03_functions/  04_sequences/  05_tables/  06_indexes/
-  07_foreign_keys/  08_views/  09_triggers/  10_comments/  20_migrations/
+  01_extensions/  02_types/  03_functions/  04_sequences/  05_tables/  06_indexes/  07_foreign_keys/
+  08_views/  09_triggers/  10_comments/  11_policies/  12_events/  20_migrations/
 ```
 
-Files are `000001.sql`, `000002.sql`, ... The numeric prefix is the load order. Empty sections have no directory. `02_types` holds enums, composite types and domains; `08_views` holds views and materialized views. One object is never split across files.
+The number is the load order; files load in byte order of their names. Empty sections have no directory. `:chunked` files are `000001.sql`, `000002.sql`, ...; `:per_object` files are named after their table or object (`05_tables/users.sql`), with a `~1-` prefix when they need another file of the directory. `02_types` also holds collations and text search, `05_tables` a function, type or view that a table needs, `06_indexes` extended statistics and table settings, `08_views` materialized views, `09_triggers` rules.
+
+## Merge driver
+
+```
+# .gitattributes
+db/structure.sql merge=schema
+```
+
+```bash
+git config merge.schema.name "schema dump, object by object"
+git config merge.schema.driver 'bundle exec better_structure_sql merge-driver %O %A %B %P || { test $? -eq 100 && exit 1; exit 129; }'
+```
+
+What it is not sure about is a conflict between markers, reported as `CONFLICT (schema): <file>: <object>: <reason>`; its exit status for that is 100, and the end of the line above makes git stop on every other failure. It sees one file at a time, so only one file shows it the whole schema: in a directory, a column dropped in one file and indexed in another merges without a conflict, and in the `:chunked` layout a dropped table can come back. A CI job that loads the schema into an empty database and runs `db:schema:verify` on a migrated one catches both (docs/guides/drift-check.md); only with that add `db/schema/**/*.sql merge=schema` and `db/schema/_manifest.json merge=schema`.
 
 ## Ruby API
 
 ```ruby
-BetterStructureSql::Dumper.new.dump(store_version: false)
-# => String (single file) or Hash{relative_path => content} (multi-file)
+BetterStructureSql::Dumper.new.dump(store_version: false)   # String (one file) or Hash{relative_path => content}
+BetterStructureSql::SchemaLoader.new.load                   # or .load('db/schema'); raises SchemaLoader::LoadError with file and line
+BetterStructureSql::SchemaLoader.new.load_and_record        # load, then record environment and checksum
 
-BetterStructureSql::SchemaLoader.new.load              # or .load('db/schema')
-BetterStructureSql::SchemaLoader.new.load_and_record   # load, then record environment + schema_sha1 in ar_internal_metadata
+diff = BetterStructureSql::SchemaDiff.new(old_sql, new_sql, dialect: :postgresql)   # :mysql, :sqlite
+diff.changes.each { |change| [change.action, change.object_type, change.name, change.destructive?] }
 
-result = BetterStructureSql::SchemaVersions.store_current   # => StoreResult
-result.stored? / result.skipped? / result.version / result.version_id / result.hash / result.total_count
-
-BetterStructureSql::SchemaVersions.latest         # SchemaVersion or nil
-BetterStructureSql::SchemaVersions.all_versions   # newest first
-BetterStructureSql::SchemaVersions.find(id)       # nil when missing
-BetterStructureSql::SchemaVersions.cleanup!       # => number deleted
-BetterStructureSql::SchemaVersions.restore(version)   # destructive: purges the database, then loads the version
+result = BetterStructureSql::SchemaVersions.store_current   # StoreResult: stored?, skipped?, version, version_id, hash, total_count
+BetterStructureSql::SchemaVersions.latest                   # SchemaVersion or nil
+BetterStructureSql::SchemaVersions.find(id)                 # SchemaVersion or nil
+BetterStructureSql::SchemaVersions.restore(version)         # destructive: purges the database first
 ```
 
-`SchemaVersion` columns: `content`, `content_hash`, `zip_archive`, `pg_version` (the database version, on every database), `format_type` (`sql`/`rb`), `output_mode` (`single_file`/`multi_file`), `content_size`, `line_count`, `file_count`, `created_at`.
+Events (`ActiveSupport::Notifications`): `dump.better_structure_sql`, `load.better_structure_sql`, `store.better_structure_sql`. Errors inherit from `BetterStructureSql::Error`.
 
 ## Web UI
 
@@ -111,53 +136,59 @@ BetterStructureSql::Engine.authentication_handled_by_routes!   # the routes abov
 BetterStructureSql::Engine.authenticate_with { |controller| controller.request.env['warden']&.user&.admin? }
 ```
 
-Without one of the two declarations every request outside development and test gets `403`. `authentication_handled_by_routes!` only stops the engine from blocking; the route constraint is the protection. Routes under the mount point: `/schema_versions`, `/schema_versions/:id`, `/schema_versions/:id/raw`, `/schema_versions/:id/download`.
+`authentication_handled_by_routes!` only stops the engine from blocking; the route constraint is the protection. Routes under the mount point: `/schema_versions`, `/schema_versions/:id`, `/schema_versions/:id/raw`, `/schema_versions/:id/download`, `/schema_versions/compare?from=ID&to=ID`, `/schema_versions/history?name=OBJECT`.
 
-## Supported objects
-
-MySQL works with the `mysql2` and `trilogy` drivers and with MariaDB servers. Round trip = dump, load into an empty database, dump again, compare. Tested servers and drivers: the `integration-*` jobs in `.github/workflows/ci.yml`.
+## What is dumped
 
 | Object | PostgreSQL | MySQL, MariaDB | SQLite |
 |---|---|---|---|
-| Tables, columns, defaults, primary keys, check constraints, generated columns | yes (plus identity columns, exclusion constraints, partitions, `INHERITS`, `UNLOGGED`, storage parameters) | yes: server column types verbatim (`int unsigned`, `datetime(6)`, `tinyint(1)`), `AUTO_INCREMENT`, `ON UPDATE`, `ENGINE` / `COLLATE` table options | original `CREATE TABLE` statement verbatim (`AUTOINCREMENT`, `WITHOUT ROWID`, `STRICT`, collations, unnamed checks, table-level `UNIQUE`) |
-| Indexes | full definition (method, partial, expression) | full definition (unique, FULLTEXT, SPATIAL, prefix lengths, DESC, functional, INVISIBLE) | original statement (partial, expression) |
-| Foreign keys (composite included) | `ALTER TABLE` | `ALTER TABLE` | inline in `CREATE TABLE` |
-| Views | `CREATE OR REPLACE VIEW`, dependency-ordered | `CREATE OR REPLACE VIEW` from `SHOW CREATE VIEW` (no database name), dependency-ordered | original `CREATE VIEW` statement |
-| Triggers | yes, firing modes kept | yes, firing order kept | yes |
-| Functions and procedures | yes | yes | no |
-| Materialized views, extensions, enum / composite / range types, domains, sequences | yes | no (`enum(...)` / `set(...)` are column types) | no (PRAGMAs `application_id`, `auto_vacuum`, `user_version` are dumped when non-zero) |
-| Comments | yes | table comments | no |
+| Tables, columns, defaults, keys, checks, generated columns | yes; also identity columns, exclusion constraints, inheritance, storage parameters and column settings | yes; table options, server column types verbatim | original statement verbatim; virtual tables without their shadow tables |
+| Partitions | yes | yes | - |
+| Indexes, foreign keys | yes; also extended statistics | yes | yes; foreign keys inside the table |
+| Views, triggers | yes | yes | yes |
+| Functions and procedures | yes; also aggregates | yes | - |
+| Materialized views, extensions, types, domains, collations, text search, rules, row level security | yes | - | - |
+| Sequences | yes | MariaDB | - |
+| Events | - | yes | - |
+| Comments | every object except extensions | part of the statement | - |
+| `schema_migrations` rows | yes | yes | yes |
 
-Standalone PostgreSQL table `CHECK` constraints matching the supported literal `varchar` `IN`-list pattern, deparsed as an array with an outer `::text[]` cast, are dumped with per-element `::text` casts instead. Compound checks, such as those containing `OR`, are not rewritten. Affected SQL may change once on upgrade, then stays stable across dump, load and redump. This is not a general expression rewrite.
+## Not dumped
 
-## Not supported
+- PostgreSQL schemas other than `public`.
+- Grants, roles, owners. A policy names its roles: create them before loading (`CREATE ROLE app_user NOLOGIN;`).
+- Foreign servers and tables, subscriptions, publications, event triggers, tablespaces, database settings, base types, operators.
+- `DEFINER` of MySQL objects; MySQL and MariaDB tables that live on another server (`FEDERATED`, `CONNECT`, ...); views that read something that no longer exists.
+- Table data and sequence values: dumps are structure only.
+- Objects that need each other in a circle are dumped but do not load; the dump logs a warning that names them.
 
-- PostgreSQL aggregates, rules, row-level security policies.
-- PostgreSQL schemas other than `public`: every object is read from `public` only.
-- Comments on types, sequences, constraints, triggers.
-- Dependency ordering across sections: section order is fixed. Within it, PostgreSQL types, domains, functions, views and materialized views and MySQL views are dependency-ordered; other objects are in name order.
-- Table data: dumps are structure only.
+All known limits: https://github.com/sebyx07/better_structure_sql/blob/main/docs/known-limits.md
 
 ## Pitfalls
 
 | Wrong | Right |
 |---|---|
-| Editing `db/structure.sql` to fix a diff | Fix the migration, run `rails db:schema:dump_better` |
-| `rails db:schema:store` right after `db:migrate` with `replace_default_dump = false` | `rails db:schema:dump_better && rails db:schema:store` |
-| `rails db:schema:restore[5]` to apply a version on top of the current schema | It replaces the schema and drops all data: `CONFIRM=1 rails db:schema:restore[5]`, only on a database you can lose |
+| Editing `db/structure.sql` to fix a diff | Fix the migration, run it, commit the new dump |
+| `rails db:schema:store` without a fresh dump | `store` reads the file on disk: `rails db:schema:dump_better db:schema:store` |
 | `config.output_path = 'db/schema.sql'` expecting a directory | `config.output_path = 'db/schema'` |
+| `config.schemas = %w[public audit]` | Raises `ConfigurationError`: only `public` is dumped |
+| `config.include_views = 'false'` from an environment variable | `config.include_views = ENV['...'] == 'true'` |
+| `rails db:migrate:reset` and then `db:schema:verify` in CI | `migrate:reset` overwrote the committed dump: `git restore db/` in between, and for a directory `git clean -fd db/` as well |
 | Mounting the engine in production with no declaration | `Engine.authenticate_with { ... }` or `Engine.authentication_handled_by_routes!` |
-| `config.schemas = %w[public audit]` to dump two schemas | Not implemented; only `public` is dumped |
 
 ## Docs
 
-- [README](https://github.com/sebyx07/better_structure_sql/blob/main/README.md): overview, feature matrix, quick start
+- [README](https://github.com/sebyx07/better_structure_sql/blob/main/README.md): why, install, layouts, tasks, feature table
 - [Installation](https://github.com/sebyx07/better_structure_sql/blob/main/docs/installation.md): setup per database, troubleshooting
-- [Configuration](https://github.com/sebyx07/better_structure_sql/blob/main/docs/configuration.md): every option, validation, options without effect
-- [Usage](https://github.com/sebyx07/better_structure_sql/blob/main/docs/usage.md): rake tasks, Ruby API, errors
-- [Schema versions](https://github.com/sebyx07/better_structure_sql/blob/main/docs/schema_versions.md): table, deduplication, retention, restore
-- [Multi-file output](https://github.com/sebyx07/better_structure_sql/blob/main/docs/features/multi-file-output.md): layout, chunking, loading
-- [Database adapters](https://github.com/sebyx07/better_structure_sql/blob/main/docs/features/multi-database.md): what each adapter dumps
+- [Configuration](https://github.com/sebyx07/better_structure_sql/blob/main/docs/configuration.md): every option
+- [Usage](https://github.com/sebyx07/better_structure_sql/blob/main/docs/usage.md): tasks, doctor, map, load errors, Ruby API, events
+- [Drift check in CI](https://github.com/sebyx07/better_structure_sql/blob/main/docs/guides/drift-check.md): `db:schema:verify`, a GitHub Actions job
+- [Large schemas and merge conflicts](https://github.com/sebyx07/better_structure_sql/blob/main/docs/guides/large-schemas.md): one file per object, the merge driver
+- [Upgrading](https://github.com/sebyx07/better_structure_sql/blob/main/docs/upgrading.md): what the next dump changes, breaking changes
+- [Schema versions](https://github.com/sebyx07/better_structure_sql/blob/main/docs/schema_versions.md): storing, comparing, history, restore
+- [Directory output](https://github.com/sebyx07/better_structure_sql/blob/main/docs/features/multi-file-output.md): directories, file names, loading
+- [Database adapters](https://github.com/sebyx07/better_structure_sql/blob/main/docs/features/multi-database.md): what each database dumps
+- [Known limits](https://github.com/sebyx07/better_structure_sql/blob/main/docs/known-limits.md): what is left out, what does not load
 - [Web UI](https://github.com/sebyx07/better_structure_sql/blob/main/docs/features/web-ui.md): routes, access control
 - [From schema.rb](https://github.com/sebyx07/better_structure_sql/blob/main/docs/migration-guides/from-schema-rb-to-structure-sql.md): switching formats
 

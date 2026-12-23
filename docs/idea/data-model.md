@@ -17,7 +17,8 @@ schema, read as plain hashes and never stored.
 | `pg_version` | The database version the dump came from (the UI labels it "Database") |
 | `format_type` | `sql` or `rb` (check constraint) |
 | `output_mode` | `single_file` or `multi_file` (check constraint) |
-| `content_size`, `line_count`, `file_count` | Sizes, set before save |
+| `content_size`, `line_count` | Size of the content, computed on save |
+| `file_count` | Number of SQL files, multi-file dumps only |
 | `created_at` | When it was stored; indexed descending |
 
 Indexes: `created_at`, `content_hash`, `output_mode`. Retention deletes the oldest rows beyond
@@ -27,11 +28,11 @@ Indexes: `created_at`, `content_hash`, `output_mode`. Retention deletes the olde
 
 - **Single file:** one SQL file, sections in a fixed order.
 - **Multi-file:** a header file, then numbered section directories (the prefix is the load order)
-  holding numbered SQL files, and a manifest with totals. The order is a contract shared by the
-  dumper, `FileWriter::SECTION_DIRECTORIES`, the loader and the version hashing: the table in
+  holding numbered SQL files or one file per object, and a manifest. The order is a contract shared
+  by `SectionBuilder`, `FileWriter::SECTION_DIRECTORIES`, the loader and the version hashing: the table in
   `CLAUDE.md` § Dump order is the reference, and `integration/db/schema/` is a committed example.
 
 ## In memory
 
-Adapters return arrays of plain hashes with the same keys on every database; generators turn one
+Adapters return arrays of plain hashes, whose keys `BaseAdapter` documents; generators turn one
 hash into one SQL statement (`lib/CLAUDE.md`).

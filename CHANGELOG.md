@@ -7,14 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Dumps contain much of what earlier versions left out without saying so, and `rails db:schema:doctor` names most of what is still left out ([the full list](docs/known-limits.md)). A PostgreSQL dump of plain tables, indexes and foreign keys changes by one line break at the end of the file.
+Dumps contain much of what earlier versions left out without saying so, and `rails db:schema:doctor` names most of what is still left out ([the full list](https://github.com/sebyx07/better_structure_sql/blob/main/docs/known-limits.md)). A PostgreSQL dump of plain tables, indexes and foreign keys changes by one line break at the end of the file.
+
+### Upgrading
+
+Step by step, from 0.3.x and from 0.2.x: [docs/upgrading.md](https://github.com/sebyx07/better_structure_sql/blob/main/docs/upgrading.md).
+
+1. **Dump again and commit the diff.** New statements in it were always in your database. Coming from 0.2.x, load the committed schema into an empty database and dump that first (formatting only), then dump a database built by migrations (what 0.2.x had lost).
+2. **Test databases created by 0.2.x:** run `RAILS_ENV=test rails db:environment:set` once for each, otherwise Rails refuses to refresh them.
+3. **Configuration (breaking).** `config.schemas` accepts only `['public']` and on/off options only `true` or `false`; anything else raises. Both were ignored or misread before (`'false'` switched an option on).
+4. **Patches of the gem.** Remove patches of `BetterStructureSql::Introspection` and of generators: the dump asks the adapters directly, and generators are built with `new(config, adapter)`.
+5. **Code that reads the dump**, coming from 0.2.x: names are double-quoted since 0.3.0, so a regular expression that expects `posts (` finds nothing. [docs/upgrading.md](https://github.com/sebyx07/better_structure_sql/blob/main/docs/upgrading.md#code-that-reads-the-dump) has expressions that read both formats.
+6. **MySQL:** the schema versions table holds 64 KB per version. Storing a larger schema raises an error that contains the migration to run.
 
 ### Added
 - `rails db:schema:verify` compares the committed schema with the database, object by object. It exits 1 on a difference and 2 when it could not compare, because the database does not answer for example. Made for CI: it never writes the committed files
 - `rails db:schema:diff[from,to]` compares two stored versions, or one with the database; `rails db:schema:history[object]` lists the versions that added, changed or removed an object. Both, like `verify`, flag changes that lose data, row level security policies that were changed or dropped, and row level security that was switched off or is no longer forced
 - `rails db:schema:doctor` reports what a dump of your database leaves out, what stops it from loading, and settings that do not work; `STRICT=1` fails on warnings too. Every dump logs one line when the database has objects the gem cannot dump; what an `include_*` option leaves out is only in the doctor's report
 - `rails db:schema:map` prints the schema as short Markdown with a diagram, for people and coding agents (`TABLES=`, `OUT=`)
-- `better_structure_sql merge-driver`: a git merge driver that merges dumps object by object and column by column. Branches that each add a table and a migration merge without a conflict; what may not fit together, such as an index on a column the other branch dropped, is one. Use it with a single file: in a directory git merges every file on its own. See [the guide](docs/guides/large-schemas.md)
+- `better_structure_sql merge-driver`: a git merge driver that merges dumps object by object and column by column. Branches that each add a table and a migration merge without a conflict; what may not fit together, such as an index on a column the other branch dropped, is one. Use it with a single file: in a directory git merges every file on its own. See [the guide](https://github.com/sebyx07/better_structure_sql/blob/main/docs/guides/large-schemas.md)
 - `config.file_layout = :per_object` writes one file per table, view or function, so a change touches only the files of the objects that changed
 - `db:schema:dump_better:<name>` and `db:schema:load_better:<name>` for applications with several databases; `db:schema:versions FORMAT=json`
 - `ActiveSupport::Notifications` events `dump`, `load` and `store.better_structure_sql`
@@ -45,6 +56,7 @@ Dumps contain much of what earlier versions left out without saying so, and `rai
 - PostgreSQL: invalid indexes left by a failed `CREATE INDEX CONCURRENTLY` are not dumped
 - Tasks exit 1 with a message when they cannot do what was asked; objects that depend on each other in a cycle are named in a log warning
 - Web UI: no Bootstrap and no CDN, light and dark theme, its own Content-Security-Policy; downloads are named `schema_version_<id>.sql` or `.rb`
+- Documentation and website rewritten: upgrade steps, known limits, drift check, large schemas
 
 ### Fixed
 

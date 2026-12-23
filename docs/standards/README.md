@@ -8,9 +8,10 @@ How work is done here, and the check that enforces each rule. The rules themselv
 |---|---|
 | Repo guards, lint and the full suite pass on PostgreSQL | `bin/check`, and `CI OK` in CI |
 | Ruby style: single quotes, frozen string literals, Rails and RSpec cops | RuboCop (`.rubocop.yml`) |
-| A dump loads back and re-dumps byte-identical | `spec/integration/postgresql_round_trip_spec.rb`; `bss:round_trip` in the MySQL and SQLite integration apps (CI) |
+| A dump loads back and re-dumps byte-identical | `spec/integration/{postgresql,sqlite,fuzz}_round_trip_spec.rb`; `bss:round_trip` in all three integration apps and `bss:fixture_round_trip` in the MySQL one (CI) |
+| The number of queries does not grow with the schema | `spec/integration/query_budget_spec.rb` |
 | Generated SQL is exact, not approximately right | generator specs assert the whole statement (`spec/generators/`) |
-| Every supported Ruby, Rails and PostgreSQL major still works | the `matrix` job of `.github/workflows/ci.yml`; the monthly canary for the next ones |
+| Every supported Ruby, Rails and PostgreSQL major still works | the `matrix` and `locked` jobs of `.github/workflows/ci.yml`; the monthly canary for the next ones |
 | The gem builds, installs and loads without Bundler | the `package` job of CI |
 | Local green means CI green: CI runs the full `bin/check` and `bin/repo-guards` | `bin/repo-guards` |
 | Agent-read files carry no HTML comment or invisible character; `CLAUDE.md` under 12,000 characters | `bin/repo-guards` |

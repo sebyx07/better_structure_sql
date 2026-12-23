@@ -1,275 +1,212 @@
-import { Link } from 'react-router-dom';
-import Seo from '../components/Seo/Seo';
-import GEM_VERSION from '../version';
+import CodeBlock from '../components/CodeBlock.jsx';
+import { highlight } from '../highlight.js';
+import { BASE, pageUrl, sourceUrl } from '../site.js';
 
-function Home() {
+export const page = {
+  slug: '',
+  title: 'BetterStructureSql: clean, deterministic structure.sql for Rails',
+  description:
+    'A Ruby gem that dumps a Rails database schema to clean SQL without pg_dump or mysqldump. The same schema gives the same bytes on every run and every machine. PostgreSQL, MySQL, MariaDB and SQLite.',
+};
+
+// Up to 0.3 the site was one page with routes behind #/. Links to them still exist.
+const LEGACY_PAGES = {
+  install: 'getting-started',
+  'quick-start': 'getting-started',
+  examples: 'getting-started',
+  features: 'databases',
+};
+export const LEGACY_HASH_REDIRECT = `if(location.hash.startsWith('#/')){const p=location.hash.slice(2).replace(/\\/$/,'');location.replace('${BASE}/'+((${JSON.stringify(LEGACY_PAGES)})[p]??p)+(p?'/':''))};`;
+
+const NEWER_CLIENT = ` SET idle_in_transaction_session_timeout = 0;
++SET transaction_timeout = 0;
+ SET client_encoding = 'UTF8';`;
+
+const WORKFLOW = `- run: bin/rails db:create db:schema:load
+- run: bin/rails db:abort_if_pending_migrations db:schema:verify`;
+
+const DIRECTORY = `db/schema/
+  _header.sql
+  _manifest.json
+  04_sequences/
+    accounts_id_seq.sql
+    invoices_id_seq.sql
+  05_tables/
+    accounts.sql
+    invoices.sql
+  06_indexes/
+    accounts.sql
+    invoices.sql
+  07_foreign_keys/
+    invoices.sql`;
+
+// "137 lines, 85 of them comments or blank"
+function describeLines(sql) {
+  const lines = sql.trimEnd().split('\n');
+  const noise = lines.filter((line) => line.trim() === '' || line.startsWith('--'));
+  return `${lines.length} lines, ${noise.length} of them comments or blank`;
+}
+
+function Pane({ sign, title, code }) {
+  const sql = code.trimEnd();
   return (
-    <>
-      <Seo />
-
-      {/* Hero Section */}
-      <section className="hero text-center">
-        <div className="container">
-          <h1 className="display-4 fw-bold">Use SQL Databases to the Fullest</h1>
-          <p className="lead mb-4">
-            Clean, maintainable schema dumps for Rails with support for thousands of tables, triggers,
-            views, and functions.
-          </p>
-          <div className="d-flex gap-3 justify-content-center flex-wrap">
-            <Link to="/install" className="btn btn-primary btn-lg">
-              <i className="bi bi-download me-2" />
-              Get Started
-            </Link>
-            <a
-              href="https://github.com/sebyx07/better_structure_sql"
-              className="btn btn-outline-light btn-lg"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <i className="bi bi-github me-2" />
-              View on GitHub
-            </a>
-          </div>
-
-          {/* Database Badges */}
-          <div className="mt-5 d-flex gap-3 justify-content-center flex-wrap">
-            <Link to="/databases/postgresql" className="badge bg-success fs-6 text-decoration-none">
-              <i className="bi bi-check-circle me-1" />
-              PostgreSQL
-            </Link>
-            <Link to="/databases/mysql" className="badge bg-success fs-6 text-decoration-none">
-              <i className="bi bi-check-circle me-1" />
-              MySQL / MariaDB
-            </Link>
-            <Link to="/databases/sqlite" className="badge bg-success fs-6 text-decoration-none">
-              <i className="bi bi-check-circle me-1" />
-              SQLite
-            </Link>
-          </div>
-        </div>
-      </section>
-
-      {/* Why Section */}
-      <section className="py-5 bg-dark">
-        <div className="container">
-          <div className="row">
-            <div className="col-lg-8 mx-auto text-center">
-              <h2 className="mb-4">Why BetterStructureSql?</h2>
-              <p className="lead mb-4">
-                Rails&apos; default schema dump tools create noisy files with version-specific comments
-                and inconsistent formatting that pollute git diffs. BetterStructureSql uses pure Ruby
-                introspection to generate clean, deterministic output.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Features Section */}
-      <section className="py-5">
-        <div className="container">
-          <h2 className="text-center mb-5">Core Features</h2>
-          <div className="row g-4">
-            <div className="col-md-4">
-              <div className="card h-100 feature-card">
-                <div className="card-body">
-                  <div className="mb-3">
-                    <i className="bi bi-git text-success fs-1" />
-                  </div>
-                  <h3 className="card-title h5">Clean Git Diffs</h3>
-                  <p className="card-text">
-                    Only actual schema changes show up in version control. No noise from
-                    version-specific comments or metadata.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="col-md-4">
-              <div className="card h-100 feature-card">
-                <div className="card-body">
-                  <div className="mb-3">
-                    <i className="bi bi-database text-primary fs-1" />
-                  </div>
-                  <h3 className="card-title h5">Multi-Database Support</h3>
-                  <p className="card-text">
-                    PostgreSQL is the primary target. MySQL, MariaDB and SQLite dumps are
-                    round-trip tested in CI, with automatic adapter detection.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="col-md-4">
-              <div className="card h-100 feature-card">
-                <div className="card-body">
-                  <div className="mb-3">
-                    <i className="bi bi-archive text-warning fs-1" />
-                  </div>
-                  <h3 className="card-title h5">Schema Versioning</h3>
-                  <p className="card-text">
-                    Store schema versions in your database with automatic retention management.
-                    Perfect for production transparency.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="col-md-4">
-              <div className="card h-100 feature-card">
-                <div className="card-body">
-                  <div className="mb-3">
-                    <i className="bi bi-folder text-info fs-1" />
-                  </div>
-                  <h3 className="card-title h5">Multi-File Output</h3>
-                  <p className="card-text">
-                    Split massive schemas into organized, numbered directories. AI-friendly
-                    500-line chunks instead of 10,000+ line files.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="col-md-4">
-              <div className="card h-100 feature-card">
-                <div className="card-body">
-                  <div className="mb-3">
-                    <i className="bi bi-code-slash text-danger fs-1" />
-                  </div>
-                  <h3 className="card-title h5">Advanced Features</h3>
-                  <p className="card-text">
-                    Triggers, views and functions, plus PostgreSQL extensions, custom types,
-                    domains, sequences, materialized views, partitioned tables and table
-                    inheritance.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="col-md-4">
-              <div className="card h-100 feature-card">
-                <div className="card-body">
-                  <div className="mb-3">
-                    <i className="bi bi-lightning-charge text-success fs-1" />
-                  </div>
-                  <h3 className="card-title h5">No External Tools</h3>
-                  <p className="card-text">
-                    Pure Ruby implementation. No pg_dump, mysqldump, or sqlite3 CLI required.
-                    Works anywhere Rails runs.
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* AI Benefits Section */}
-      <section className="py-5 bg-dark">
-        <div className="container">
-          <div className="row align-items-center">
-            <div className="col-lg-6">
-              <h2 className="mb-4">AI-Friendly Schema Organization</h2>
-              <p className="lead">
-                Stop overwhelming LLMs with 10,000+ line structure.sql files. Multi-file output creates
-                organized, navigable schemas perfect for AI-assisted development.
-              </p>
-              <ul className="list-unstyled">
-                <li className="mb-2">
-                  <i className="bi bi-check-circle-fill text-success me-2" />
-                  500-line chunks fit easily in LLM context windows
-                </li>
-                <li className="mb-2">
-                  <i className="bi bi-check-circle-fill text-success me-2" />
-                  Numbered directories show load order (05_tables/, 09_triggers/)
-                </li>
-                <li className="mb-2">
-                  <i className="bi bi-check-circle-fill text-success me-2" />
-                  Easy references: &quot;Check 05_tables/000015.sql for users table&quot;
-                </li>
-                <li className="mb-2">
-                  <i className="bi bi-check-circle-fill text-success me-2" />
-                  AI can navigate and understand structure efficiently
-                </li>
-              </ul>
-            </div>
-            <div className="col-lg-6">
-              <div className="card bg-secondary">
-                <div className="card-body">
-                  <p className="text-monospace small mb-2">db/schema/ (Multi-File Output)</p>
-                  <pre className="text-light mb-0">
-                    {`├── 01_extensions/
-│   └── 000001.sql
-├── 02_types/
-│   └── 000001.sql
-├── 05_tables/
-│   ├── 000001.sql (500 lines)
-│   ├── 000002.sql (500 lines)
-│   └── 000003.sql (350 lines)
-├── 09_triggers/
-│   └── 000001.sql
-└── _manifest.json`}
-                  </pre>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Quick Start */}
-      <section className="py-5">
-        <div className="container">
-          <div className="row">
-            <div className="col-lg-8 mx-auto">
-              <h2 className="text-center mb-4">Quick Start</h2>
-              <div className="card bg-dark">
-                <div className="card-body">
-                  <pre className="text-light mb-0">
-                    {`# Add to Gemfile
-gem 'better_structure_sql'
-
-# Install
-bundle install
-rails generate better_structure_sql:install
-
-# Dump your schema
-rails db:schema:dump_better
-
-# Clean structure.sql ready!`}
-                  </pre>
-                </div>
-              </div>
-              <div className="text-center mt-4">
-                <Link to="/quick-start" className="btn btn-primary">
-                  Full Quick Start Guide
-                </Link>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Project Status */}
-      <section className="py-4 bg-dark">
-        <div className="container">
-          <div className="row">
-            <div className="col-lg-8 mx-auto text-center">
-              <h2 className="h5 mb-2">
-                <i className="bi bi-info-circle me-2" />
-                Version {GEM_VERSION}
-              </h2>
-              <p className="mb-0">
-                PostgreSQL is the primary target. MySQL, MariaDB and SQLite dumps are round-trip tested in CI.
-                Feedback and contributions are welcome on{' '}
-                <a href="https://github.com/sebyx07/better_structure_sql/issues">GitHub</a>.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-    </>
+    <figure className={`pane ${sign === '+' ? 'plus' : 'minus'}`}>
+      <figcaption>
+        <strong>{title}</strong> <span>{describeLines(sql)}</span>
+      </figcaption>
+      {/* Focusable so a keyboard can scroll it */}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
+      <pre tabIndex={0}>
+        <span className="gutter" aria-hidden="true">
+          {`${sign}\n`.repeat(sql.split('\n').length)}
+        </span>
+        <code dangerouslySetInnerHTML={{ __html: highlight(sql, 'sql') }} />
+      </pre>
+    </figure>
   );
 }
 
-export default Home;
+const Reason = ({ title, children, example }) => (
+  <section className="reason">
+    <div>
+      <h3>{title}</h3>
+      {children}
+    </div>
+    {example}
+  </section>
+);
+
+const Fact = ({ slug, term, children }) => (
+  <div>
+    <dt>
+      <a href={pageUrl(slug)}>{term}</a>
+    </dt>
+    <dd>{children}</dd>
+  </div>
+);
+
+export default function Home({ samples }) {
+  return (
+    <main id="content" className="home" tabIndex={-1}>
+      <section className="hero">
+        <h1>Schema dumps that only change when your schema does</h1>
+        <p>
+          BetterStructureSql writes <code>structure.sql</code> for Rails in pure Ruby. It reads the
+          catalog over the database connection you already have, so there is no <code>pg_dump</code>{' '}
+          or <code>mysqldump</code> to install, and the same schema gives the same bytes on every
+          machine.
+        </p>
+        <div className="start">
+          <a className="button" href={pageUrl('getting-started')}>
+            Get started
+          </a>
+          <code>bundle add better_structure_sql</code>
+        </div>
+      </section>
+
+      <section>
+        <h2>One small schema, dumped twice</h2>
+        <p>
+          Two tables from a Rails migration, one PostgreSQL database. Both files are complete and
+          unedited. Load either one and you get the same tables.
+        </p>
+        <div className="compare">
+          <Pane sign="-" title="Rails with pg_dump" code={samples.pgDump} />
+          <Pane sign="+" title="BetterStructureSql" code={samples.gem} />
+        </div>
+      </section>
+
+      <section>
+        <h2>Three reasons to use it</h2>
+        <Reason
+          title="A diff means the schema changed"
+          example={
+            <CodeBlock
+              code={NEWER_CLIENT}
+              language="diff"
+              title="Same database, newer pg_dump: db/structure.sql"
+            />
+          }
+        >
+          <p>
+            What <code>pg_dump</code> writes depends on which <code>pg_dump</code> ran. This line
+            appears when one developer upgrades, and an older server refuses to load it.
+          </p>
+          <p>
+            The gem writes no version comments and sorts every list, so a teammate on another
+            machine commits the same file. Only between two major versions of the server can{' '}
+            <a href={sourceUrl('docs/known-limits.md#between-server-versions')}>a few spellings</a>{' '}
+            differ. CI dumps, loads and dumps again on every supported server, and fails unless both
+            files are byte-identical (
+            <a href={sourceUrl('.github/workflows/ci.yml')}>the versions tested</a>).
+          </p>
+        </Reason>
+        <Reason
+          title="Nothing to install besides the gem"
+          example={
+            <CodeBlock code={WORKFLOW} language="yaml" title="A drift check, no client package" />
+          }
+        >
+          <p>
+            No PostgreSQL client in the Docker image, and no client that has to be at least as new
+            as the server. If Rails can connect, the gem can dump.
+          </p>
+          <p>
+            That makes it cheap to <a href={pageUrl('ci')}>check in CI</a> that the committed dump
+            matches the migrations.
+          </p>
+        </Reason>
+        <Reason
+          title="Files a reviewer can read"
+          example={
+            <CodeBlock code={DIRECTORY} language="text" title="config.file_layout = :per_object" />
+          }
+        >
+          <p>
+            Set <code>output_path</code> to a directory and the dump is{' '}
+            <a href={pageUrl('multi-file')}>split into small files</a>, one per table if you like. A
+            pull request shows the files that changed, and <code>git log</code> on one of them is
+            the history of that table.
+          </p>
+        </Reason>
+      </section>
+
+      <section>
+        <h2>Also in the gem</h2>
+        <dl className="facts">
+          <Fact slug="databases" term="More than tables">
+            Functions, triggers, views, partitions, policies, events: see what is dumped on
+            PostgreSQL, MySQL, MariaDB and SQLite.
+          </Fact>
+          <Fact slug="ci" term="Drift check">
+            <code>db:schema:verify</code> compares the committed dump with the database, object by
+            object.
+          </Fact>
+          <Fact slug="tasks" term="Doctor">
+            <code>db:schema:doctor</code> lists what your dump leaves out before you find out.
+          </Fact>
+          <Fact slug="multi-file" term="Merge driver">
+            Two branches that each add a table merge without a conflict.
+          </Fact>
+          <Fact slug="schema-versions" term="Schema versions">
+            Store the schema at each deploy, then compare any two versions in the terminal or a{' '}
+            <a href={pageUrl('web-ui')}>web page</a>.
+          </Fact>
+          <Fact slug="tasks" term="Schema map">
+            <code>db:schema:map</code> prints the tables and relations as short Markdown, for people
+            and coding agents.
+          </Fact>
+        </dl>
+      </section>
+
+      <section>
+        <h2>When not to use it</h2>
+        <p>
+          If your schema is only tables and indexes, <code>schema.rb</code> does the job. If you use
+          PostgreSQL schemas other than <code>public</code>, or need a backup with data, stay with{' '}
+          <code>pg_dump</code>. The <a href={pageUrl('compare')}>comparison</a> has the details.
+        </p>
+      </section>
+    </main>
+  );
+}

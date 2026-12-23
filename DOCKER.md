@@ -1,128 +1,56 @@
-# Docker Development Environment
+# Docker
 
-Runs the integration app (`integration/`) and its PostgreSQL in containers, so the
-only thing the host needs is Docker.
+Runs an integration app and its database in containers, for a machine with nothing but Docker.
+With Ruby on the host, `bin/setup` and then `bin/dev` are faster and give the same UI.
 
-> **Have Ruby on the host?** `bin/setup` then `bin/dev` is the faster path: it runs the same
-> app natively against a small private Postgres container (`bss-pg`). This file covers the
-> all-in-Docker alternative. Both serve the same UI on port 3000 — run one at a time.
-
-## What you get
-
-| Service | Image | Reachable from the host |
+| | PostgreSQL ([`integration/`](integration/)) | MySQL ([`integration_mysql/`](integration_mysql/)) |
 |---|---|---|
-| `postgres` | `postgres:17-alpine` | no — internal network only |
-| `web` | built from `Dockerfile` (`ruby:4.0.10-alpine`, matches `.ruby-version`) | `http://127.0.0.1:3000` |
+| Start | `docker compose up` | `docker compose -f docker-compose.mysql.yml up` |
+| Web UI | <http://127.0.0.1:3000/better_structure_sql/schema_versions> | <http://127.0.0.1:3001/better_structure_sql/schema_versions> |
+| Services | `postgres`, `web` | `mysql`, `web_mysql` |
+| Database from the host | no | `127.0.0.1:3306`, `root` / `password` |
 
-- The checkout is mounted at `/app`, so edits to the gem (`lib/`, `app/`) and to the
-  integration app are live without a rebuild.
-- PostgreSQL data and installed gems live in named volumes and survive restarts.
+Every start creates the database, loads the app's committed dump with the gem's own loader and runs pending migrations.
+The first one also installs the gems, which takes a few minutes. There is no image to build: the compose files use the
+official Ruby and database images. The checkout is mounted, so changes to the gem and the apps are live.
 
-## Prerequisites
+**The data does not survive a restart of the database container.** Both databases live in memory (tmpfs) with crash
+safety off, because they only serve development and tests, and DDL is what this gem does all day: it runs several times
+faster that way. What you want to keep belongs in a migration or in `integration/db/seeds.rb`. Schema versions stored
+through the UI are lost as well.
 
-- Docker Engine 20.10+ with Compose v2 (`docker compose`)
-- Port 3000 free on the host, or set `PORT`
+## Commands
 
-## Quick start
-
-```bash
-docker compose up --build
-```
-
-First boot builds the image, waits for PostgreSQL, creates the database, loads the
-schema from `integration/db/schema/` with the gem's own loader (`db:schema:load_better`),
-seeds sample data and starts Rails. Later boots only apply pending migrations.
-
-Open <http://127.0.0.1:3000/better_structure_sql/schema_versions> for the engine UI;
-<http://127.0.0.1:3000> is the integration app's home page.
-
-## Common commands
+For MySQL, add `-f docker-compose.mysql.yml` and use the service `web_mysql`.
 
 ```bash
-docker compose up -d               # start in the background
-docker compose logs -f web         # follow Rails logs
-docker compose restart web         # restart Rails (after changing initializers or the Gemfile)
-docker compose down                # stop, keep data
-docker compose down -v             # stop and delete the database and gem volumes
-PORT=3001 docker compose up        # serve on another host port
+docker compose up -d                                      # in the background
+docker compose logs -f web                                # Rails logs
+docker compose restart web                                # after changing an initializer or a Gemfile
+docker compose exec web bin/rails db:schema:dump_better   # any Rails command
+docker compose exec web bin/rails bss:round_trip          # dump, load, dump again, compare
+docker compose restart postgres                           # an empty database; web restarts and fills it
+docker compose down                                       # stop; the installed gems stay
+docker compose down -v                                    # stop and delete the installed gems
 ```
 
-Commands inside the `web` container run from `/app/integration`:
+Only the database, without Ruby in Docker: `docker compose -f docker-compose.mysql.yml up mysql`.
 
-```bash
-docker compose exec web bin/rails console
-docker compose exec web bin/rails dbconsole
-docker compose exec web bin/rails db:migrate
-docker compose exec web bin/rails db:seed          # resets the sample data
-```
+The gem's test suite runs on the host with `bin/check`, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-### BetterStructureSql tasks
+## Settings
 
-```bash
-docker compose exec web bin/rails db:schema:dump_better   # dump to integration/db/schema/
-docker compose exec web bin/rails db:schema:load_better   # load that dump
-docker compose exec web bin/rails db:schema:store         # store the current schema as a version
-docker compose exec web bin/rails db:schema:versions      # list stored versions
-docker compose exec web bin/rails db:schema:cleanup       # apply the retention limit
-```
-
-### Tests
-
-The gem's test suite runs on the host, not in this container: `bin/check` (see
-[CONTRIBUTING.md](CONTRIBUTING.md)).
-
-## Configuration
-
-`docker-compose.yml` sets the variables `integration/config/database.yml` reads:
-
-| Variable | Value | Meaning |
+| Variable | Default | Meaning |
 |---|---|---|
-| `DB_HOST` | `postgres` | PostgreSQL service hostname |
-| `DB_PORT` | `5432` | PostgreSQL port |
-| `DB_USERNAME` / `DB_PASSWORD` | `postgres` / `postgres` | credentials (local development only) |
-| `DB_NAME` | `better_structure_sql_development` | development database |
-| `DB_TEST_NAME` | `better_structure_sql_test` | test database |
-| `RAILS_ENV` | `development` | Rails environment |
+| `PORT` | `3000`, MySQL `3001` | Port of the web UI on the host |
+| `MYSQL_PORT` | `3306` | Port of MySQL on the host |
+| `USER_ID`, `GROUP_ID` | `1000` | Who owns files the app writes to the checkout: set them if `id -u` and `id -g` differ |
 
-Host-side knobs: `PORT` (host port for the web UI, default 3000), `USER_ID` / `GROUP_ID`
-(build args, default 1000 — set them to `id -u` / `id -g` if yours differ so files written
-to the mounted checkout stay yours).
-
-## Volumes
-
-| Volume | Holds | Reset with |
-|---|---|---|
-| `postgres17_data` | PostgreSQL data directory (named per major version) | `docker compose down -v` |
-| `bundle_cache` | installed gems (`/usr/local/bundle`) | `docker compose down -v` |
-
-## Files
-
-| File | Role |
-|---|---|
-| `Dockerfile` | dev image: Ruby, build tools, the integration app's bundle |
-| `docker-compose.yml` | the two services, volumes, network |
-| `docker-entrypoint.sh` | waits for PostgreSQL, prepares the database, then runs the command |
-| `integration/db/init.sql` | extensions created when the PostgreSQL volume is first initialised |
-| `docker-compose.mysql.yml`, `Dockerfile.mysql` | the MySQL integration app (`integration_mysql/`) |
+All ports are bound to 127.0.0.1.
 
 ## Troubleshooting
 
-**Port 3000 already in use** — `bin/dev` may be running on the host (`bin/stop`), or pick
-another port: `PORT=3001 docker compose up`.
-
-**`web` exits during startup** — read `docker compose logs web`. A failed schema load or
-seed stops the container on purpose; fix the cause and `docker compose up` again.
-
-**PostgreSQL will not start after an image upgrade** — a data directory written by another
-major version cannot be reused. The volume is named per major version to avoid this; if you
-changed the image yourself, `docker compose down -v` and start again (deletes local data).
-
-**Gem errors after changing a Gemfile** — the entrypoint runs `bundle install` when the
-bundle is out of date. If the volume is beyond repair: `docker compose down -v`, then
-`docker compose up --build`.
-
-**Changing the Ruby version** — update `.ruby-version` and the `FROM` line in `Dockerfile`
-together, then `docker compose build`.
-
-**Files in the checkout owned by another user** — rebuild with your ids:
-`USER_ID=$(id -u) GROUP_ID=$(id -g) docker compose build`.
+- **A port is in use**: `bin/dev` may be running (`bin/stop`), or choose another, `PORT=3005 docker compose up`.
+- **`web` stops during the start**: `docker compose logs web` names the failed command. Fix it and start again.
+- **"Permission denied" in the checkout or in `/usr/local/bundle`**: the containers run as another user than you. Run
+  `docker compose down -v`, then start with `USER_ID=$(id -u) GROUP_ID=$(id -g) docker compose up`.
