@@ -5,25 +5,23 @@ name: CI
 # without touching the ruleset. release.yml calls this workflow (workflow_call)
 # to verify a version before it is published.
 #
-# Local equivalent: `bin/check` (repo guards + RuboCop + RSpec on PostgreSQL), which is
-# exactly what the PostgreSQL leg of `locked` runs. Bare `bundle exec rspec`
-# runs the suite on the in-memory SQLite default from config/database.yml, like
-# the SQLite leg.
+# Local equivalent: `bin/check` (repo guards + RuboCop + RSpec on PostgreSQL), which the
+# `locked` job runs as it is. The other jobs check what it does not.
 #
 # Two kinds of bundle:
 # - locked: the committed Gemfile.lock on .ruby-version, exactly what a
 #   contributor gets from `bundle install`.
-# - matrix: gemfiles/matrix.gemfile (unlocked; RAILS_VERSION / DB_ADAPTER, see
-#   Gemfile), resolved fresh each run so new upstream releases are tested.
-# Ruby head, Rails edge and postgres:latest run monthly in canary.yml.
+# - matrix: gemfiles/matrix.gemfile (unlocked; RAILS_VERSION, see Gemfile),
+#   resolved fresh each run so new upstream releases are tested.
+# Ruby head, Rails edge and the newest database images run monthly in canary.yml.
 #
-# Cost shape: a change that touches only prose or the docs site (`*.md`,
-# `docs/`, `site/`, which deploy-docs.yml grades) skips every job below
-# `workflows` (the `changes` job decides; "CI OK" still reports). A pull request
-# runs the floor and the newest row of the Ruby/Rails/PostgreSQL matrices and
-# the newest MySQL plus MariaDB (MySQL 8.0, the floor, runs on main); the full
-# matrices run on every push to main that is not docs-only, on a manual run and
-# when release.yml calls this workflow.
+# Cost shape: `workflows` and `site` always run. A change that touches only prose,
+# the docs site or other files the rest does not read skips the rest (the `changes`
+# job decides; "CI OK" still reports). A pull request runs the floor and the newest of each matrix;
+# the full matrices run on every other push to main, on a manual run and when
+# release.yml calls this workflow. Every job is a few seconds of work behind its
+# setup, so one job tests every server its bundle can reach, and the servers
+# (<port>=<image>, .github/scripts/database.sh) boot while Ruby and the gems arrive.
 on:
   pull_request:
   push:
@@ -43,10 +41,10 @@ env:
   RAILS_ENV: test
 
 jobs:
-  # Decides whether the change can affect the gated jobs. Anything it cannot
+  # Decides whether the change can affect the jobs that need it. Anything it cannot
   # read (API error, a truncated file list, a manual run) counts as code.
   changes:
-    name: Changes / code or docs only
+    name: Changes / anything the Ruby jobs read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -61,17 +59,23 @@ jobs:
           HEAD: ${{ github.sha }}
         run: |
           code=true
-          # "<files> <paths outside the docs filter>"; a rename counts under its old and its
-          # new name, and the filter tests whole paths (prefix or suffix, no line anchors). The compare API lists at most 300 files: 300 means "truncated".
+          # "<files> <paths outside the filter>". A rename counts under its old and its new name. The
+          # filter tests whole paths (startswith/endswith, no regex: a file name may hold a newline).
+          # The compare API lists at most 300 files: 300 means "truncated". in_specs: documentation that a
+          # spec reads (bin/repo-guards compares the list with spec/).
           # shellcheck disable=SC2016  # $paths is a jq variable, not a shell one
           counts=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" --jq '
+            def in_specs: IN("docs/guides/large-schemas.md", "site/src/pages/multi-file.md", "llms.txt");
+            def unread: (in_specs | not) and (endswith(".md") or any(startswith(
+              "docs/", "site/", ".claude/", ".dz/", ".vscode/", "docker-",
+              ".github/dependabot.yml", ".github/ISSUE_TEMPLATE/"); .));
             [.files[] | .filename, (.previous_filename // empty)] as $paths
-            | "\(.files | length) \($paths | map(select((endswith(".md") or startswith("docs/") or startswith("site/")) | not)) | length)"') || counts=''
+            | "\(.files | length) \($paths | map(select(unread | not)) | length)"') || counts=''
           read -r files other <<<"$counts" || true
           if [ -n "$files" ] && [ "$files" -gt 0 ] && [ "$files" -lt 300 ] && [ "$other" = 0 ]; then
             code=false
           fi
-          echo "files changed: ${files:-unreadable}, outside the docs filter: ${other:-unreadable}"
+          echo "files changed: ${files:-unreadable}, outside the filter: ${other:-unreadable}"
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 
   workflows:
@@ -86,233 +90,192 @@ jobs:
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
       - name: zizmor (workflow security)
         run: pipx run zizmor==1.33.1 --format=github .github/workflows
+      - name: shellcheck
+        run: grep -lE '^#!.*bash|^# shellcheck shell=bash' bin/* | xargs shellcheck .github/scripts/*.sh
       # CI/bin/check parity, the agent-read surface, the CLAUDE.md size cap.
       # bin/check runs it too; here it needs no Ruby and no database.
       - name: Repository guards
         run: bin/repo-guards
 
-  locked:
-    name: Test / locked bundle · ${{ matrix.database }}
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+  # Always runs: the site's tests compare it with lib/ (options, defaults, rake tasks,
+  # classes, directories) and llms.txt, and check that every linked repository file
+  # exists, so almost any change can break it. deploy-docs.yml publishes it from main.
+  site:
+    name: Docs site / lint, test, build
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - database: PostgreSQL 18 · bin/check (RuboCop + RSpec)
-            url: postgresql://postgres:postgres@localhost:5432/better_structure_sql_test
-          - database: SQLite (config/database.yml)
-            url: ''
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: better_structure_sql_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: site/.nvmrc
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  locked:
+    name: Test / locked bundle · SQLite, then bin/check on PostgreSQL
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # bin/check runs the whole suite on 18 and every spec that needs a database on each of the
+      # others: all supported majors. In a pull request the rows of `matrix` cover the oldest and
+      # the newest instead.
+      SERVERS: >-
+        ${{ github.event_name == 'pull_request' && '5418=postgres:18-alpine' ||
+        '5414=postgres:14-alpine 5415=postgres:15-alpine 5416=postgres:16-alpine 5417=postgres:17-alpine 5418=postgres:18-alpine 5419=postgres:19-alpine' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start the servers
+        run: xargs .github/scripts/database.sh start <<<"$SERVERS"
       - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true
-      # PostgreSQL: bin/check, the local gate, so green there is green here.
-      # SQLite: bare rspec. An empty DATABASE_URL is not "unset" to Rails, and
-      # bin/check always targets PostgreSQL, so the URL is exported only when given.
-      - name: bin/check or RSpec
+      # No DATABASE_URL: the suite falls back to the in-memory SQLite of
+      # config/database.yml. It runs first because the servers are still booting.
+      - name: RSpec on SQLite
+        run: bin/parallel-rspec
+      - name: Wait for the servers
+        if: ${{ !cancelled() }}
+        run: xargs .github/scripts/database.sh wait <<<"$SERVERS"
+      # The local gate, unchanged
+      - name: bin/check (RuboCop + RSpec on PostgreSQL)
+        if: ${{ !cancelled() }}
         env:
-          URL: ${{ matrix.url }}
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5418/better_structure_sql_test
         run: |
-          if [ -n "$URL" ]; then
-            DATABASE_URL="$URL" bin/check
-          else
-            bundle exec rspec
-          fi
+          BSS_PG_SERVERS=$(sed -E 's#([0-9]+)=[^ ]+#postgresql://postgres:postgres@127.0.0.1:\1/better_structure_sql_test#g' <<<"$SERVERS")
+          export BSS_PG_SERVERS
+          bin/check
 
   matrix:
     name: Test / Ruby ${{ matrix.ruby }} · Rails ${{ matrix.rails }} · PostgreSQL ${{ matrix.postgres }}
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        # Each supported Ruby and Rails at least once, each PostgreSQL major once;
-        # not the full cross product. Floors: gemspec required_ruby_version and rails.
-        # The second list is the supported set; a pull request runs the first
-        # (its floor row and its newest row).
+        # Each supported Ruby and Rails at least once, on plain rspec; not the cross
+        # product (`locked` covers every PostgreSQL major). Floors: gemspec
+        # required_ruby_version and rails. The second list is the supported set; a
+        # pull request runs the first (its floor row and its newest row). The newest row also
+        # has a MySQL server, for the specs that need one (BSS_MYSQL_URL).
         include: >-
           ${{ fromJSON(github.event_name == 'pull_request' && '[
             { "ruby": "3.3", "rails": "7.1", "postgres": "14" },
-            { "ruby": "4.0", "rails": "8.1", "postgres": "18" }
+            { "ruby": "4.0", "rails": "8.1", "postgres": "19", "mysql": "3384=mysql:8.4" }
           ]' || '[
             { "ruby": "3.3", "rails": "7.1", "postgres": "14" },
             { "ruby": "3.3", "rails": "7.2", "postgres": "15" },
             { "ruby": "3.4", "rails": "8.0", "postgres": "16" },
-            { "ruby": "4.0", "rails": "8.1", "postgres": "17" },
-            { "ruby": "4.0", "rails": "8.1", "postgres": "18" }
+            { "ruby": "4.0", "rails": "8.1", "postgres": "19", "mysql": "3384=mysql:8.4" }
           ]') }}
-    services:
-      postgres:
-        image: postgres:${{ matrix.postgres }}
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: better_structure_sql_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       BUNDLE_GEMFILE: ${{ github.workspace }}/gemfiles/matrix.gemfile
       RAILS_VERSION: ${{ matrix.rails }}
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/better_structure_sql_test
+      DB_ADAPTER: ${{ matrix.mysql && 'mysql2' }}
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/better_structure_sql_test
+      SERVERS: 5432=postgres:${{ matrix.postgres }}-alpine ${{ matrix.mysql }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Start the servers
+        run: xargs .github/scripts/database.sh start <<<"$SERVERS"
       - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
       - name: Resolved versions
         run: bundle list | grep -E ' (rails|pg|sqlite3|rubyzip|rspec-rails) '
+      - name: Wait for the servers
+        run: xargs .github/scripts/database.sh wait <<<"$SERVERS"
       - run: bundle exec rspec
+        env:
+          BSS_MYSQL_URL: ${{ matrix.mysql && 'mysql2://root:root@127.0.0.1:3384' }}
 
-  # The integration apps run the gem end to end against a real server: migrate
-  # (which dumps through BetterStructureSql), load that dump into an empty
-  # database, and dump again. Their lockfiles are not frozen here: they pin the
-  # path-sourced gem's version, which every release bumps.
-  integration-postgresql:
-    name: Integration / PostgreSQL ${{ matrix.postgres }} app
+  # The integration apps run the gem end to end against real servers
+  # (.github/scripts/integration-app.sh): migrate, which dumps through the gem, load
+  # that dump into an empty database, dump again, then a round trip in every layout.
+  # One job and one bundle per app; its servers and drivers run in parallel, and one
+  # that fails neither stops nor hides the others.
+  integration:
+    name: Integration / ${{ matrix.database }} app
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        # Supported majors: the second list. A pull request runs the oldest and the newest.
-        postgres: ${{ fromJSON(github.event_name == 'pull_request' && '["14", "18"]' || '["14", "15", "16", "17", "18"]') }}
-    services:
-      postgres:
-        image: postgres:${{ matrix.postgres }}
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
-    defaults:
-      run:
-        working-directory: integration
+        # The second list is the supported set. A pull request runs the oldest and the
+        # newest PostgreSQL major, and the newest LTS of MySQL and of MariaDB.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '[
+            { "database": "PostgreSQL", "app": "integration", "drivers": "postgresql",
+              "servers": "5414=postgres:14-alpine 5419=postgres:19-alpine" },
+            { "database": "MySQL", "app": "integration_mysql", "drivers": "mysql2 trilogy",
+              "servers": "3312=mariadb:12.3 3397=mysql:9.7" }
+          ]' || '[
+            { "database": "PostgreSQL", "app": "integration", "drivers": "postgresql",
+              "servers": "5414=postgres:14-alpine 5415=postgres:15-alpine 5416=postgres:16-alpine 5417=postgres:17-alpine 5418=postgres:18-alpine 5419=postgres:19-alpine" },
+            { "database": "MySQL", "app": "integration_mysql", "drivers": "mysql2 trilogy",
+              "servers": "3310=mariadb:10.11 3311=mariadb:11.8 3312=mariadb:12.3 3380=mysql:8.0 3384=mysql:8.4 3397=mysql:9.7" }
+          ]') }}
     env:
-      RAILS_ENV: development
-      BUNDLE_GEMFILE: ${{ github.workspace }}/integration/Gemfile
-      DB_HOST: localhost
-      DB_PORT: '5432'
-      REPLACE_DEFAULT_DUMP: 'true'
-      REPLACE_DEFAULT_LOAD: 'true'
+      APP: ${{ matrix.app }}
+      DRIVERS: ${{ matrix.drivers }}
+      SERVERS: ${{ matrix.servers }}
+      BUNDLE_GEMFILE: ${{ github.workspace }}/${{ matrix.app }}/Gemfile
+      # setup-ruby installs in deployment mode, which refuses a lockfile that pins another
+      # version of the path-sourced gem, and every release bumps that version. Unfrozen, the
+      # cache (keyed on the committed lockfile) survives the bump.
+      BUNDLE_FROZEN: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Start the servers
+        run: xargs .github/scripts/database.sh start <<<"$SERVERS"
+      # MySQL: both drivers in one bundle. mysql2 compiles against libmysqlclient-dev, which the
+      # runner image ships (installing it with apt took from 15 seconds to 9 minutes).
       - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           ruby-version: .ruby-version
-      - run: bundle install --jobs 4
-      - name: Migrate from scratch (dumps through the gem)
+          bundler-cache: true
+      - name: Migrate, load the dump, dump again, round trips
         run: |
-          rm -rf db/schema db/structure.sql
-          bin/rails db:create db:migrate
-          test -s db/schema/_manifest.json
-      - name: Load the dump into an empty database and dump it again
-        run: bin/rails db:drop db:create db:schema:load db:schema:dump
-
-  integration-mysql:
-    name: Integration / ${{ matrix.database }} app (${{ matrix.db_adapter }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        # Supported MySQL lines: the second list. A pull request runs the newest (and MariaDB below).
-        database: ${{ fromJSON(github.event_name == 'pull_request' && '["mysql:8.4"]' || '["mysql:8.0", "mysql:8.4"]') }}
-        db_adapter: [mysql2, trilogy]
-        health_cmd: ['mysqladmin ping -h 127.0.0.1 -proot']
-        include:
-          - database: 'mariadb:11'
-            db_adapter: mysql2
-            health_cmd: 'healthcheck.sh --connect --innodb_initialized'
-          - database: 'mariadb:11'
-            db_adapter: trilogy
-            health_cmd: 'healthcheck.sh --connect --innodb_initialized'
-    services:
-      mysql:
-        image: ${{ matrix.database }}
-        env:
-          MYSQL_ROOT_PASSWORD: root
-          MARIADB_ROOT_PASSWORD: root
-        ports: ['3306:3306']
-        options: >-
-          --health-cmd "${{ matrix.health_cmd }}" --health-interval 5s --health-timeout 5s --health-retries 20
-    defaults:
-      run:
-        working-directory: integration_mysql
-    env:
-      RAILS_ENV: development
-      BUNDLE_GEMFILE: ${{ github.workspace }}/integration_mysql/Gemfile
-      DB_HOST: 127.0.0.1
-      DB_PORT: '3306'
-      DB_USERNAME: root
-      DB_PASSWORD: root
-      DB_ADAPTER: ${{ matrix.db_adapter }}
-      REPLACE_DEFAULT_DUMP: 'true'
-      REPLACE_DEFAULT_LOAD: 'true'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: MySQL client headers (mysql2 native extension)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libmysqlclient-dev
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
-        with:
-          ruby-version: .ruby-version
-      - run: bundle install --jobs 4
-      - name: Migrate from scratch (dumps through the gem)
-        run: |
-          rm -rf db/schema db/structure.sql
-          bin/rails db:create db:migrate
-          test -s db/schema/_manifest.json
-      - name: Load the dump into an empty database and dump it again
-        run: bin/rails db:drop db:create db:schema:load db:schema:dump
-      # Dump, load into a fresh test database, dump again: fails unless the dumps
-      # are byte-identical and SHOW CREATE output matches in both databases
-      - name: Round trip (single file)
-        run: bin/rails bss:round_trip
-      - name: Round trip (multi-file)
-        run: bin/rails bss:round_trip
-        env:
-          ROUND_TRIP_LAYOUT: multi_file
+          parallel --will-cite -a <(tr ' ' '\n' <<<"$SERVERS") -a <(tr ' ' '\n' <<<"$DRIVERS") \
+            ".github/scripts/integration-app.sh $APP {1} {2}"
 
   integration-sqlite:
     name: Integration / SQLite app
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: integration_sqlite
     env:
       RAILS_ENV: development
       BUNDLE_GEMFILE: ${{ github.workspace }}/integration_sqlite/Gemfile
+      BUNDLE_FROZEN: 'false' # see integration
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -320,20 +283,16 @@ jobs:
       - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           ruby-version: .ruby-version
-      - run: bundle install --jobs 4
+          bundler-cache: true
       - name: Migrate from scratch and dump through the gem
         run: |
-          rm -rf db/structure db/structure.sql db/*.sqlite3
+          rm -rf db/structure
           bundle exec rake db:create db:migrate db:schema:dump_better
           test -s db/structure/_manifest.json
-      # Dump, load into a fresh test database, dump again: fails unless the dumps
-      # are byte-identical and sqlite_master matches in both databases
-      - name: Round trip (single file)
+      # Dump, load into the emptied test database, dump again, in every layout: fails unless the
+      # dumps are byte-identical and sqlite_master matches in both databases
+      - name: Round trip
         run: bundle exec rake bss:round_trip
-      - name: Round trip (multi-file)
-        run: bundle exec rake bss:round_trip
-        env:
-          ROUND_TRIP_LAYOUT: multi_file
 
   package:
     name: Package / build + install + require
@@ -352,24 +311,25 @@ jobs:
           bundler: none
       - name: Build the gem
         run: gem build better_structure_sql.gemspec --strict
-      - name: Install it into an empty GEM_HOME and require it
+      - name: Install it into an empty GEM_HOME, require it and run its executable
         run: |
           export GEM_HOME="$RUNNER_TEMP/gems" GEM_PATH="$RUNNER_TEMP/gems"
           gem install --no-document ./better_structure_sql-*.gem
           ruby -e 'require "better_structure_sql"; puts "loaded #{BetterStructureSql::VERSION}"'
+          "$GEM_HOME/bin/better_structure_sql" --help
 
   ci-ok:
     name: CI OK
     if: always()
     # Every job above must succeed; cancelled counts as failed, and so does
-    # skipped unless the change is docs-only (changes.outputs.code == 'false').
+    # skipped unless no job reads what changed (changes.outputs.code == 'false').
     needs:
       - changes
       - workflows
+      - site
       - locked
       - matrix
-      - integration-postgresql
-      - integration-mysql
+      - integration
       - integration-sqlite
       - package
     runs-on: ubuntu-24.04

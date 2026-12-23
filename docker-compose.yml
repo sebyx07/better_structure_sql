@@ -1,57 +1,44 @@
-# Containerised dev environment for the integration app — see DOCKER.md.
-# The host-native path (bin/setup + bin/dev) is faster; use this when you want
-# nothing but Docker on the box.
+# The PostgreSQL integration app and its database, for a machine with nothing but Docker: see DOCKER.md.
+# With Ruby on the host, bin/setup and bin/dev are faster.
 services:
   postgres:
-    # Same major version as the bss-pg container that bin/setup starts
     image: postgres:19-alpine
     environment:
-      POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: better_structure_sql_development
-    volumes:
-      # Named per major version: a data directory written by another major does not start
-      - postgres17_data:/var/lib/postgresql/data
-      - ./integration/db/init.sql:/docker-entrypoint-initdb.d/init.sql
+    # A throwaway database: in memory and without crash safety, which makes migrations and loads
+    # several times faster. It is empty after every stop, and web fills it again when it starts.
+    command: postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off
+    tmpfs:
+      # Not /var/lib/postgresql/data: the 18+ images refuse to start with a mount there
+      - /var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 5s
+      # Over TCP: while the image initializes the database, the server answers on its socket only
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
       timeout: 5s
-      retries: 5
-    networks:
-      - app-network
+      retries: 60
 
   web:
-    build:
-      context: .
-      args:
-        USER_ID: ${USER_ID:-1000}
-        GROUP_ID: ${GROUP_ID:-1000}
-    command: bundle exec rails server -b 0.0.0.0
+    # The full image, not -slim: it has the compiler and the headers the native gems need.
+    # Any Ruby the gem supports will do; Dependabot moves the tag, .ruby-version need not follow.
+    image: ruby:4.0.10
+    user: "${USER_ID:-1000}:${GROUP_ID:-1000}"
+    working_dir: /app/integration
+    # Creates the database, loads db/schema/ through the gem, runs pending migrations and seeds.
+    # A server.pid left by a killed container blocks the boot.
+    command: sh -c "rm -f tmp/pids/server.pid && (bundle check || bundle install) && bin/rails db:prepare && exec bin/rails server -b 0.0.0.0"
     volumes:
       - .:/app
-      - bundle_cache:/usr/local/bundle
+      - bundle:/usr/local/bundle
     ports:
       - "127.0.0.1:${PORT:-3000}:3000"
     environment:
-      # Read by integration/config/database.yml
+      HOME: /tmp
       DB_HOST: postgres
-      DB_PORT: 5432
-      DB_USERNAME: postgres
-      DB_PASSWORD: postgres
-      DB_NAME: better_structure_sql_development
-      DB_TEST_NAME: better_structure_sql_test
-      RAILS_ENV: development
     depends_on:
       postgres:
         condition: service_healthy
-    networks:
-      - app-network
+        restart: true
 
 volumes:
-  postgres17_data:
-  bundle_cache:
-
-networks:
-  app-network:
-    driver: bridge
+  bundle:

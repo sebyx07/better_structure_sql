@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Measures dump and load on a synthetic schema: seconds, queries and allocated objects per
+# phase, peak memory, and whether the loaded dump dumps to the same bytes again.
+#
+#   bin/bench                      500 tables, on PostgreSQL and on SQLite
+#   bin/bench --tables 5000        another size (every other object type: a tenth of it)
+#   bin/bench --adapter sqlite     only one database: postgresql or sqlite
+#   bin/bench --directory          multi-file dump instead of one file
+#
+# PostgreSQL: DATABASE_URL if exported, else the bss-pg container that bin/setup starts, with
+# BSS_TEST_DB=<name> as in bin/check. The benchmark creates two databases of its own on
+# that server and drops them. SQLite uses temporary files.
+#
+# Exit: 0 measured · 1 the loaded dump differs, or a step failed · 75 environment missing (bin/setup).
+# shellcheck disable=SC2119  # called without arguments on purpose
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=_dx.sh
+source "$(dirname "${BASH_SOURCE[0]}")/_dx.sh"
+cd "$ROOT"
+
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
+
+tables=500
+adapters=(postgresql sqlite)
+output="file"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tables)
+      [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || { usage >&2; exit 2; }
+      tables="$2"; shift 2 ;;
+    --adapter)
+      case "${2:-}" in postgresql | sqlite) adapters=("$2") ;; *) usage >&2; exit 2 ;; esac
+      shift 2 ;;
+    --directory) output=directory; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+
+use_ruby
+require_gems
+url="${DATABASE_URL:-${BSS_TEST_DB:+$BSS_PG_SERVER_URL/$BSS_TEST_DB}}"
+url="${url:-$DEFAULT_DATABASE_URL}"
+unset DATABASE_URL
+
+for adapter in "${adapters[@]}"; do
+  if [ "$adapter" = sqlite ]; then
+    bundle exec ruby benchmark/run.rb "$tables" "$output"
+    continue
+  fi
+  probe=0
+  pg_probe "$url" || probe=$?
+  case "$probe" in
+    1) env_missing "Postgres is not reachable at $(redact_url "$url")" "bin/setup" ;;
+    2) pg_create_database "$url" ;;
+  esac
+  bundle exec ruby benchmark/run.rb "$tables" "$output" "$url"
+done

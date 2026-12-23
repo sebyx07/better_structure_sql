@@ -33,3 +33,8 @@ CREATE TRIGGER trg_large_table_014_update_timestamp BEFORE UPDATE ON public.larg
 CREATE TRIGGER trigger_audit_product_price AFTER UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION audit_product_price_change();
 
 CREATE TRIGGER trigger_update_products_updated_at BEFORE UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE RULE archive_document AS
+    ON DELETE TO public.active_documents DO INSTEAD  UPDATE documents SET archived_at = now()
+  WHERE (documents.id = old.id);
+COMMENT ON RULE "archive_document" ON "public"."active_documents" IS 'Archives instead of deleting';

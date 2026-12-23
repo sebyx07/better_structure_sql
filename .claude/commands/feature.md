@@ -21,7 +21,7 @@ $ARGUMENTS
 5. **Build test-first, primitive-first.** Failing spec, then the code. One reusable primitive with its first real caller; no abstraction before a consumer. New object type → skill `add-schema-object`.
 6. **Prove it** — skill `verify-change`:
    - while iterating: `bin/check files <paths you edited>` or `bin/check fast`
-   - once, before the PR: `bin/check` (rubocop + full rspec, the same as CI)
+   - once, before the PR: `bin/check` (repo guards + rubocop + full rspec; CI runs it too, and more)
    - UI change in `app/` → `bin/dev --detach`, open `http://127.0.0.1:3000/better_structure_sql/schema_versions`, then `bin/stop`
    - exit 75 → the environment is missing, not the change: `bin/setup`, then rerun
    - red is not a pull request: fix the cause, never silence a cop or skip a spec.
@@ -41,11 +41,11 @@ Restate these to every agent you spawn:
 - **Exclusive file set**, named in the brief, plus the paths every other live agent holds. Need a file you do not own → stop and report the collision.
 - **No git at all** — no add, commit, branch, checkout, stash, reset. The coordinator owns git and touches it only once every agent has returned.
 - **Checks narrowed to your own files:** `bin/check files <paths>`. Never bare `bin/check`, never `bin/check fast` (it diffs the whole shared tree).
-- **Database specs need a private database:** `BSS_TEST_DB=bss_<slice> bin/check files <paths>` — created on first use. The suite truncates tables, so two agents on one database corrupt each other.
+- **Database specs need a private database:** `BSS_TEST_DB=bss_<slice> bin/check files <paths>` — created on first use. The suite drops and creates tables, so two agents on one database corrupt each other.
 - **Evidence first, diagnosis second.** A hypothesis in a brief is labelled unverified; the agent may drop any premise the code contradicts and must say so.
 - **Never "ask me".** A subagent cannot reach the user: decide and flag the assumption, or stop and report with evidence.
 
-The coordinator runs the repo-wide `bin/check` once, at the end, and dispatches every slice it names. Shared files (`lib/better_structure_sql.rb`, `dumper.rb`, `configuration.rb`, `CHANGELOG.md`, `README.md`) are a choke point: one owner, or edited last by the coordinator.
+The coordinator runs the repo-wide `bin/check` once, at the end, and dispatches every slice it names. Shared files (`lib/better_structure_sql.rb`, `section_builder.rb`, `section.rb`, `base_adapter.rb`, `configuration.rb`, `CHANGELOG.md`, `README.md`) are a choke point: one owner, or edited last by the coordinator.
 
 **Cap a PR at ~110 changed files.** Past that, split along the slice boundaries even if one PR was asked for, and say why. Merge queue depth is 1 in every mode.
 

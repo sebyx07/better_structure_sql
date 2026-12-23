@@ -17,8 +17,8 @@ $ARGUMENTS
 1. **Resolve the path.** `date +%Y`, `date +%m`, `date +%d`. `ls -d docs/plans/<YYYY>/<MM>/<DD>/1*` → next number = highest `1NN-*` + 1, else `101`. Slug = kebab-case, max 5 words. Plan dir: `docs/plans/<YYYY>/<MM>/<DD>/<1NN>-<slug>/`.
 
 2. **Explore, read-only, in this checkout.** Fan out Explore agents over disjoint areas when the change is broad. Record everything the executor would otherwise search for, as `file:line | pattern`:
-   - the nearest existing feature to mirror: introspection in `lib/better_structure_sql/introspection/`, generator in `lib/better_structure_sql/generators/`, wiring in `lib/better_structure_sql/dumper.rb`
-   - adapter impact: `lib/better_structure_sql/adapters/{postgresql,mysql,sqlite}_adapter.rb` — which adapters gain the feature, which degrade gracefully
+   - the nearest existing feature to mirror: introspection in `lib/better_structure_sql/adapters/{postgresql,mysql,sqlite}/`, generator in `lib/better_structure_sql/generators/`, order in `lib/better_structure_sql/section_builder.rb`
+   - adapter impact: which adapters override the empty default in `lib/better_structure_sql/adapters/base_adapter.rb`, which keep it
    - config surface: `lib/better_structure_sql/configuration.rb`, the initializer template under `lib/generators/`
    - specs to mirror: `spec/generators/`, `spec/adapters/`, `spec/integration/`
    - user-facing docs that go stale: `README.md`, `docs/`, `site/src/pages/`, `CHANGELOG.md`
@@ -27,7 +27,7 @@ $ARGUMENTS
 
    `overview.md`: **Goal** (1–2 sentences, what + why) · **Context** (only the facts the executor needs + reference patterns at `file:line`) · **Plan files, in execution order**, one-line hook each · **Done when** (verifiable: named specs green, `bin/check` green, dump output deterministic across two runs) · **Risks / open questions**.
 
-   One `<NN>-<aspect>.md` per separable area of work, e.g. `01-introspection.md`, `02-generator.md`, `03-dumper-wiring.md`, `04-adapters.md`, `05-docs.md`. Each carries: `> Part of overview.md. Depends on: <NN or none>` · **Files to change** (`path:line` — what, why) · **Steps** (ordered, concrete) · **Tests** (what to add, and `bin/check files <paths>`) · **Done when**.
+   One `<NN>-<aspect>.md` per separable area of work, e.g. `01-adapter.md`, `02-generator.md`, `03-sections.md`, `04-docs.md`. Each carries: `> Part of overview.md. Depends on: <NN or none>` · **Files to change** (`path:line` — what, why) · **Steps** (ordered, concrete) · **Tests** (what to add, and `bin/check files <paths>`) · **Done when**.
 
 4. **Write `status.yml`** in the plan dir — the only tracker:
 

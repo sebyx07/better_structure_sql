@@ -98,6 +98,7 @@ Other:
 - `db:schema:restore` emptied the database and then failed for multi-file versions of earlier releases whose files lack a final `;`. It loads the archive now. One that is damaged, missing or not certainly the stored text is refused before the database is touched, and so is a PostgreSQL role that may drop the database but not create it again
 - `db:schema:store` skipped when the latest version had the right hash but damaged content or a damaged archive, and servers that stored at the same time could store one schema twice. A dump during the store could leave a version whose text and archive differ. A version that a restore would refuse is not stored, and the ones before it are kept
 - `rails destroy better_structure_sql:install` deleted an initializer that was edited or written by hand
+- rubyzip 2.0.0 is no longer accepted: it cannot write the archives of stored versions
 - MySQL: a dump with many `CHECK` constraints took minutes
 - A load puts back everything it changes in the application's connection: `search_path`, the role and settings such as `app.tenant` on PostgreSQL, PRAGMAs such as `foreign_keys` on SQLite, every variable set with `SET` on MySQL
 - PostgreSQL: a load is not cancelled by the `statement_timeout` of the application, keeps every character over a connection with `encoding: latin1`, creates tables as heap whatever `default_table_access_method` is, and extensions in `public` whatever `schema_search_path` is

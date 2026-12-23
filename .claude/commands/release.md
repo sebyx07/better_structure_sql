@@ -30,7 +30,7 @@ $ARGUMENTS (default `auto`)
    - `lib/better_structure_sql/version.rb` → `VERSION = 'X.Y.Z'`
    - `CHANGELOG.md` → rename the filled `## [Unreleased]` to `## [X.Y.Z] - <date +%F>`, drop its empty subsections, add a fresh empty `## [Unreleased]` (Added / Changed / Fixed) above it
    - `bundle install` → refreshes the gem's own version in `Gemfile.lock`
-   - every other mention of the old version: `git grep -n -F '<old version>' -- ':!CHANGELOG.md' ':!*.lock' ':!site/package-lock.json'` (expect `site/package.json`, sometimes README or `site/src/pages/GettingStarted/`); `site/package.json` changed → `npm --prefix site install --package-lock-only`
+   - every other mention of the old version: `git grep -n -F '<old version>' -- ':!CHANGELOG.md' ':!*.lock' ':!site/package-lock.json'` (change only `site/package.json`: a comment, spec or page about what an earlier version did stays); then → `npm --prefix site install --package-lock-only`
 4. **Verify:** `bin/check` green, then `gem build better_structure_sql.gemspec` builds without warnings; delete the built `.gem` file.
 5. **PR:** one commit `release: X.Y.Z` containing only the bump. `git push -u origin HEAD`, then `gh pr create --title "release: X.Y.Z"` with the new changelog section as the body. The title is a contract: the `release-due` checkup finds an open release PR by it. `gh pr checks --watch`.
 6. **Merge** only on green and only when the user asked for the release to go out: `gh pr merge --squash --delete-branch`. Then watch the publish: `gh run watch $(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')`.

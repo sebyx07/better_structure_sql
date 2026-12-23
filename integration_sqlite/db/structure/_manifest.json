@@ -1,12 +1,12 @@
 {
   "version": "1.0",
   "total_files": 5,
-  "total_lines": 129,
+  "total_lines": 153,
   "max_lines_per_file": 500,
   "directories": {
     "05_tables": {
       "files": 1,
-      "lines": 68
+      "lines": 79
     },
     "06_indexes": {
       "files": 1,
@@ -14,15 +14,15 @@
     },
     "08_views": {
       "files": 1,
-      "lines": 11
+      "lines": 10
     },
     "09_triggers": {
       "files": 1,
-      "lines": 17
+      "lines": 30
     },
     "20_migrations": {
       "files": 1,
-      "lines": 10
+      "lines": 11
     }
   }
 }

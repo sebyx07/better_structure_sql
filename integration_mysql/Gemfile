@@ -6,10 +6,10 @@ source 'https://rubygems.org'
 gem 'rails', '~> 8.1.1'
 # The modern asset pipeline for Rails [https://github.com/rails/propshaft]
 gem 'propshaft'
-# Use mysql2 as the database for Active Record
-gem 'mysql2', '~> 0.5'
-# Rails' default MySQL driver; select it with DB_ADAPTER=trilogy
-gem 'trilogy', '~> 2.9'
+# The MySQL drivers: both, or only the one DB_ADAPTER names. mysql2 compiles against the MySQL client
+# headers, trilogy (Rails' default) needs none. Skipping one leaves the lockfile as it is.
+gem 'mysql2', '~> 0.5', install_if: -> { ENV['DB_ADAPTER'] != 'trilogy' }
+gem 'trilogy', '~> 2.9', install_if: -> { ENV['DB_ADAPTER'] != 'mysql2' }
 # Use the Puma web server [https://github.com/puma/puma]
 gem 'puma', '>= 5.0'
 

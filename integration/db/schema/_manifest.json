@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "total_files": 12,
-  "total_lines": 2369,
+  "total_files": 14,
+  "total_lines": 2563,
   "max_lines_per_file": 500,
   "directories": {
     "01_extensions": {
@@ -10,23 +10,23 @@
     },
     "02_types": {
       "files": 1,
-      "lines": 13
+      "lines": 27
     },
     "03_functions": {
       "files": 1,
-      "lines": 332
+      "lines": 344
     },
     "04_sequences": {
       "files": 1,
       "lines": 289
     },
     "05_tables": {
-      "files": 2,
-      "lines": 980
+      "files": 3,
+      "lines": 1107
     },
     "06_indexes": {
       "files": 1,
-      "lines": 399
+      "lines": 408
     },
     "07_foreign_keys": {
       "files": 1,
@@ -34,19 +34,23 @@
     },
     "08_views": {
       "files": 1,
-      "lines": 217
+      "lines": 225
     },
     "09_triggers": {
       "files": 1,
-      "lines": 35
+      "lines": 40
     },
     "10_comments": {
       "files": 1,
-      "lines": 19
+      "lines": 29
+    },
+    "11_policies": {
+      "files": 1,
+      "lines": 8
     },
     "20_migrations": {
       "files": 1,
-      "lines": 15
+      "lines": 16
     }
   }
 }

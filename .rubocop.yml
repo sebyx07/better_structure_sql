@@ -3,6 +3,7 @@ AllCops:
   # The gemspec floor (rails >= 7.1): keeps Rails 8-only APIs such as params.expect out
   TargetRailsVersion: 7.1
   NewCops: enable
+  SuggestExtensions: false
   Exclude:
     - 'vendor/**/*'
     - 'node_modules/**/*'
@@ -46,6 +47,7 @@ Style/DocumentationMethod:
   Enabled: true
   RequireForNonPublicMethods: false
   Exclude:
+    - 'bin/**/*'
     - 'integration/**/*'
     - 'integration_mysql/**/*'
     - 'integration_sqlite/**/*'

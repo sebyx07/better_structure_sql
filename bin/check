@@ -1,28 +1,38 @@
 #!/usr/bin/env bash
-# The gate. CI runs this script (bin/repo-guards fails when it stops), so green here is green there.
+# The gate. CI runs this script (bin/repo-guards fails when it stops), and more: the suite on SQLite and on
+# other versions, the integration apps, the package, the workflow linters (.github/CLAUDE.md).
 #
 #   bin/check                 pre-PR gate: repo guards + rubocop + full rspec (needs Postgres)
 #   bin/check fast            inner loop: repo guards + rubocop on changed files + unit specs (no database)
 #   bin/check files <path>…   only the named files: rubocop on the Ruby ones, rspec on the *_spec.rb ones
 #
+# The steps run at the same time, and bin/parallel-rspec spreads the specs over one process per CPU.
+# BSS_TEST_WORKERS=<n> sets the number of processes; `files` and BSS_TEST_WORKERS=1 use a single one.
+#
 # Database: DATABASE_URL if exported, else the bss-pg container that bin/setup starts
 # (postgresql://postgres:***@127.0.0.1:55432/better_structure_sql_test).
-# BSS_TEST_DB=<name> picks another database on that container and creates it on first
-# use — the suite truncates tables, so agents sharing a checkout each need their own.
+# BSS_TEST_DB=<name> picks another database on that container (DATABASE_URL wins). The suite rewrites its
+# database, so agents sharing a checkout each need their own. Missing databases are created: <name>, and
+# one <name>_worker_<n> per process. BSS_PG_SERVERS adds servers, see bin/parallel-rspec.
 #
 # Exit: 0 green · 75 environment missing (nothing was graded — run bin/setup) · 1 a check failed.
 # Every failure prints the failing command and the command to rerun just that step.
 #
 # `fast` blind spots: specs that load rails_helper and everything in spec/integration
 # are skipped, and rubocop sees only files changed against origin/main.
+# shellcheck disable=SC2119  # use_ruby and require_gems are called without arguments on purpose
 set -uo pipefail
 # shellcheck source-path=SCRIPTDIR source=_dx.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_dx.sh"
 cd "$ROOT" || exit 1
 
-RUBY_FILE_PATTERN='(\.rb|\.rake|\.gemspec|/Gemfile|/Rakefile)$|^(Gemfile|Rakefile)$'
+# What rubocop inspects when it is given no path
+RUBY_FILE_PATTERN='(\.(rb|rake|ru|gemfile|gemspec)|(^|/)(Gemfile|Rakefile|bin/parallel-rspec|exe/[^/]+|integration(_mysql)?/bin/[^/]+))$'
+# Written after rubocop ran on every file, and after it ran on the files changed against origin/main
+RUBOCOP_FULL_STAMP="$DX_STATE_DIR/rubocop-full"
+RUBOCOP_FAST_STAMP="$DX_STATE_DIR/rubocop-fast"
 
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
 
 mode="${1:-full}"
 case "$mode" in
@@ -33,20 +43,90 @@ case "$mode" in
 esac
 
 failed=()
+MAX_COMMAND_LENGTH=300
+started_names=()
+started_commands=()
+started_pids=()
+logs="$(mktemp -d)"
+trap 'kill "${started_pids[@]}" 2>/dev/null; rm -rf "$logs"' EXIT
+trap 'exit 130' INT TERM
 
-# run_step <name> <command…> — runs the command, records a failure, keeps going.
-run_step() {
-  local name="$1" status
+# shorten <command> — `fast` can name hundreds of files
+shorten() {
+  if [ "${#1}" -gt "$MAX_COMMAND_LENGTH" ]; then printf '%s …' "${1:0:$MAX_COMMAND_LENGTH}"; else printf '%s' "$1"; fi
+}
+
+# start_step <name> <command…> — runs the command in the background. finish_steps prints its output in one piece.
+start_step() {
+  local name="$1"
   shift
-  step "$name: $*"
-  "$@"
-  status=$?
-  if [ "$status" -eq 0 ]; then
-    ok "$name"
+  "$@" >"$logs/$name" 2>&1 &
+  started_names+=("$name")
+  started_commands+=("$*")
+  started_pids+=("$!")
+}
+
+finish_steps() {
+  local index status
+  for index in "${!started_names[@]}"; do
+    wait "${started_pids[$index]}"
+    status=$?
+    step "${started_names[$index]}: $(shorten "${started_commands[$index]}")"
+    cat "$logs/${started_names[$index]}"
+    record_step "${started_names[$index]}" "$status" "${started_commands[$index]}"
+  done
+  started_pids=()
+}
+
+# run_step <name> <command…> — runs the command and shows its output, a failure does not stop the script.
+run_step() {
+  local name="$1"
+  shift
+  step "$name: $(shorten "$*")"
+  # In the background: Bash acts on a signal only after a foreground command has ended
+  "$@" &
+  started_pids+=("$!")
+  wait "$!"
+  record_step "$name" "$?" "$*"
+}
+
+# record_step <name> <exit status> <command>
+record_step() {
+  if [ "$2" -eq 0 ]; then
+    ok "$1"
   else
-    printf '  ✗ %s (exit %s)\n' "$name" "$status"
-    failed+=("$name|$*")
+    printf '  ✗ %s (exit %s)\n' "$1" "$2"
+    # Nothing was graded, and the step has said what is missing
+    [ "$2" -ne "$EX_ENV" ] || exit "$EX_ENV"
+    failed+=("$1|$3")
   fi
+}
+
+# start_rubocop <number of files its cache does not know> <argument…>
+# RuboCop loads its cops on first use, so each of its parallel workers loads all of them again. When the
+# cache answers for most files, one process takes a quarter of the CPU time.
+start_rubocop() {
+  local process_option=--no-parallel
+  if [ "$1" -gt 20 ]; then process_option=--parallel; fi
+  shift
+  # Its output goes through a file, so RuboCop cannot see the terminal itself
+  if [ -t 1 ]; then set -- --color "$@"; fi
+  start_step rubocop bundle exec rubocop "$process_option" "$@"
+}
+
+# What RuboCop's cache depends on besides the files. By content: Bundler touches Gemfile.lock in every run.
+rubocop_version() { cksum .rubocop.yml Gemfile.lock; }
+
+# changed_since <stamp file> <path…> — counts the paths changed since the run of rubocop that wrote the
+# stamp: all of them when there is none, or when the configuration changed.
+changed_since() {
+  local stamp="$1" path count=0
+  shift
+  [ "$(cat "$stamp" 2>/dev/null)" = "$(rubocop_version)" ] || stamp=/nonexistent
+  for path in "$@"; do
+    if [ "$path" -nt "$stamp" ]; then count=$((count + 1)); fi
+  done
+  echo "$count"
 }
 
 # Ruby files changed against origin/main (committed, staged, unstaged, untracked), still on disk.
@@ -65,61 +145,57 @@ unit_spec_files() {
 }
 
 use_ruby
-require_gems
+mkdir -p "$DX_STATE_DIR"
 export RAILS_ENV=test
-# For the rerun hint: the local default is spelled out, an exported URL is referenced, never echoed.
-if [ -n "${DATABASE_URL:-}" ]; then rerun_env='RAILS_ENV=test'; else rerun_env="RAILS_ENV=test DATABASE_URL=$DEFAULT_DATABASE_URL"; fi
-private_database=false
-if [ -z "${DATABASE_URL:-}" ] && [ -n "${BSS_TEST_DB:-}" ]; then
-  DEFAULT_DATABASE_URL="$BSS_PG_SERVER_URL/$BSS_TEST_DB"
-  rerun_env="BSS_TEST_DB=$BSS_TEST_DB"
-  private_database=true
+if [ -z "${DATABASE_URL:-}" ]; then
+  [ -z "${BSS_TEST_DB:-}" ] || DEFAULT_DATABASE_URL="$BSS_PG_SERVER_URL/$BSS_TEST_DB"
+  # For the rerun hint: the local default is spelled out, an exported URL is never echoed.
+  rerun_env="RAILS_ENV=test DATABASE_URL=$DEFAULT_DATABASE_URL"
+else
+  rerun_env='RAILS_ENV=test'
 fi
 export DATABASE_URL="${DATABASE_URL:-$DEFAULT_DATABASE_URL}"
 
-require_database() {
-  local probe=0
-  pg_probe "$DATABASE_URL" || probe=$?
-  case "$probe" in
-    1) env_missing "Postgres is not reachable at $(redact_url "$DATABASE_URL")" "bin/setup" ;;
-    2)
-      if [ "$private_database" = true ]; then
-        pg_create_database "$DATABASE_URL" || exit 1
-        return
-      fi
-      env_missing "database ${DATABASE_URL##*/} does not exist on $(redact_url "$DATABASE_URL")" "bin/setup" ;;
-  esac
-}
-
 case "$mode" in
   full)
-    require_database
-    run_step guards bin/repo-guards
-    run_step rubocop bundle exec rubocop
-    run_step rspec bundle exec rspec --format progress --no-profile
+    start_step guards bin/repo-guards
+    mapfile -t ruby_files < <(git ls-files --cached --others --exclude-standard '*.rb' '*.rake')
+    start_rubocop "$(changed_since "$RUBOCOP_FULL_STAMP" "${ruby_files[@]}")"
+    run_step rspec bin/parallel-rspec
+    finish_steps
+    rubocop_version | tee "$RUBOCOP_FULL_STAMP" >"$RUBOCOP_FAST_STAMP"
     ;;
   fast)
-    run_step guards bin/repo-guards
+    start_step guards bin/repo-guards
     mapfile -t ruby_files < <(changed_ruby_files)
     if [ "${#ruby_files[@]}" -gt 0 ]; then
-      run_step rubocop bundle exec rubocop --force-exclusion "${ruby_files[@]}"
+      start_rubocop "$(changed_since "$RUBOCOP_FAST_STAMP" "${ruby_files[@]}")" --force-exclusion "${ruby_files[@]}"
     else
       step "rubocop: no Ruby files changed against origin/main — skipped"
     fi
     mapfile -t unit_specs < <(unit_spec_files)
-    run_step rspec bundle exec rspec --format progress --no-profile "${unit_specs[@]}"
+    run_step rspec bin/parallel-rspec "${unit_specs[@]}"
+    finish_steps
+    rubocop_version >"$RUBOCOP_FAST_STAMP"
     ;;
   files)
     ruby_files=()
     spec_files=()
     for path in "$@"; do
       [ -e "$path" ] || { echo "bin/check files: no such file: $path" >&2; exit 2; }
-      if printf '%s\n' "$path" | grep -qE "$RUBY_FILE_PATTERN"; then ruby_files+=("$path"); fi
-      case "$path" in *_spec.rb) spec_files+=("$path") ;; esac
     done
-    if [ "${#spec_files[@]}" -gt 0 ] && grep -lq 'rails_helper' "${spec_files[@]}"; then require_database; fi
-    [ "${#ruby_files[@]}" -eq 0 ] || run_step rubocop bundle exec rubocop --force-exclusion "${ruby_files[@]}"
-    [ "${#spec_files[@]}" -eq 0 ] || run_step rspec bundle exec rspec --format progress --no-profile "${spec_files[@]}"
+    # find: a directory stands for the files in it
+    while IFS= read -r path; do
+      if [[ "$path" =~ $RUBY_FILE_PATTERN ]]; then ruby_files+=("$path"); fi
+      if [[ "$path" == *_spec.rb ]]; then spec_files+=("$path"); fi
+    done < <(find "$@" -type f | sort -u)
+    if [ "${#ruby_files[@]}" -eq 0 ]; then
+      step "no Ruby file among the given paths — nothing was checked"
+      exit 0
+    fi
+    start_rubocop "${#ruby_files[@]}" --force-exclusion "${ruby_files[@]}"
+    [ "${#spec_files[@]}" -eq 0 ] || run_step rspec bin/parallel-rspec --workers 1 "${spec_files[@]}"
+    finish_steps
     ;;
 esac
 
@@ -128,14 +204,18 @@ if [ "${#failed[@]}" -eq 0 ]; then
   exit 0
 fi
 
+# Checked only now: it costs a second, and a missing gem fails every step anyway
+require_gems
+
 printf '\nbin/check %s: FAILED (%s step(s))\n' "$mode" "${#failed[@]}"
 for entry in "${failed[@]}"; do
   name="${entry%%|*}"
   command="${entry#*|}"
   rerun="$command"
+  [ "${#command}" -le "$MAX_COMMAND_LENGTH" ] || rerun="bin/check $mode"
   # spec/examples.txt records the last run, so rspec can rerun just the failures.
-  [ "$name" != rspec ] || rerun='bundle exec rspec --only-failures'
-  printf '  ✗ %s\n      failing command: %s\n      rerun:           %s %s\n' "$name" "$command" "$rerun_env" "$rerun"
+  [ "$name" != rspec ] || rerun="$rerun_env bundle exec rspec --only-failures"
+  printf '  ✗ %s\n      failing command: %s\n      rerun:           %s\n' "$name" "$(shorten "$command")" "$rerun"
 done
 printf '  rubocop: "bundle exec rubocop -a <file>" applies the safe autocorrections.\n'
 exit 1

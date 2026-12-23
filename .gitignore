@@ -1,64 +1,37 @@
+# Ruby
 *.gem
-*.log
 *.rbc
-/.config
-/coverage/
-/InstalledFiles
-/pkg/
-/spec/reports/
-/spec/examples.txt
-/test/tmp/
-/test/version_tmp/
-/tmp/
-
-# Used by dotenv library to load environment variables.
-.env
-
-# rspec failure tracking
-.rspec_status
-
-## Specific to RubyGems:
 /.bundle/
 /vendor/bundle
-lib/bundler/man/
-
-# unless supporting rvm < 1.11.0 or doing something fancy, ignore this:
-.rvmrc
-
-# if using bower-rails ignore default bower_components path bower.json files
-/vendor/assets/bower_components
-*.bowerrc
-bower.json
-
-# Ignore bundler config.
-/.bundle
-
-# Ignore all logfiles and tempfiles.
-/log/*
+/coverage/
+/pkg/
+/spec/examples.txt
+/spec/reports/
+/log/
 /tmp/*
-!/log/.keep
 !/tmp/.keep
-
-# Ignore integration app logs
-/integration/log/*
-
-# Ignore pidfiles, but keep the directory.
-/tmp/pids/*
-!/tmp/pids/.keep
-
-# Ignore master key for decrypting credentials and more.
-/config/master.key
-
-# Mac specific
-.DS_Store
-
-# IDE
-.idea
-.vscode
-*.swp
-*.swo
-*~
-integration_mysql/db/structure.sql
 
 # CI matrix lockfiles (gemfiles/matrix.gemfile), resolved per run
 /gemfiles/*.lock
+
+# Integration apps: keys, logs, caches, round-trip output, storage, the single-file dump
+# (their committed dump is the directory: db/schema/, db/structure/)
+/integration*/config/*.key
+/integration*/log/*
+/integration*/tmp/*
+!/integration*/*/.keep
+/integration*/storage/
+/integration*/.bundle/
+/integration*/db/structure.sql
+*.sqlite3
+*.sqlite3-*
+
+# Environment, editors, operating systems
+.env
+.idea
+.vscode
+*.log
+*.swp
+*.swo
+*~
+.DS_Store

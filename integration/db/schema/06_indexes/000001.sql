@@ -12,6 +12,10 @@ CREATE INDEX index_categories_on_position ON public.categories USING btree ("pos
 
 CREATE UNIQUE INDEX index_categories_on_slug ON public.categories USING btree (slug);
 
+CREATE INDEX index_documents_on_search ON public.documents USING gin (search);
+
+CREATE UNIQUE INDEX index_documents_on_tenant_id_and_slug ON public.documents USING btree (tenant_id, slug);
+
 CREATE INDEX index_events_on_event_data ON public.events USING gin (event_data);
 
 CREATE INDEX index_events_on_event_name ON public.events USING btree (event_name);
@@ -397,3 +401,8 @@ CREATE UNIQUE INDEX index_users_on_email ON public.users USING btree (email);
 CREATE INDEX index_users_on_lower_email ON public.users USING btree (lower((email)::text));
 
 CREATE INDEX index_users_on_uuid ON public.users USING btree (uuid);
+
+CREATE STATISTICS public.documents_tenant_region (ndistinct, dependencies) ON tenant_id, region FROM documents;
+COMMENT ON STATISTICS "documents_tenant_region" IS 'A tenant uses few regions';
+
+ALTER TABLE ONLY "documents" REPLICA IDENTITY USING INDEX "index_documents_on_tenant_id_and_slug";

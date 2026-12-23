@@ -20,6 +20,13 @@ RSpec.configure do |config|
 
   config.default_formatter = 'doc' if config.files_to_run.one?
 
+  # It would end the run at this example, with the status of the call: green, whatever failed before
+  config.around do |example|
+    example.run
+  rescue SystemExit => e
+    raise "The example ended the process with status #{e.status}"
+  end
+
   config.order = :random
   Kernel.srand config.seed
 end

@@ -1,12 +1,12 @@
-CREATE TABLE IF NOT EXISTS ar_internal_metadata (
+CREATE TABLE IF NOT EXISTS "ar_internal_metadata" (
   "key" varchar NOT NULL,
   "value" varchar,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("key")
 );
 
-CREATE TABLE IF NOT EXISTS better_structure_sql_schema_versions (
+CREATE TABLE IF NOT EXISTS "better_structure_sql_schema_versions" (
   "id" bigint NOT NULL DEFAULT nextval('better_structure_sql_schema_versions_id_seq'::regclass),
   "content" text NOT NULL,
   "zip_archive" bytea,
@@ -16,27 +16,43 @@ CREATE TABLE IF NOT EXISTS better_structure_sql_schema_versions (
   "content_size" bigint NOT NULL,
   "line_count" integer NOT NULL,
   "file_count" integer,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "content_hash" varchar(32) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT format_type_check CHECK (((format_type)::text = ANY ((ARRAY['sql'::character varying, 'rb'::character varying])::text[]))),
-  CONSTRAINT output_mode_check CHECK (((output_mode)::text = ANY ((ARRAY['single_file'::character varying, 'multi_file'::character varying])::text[])))
+  CONSTRAINT "format_type_check" CHECK (((format_type)::text = ANY (ARRAY[('sql'::character varying)::text, ('rb'::character varying)::text]))),
+  CONSTRAINT "output_mode_check" CHECK (((output_mode)::text = ANY (ARRAY[('single_file'::character varying)::text, ('multi_file'::character varying)::text])))
 );
 
-CREATE TABLE IF NOT EXISTS categories (
+ALTER SEQUENCE "better_structure_sql_schema_versions_id_seq" OWNED BY "better_structure_sql_schema_versions"."id";
+
+CREATE TABLE IF NOT EXISTS "categories" (
   "id" bigint NOT NULL DEFAULT nextval('categories_id_seq'::regclass),
   "name" varchar NOT NULL,
   "slug" varchar NOT NULL,
   "description" text,
   "parent_id" integer,
   "position" integer DEFAULT 0,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id")
 );
 
-CREATE TABLE IF NOT EXISTS events (
+ALTER SEQUENCE "categories_id_seq" OWNED BY "categories"."id";
+
+CREATE TABLE IF NOT EXISTS "documents" (
+  "id" bigint NOT NULL GENERATED ALWAYS AS IDENTITY (START WITH 1 MINVALUE 1 MAXVALUE 9223372036854775807),
+  "tenant_id" integer NOT NULL,
+  "region" text NOT NULL,
+  "slug" text COLLATE case_insensitive NOT NULL,
+  "title" text NOT NULL,
+  "body" text,
+  "archived_at" timestamptz,
+  "search" tsvector GENERATED ALWAYS AS (to_tsvector('document_search'::regconfig, ((title || ' '::text) || COALESCE(body, ''::text)))) STORED,
+  PRIMARY KEY ("id")
+);
+
+CREATE TABLE IF NOT EXISTS "events" (
   "id" uuid NOT NULL DEFAULT uuid_generate_v8(),
   "user_id" bigint,
   "event_type" varchar NOT NULL,
@@ -46,10 +62,10 @@ CREATE TABLE IF NOT EXISTS events (
   "user_agent" varchar,
   "occurred_at" timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY ("id"),
-  CONSTRAINT check_event_type_not_empty CHECK (((length((event_type)::text) > 0) AND (length((event_name)::text) > 0)))
+  CONSTRAINT "check_event_type_not_empty" CHECK (((length((event_type)::text) > 0) AND (length((event_name)::text) > 0)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_000 (
+CREATE TABLE IF NOT EXISTS "large_table_000" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_000_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -59,14 +75,16 @@ CREATE TABLE IF NOT EXISTS large_table_000 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_000_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_000_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_001 (
+ALTER SEQUENCE "large_table_000_id_seq" OWNED BY "large_table_000"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_001" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_001_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -76,13 +94,15 @@ CREATE TABLE IF NOT EXISTS large_table_001 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_001_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_001_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_002 (
+ALTER SEQUENCE "large_table_001_id_seq" OWNED BY "large_table_001"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_002" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_002_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -92,14 +112,16 @@ CREATE TABLE IF NOT EXISTS large_table_002 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_002_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_002_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_003 (
+ALTER SEQUENCE "large_table_002_id_seq" OWNED BY "large_table_002"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_003" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_003_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -109,13 +131,15 @@ CREATE TABLE IF NOT EXISTS large_table_003 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_003_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_003_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_004 (
+ALTER SEQUENCE "large_table_003_id_seq" OWNED BY "large_table_003"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_004" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_004_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -125,14 +149,16 @@ CREATE TABLE IF NOT EXISTS large_table_004 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_004_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_004_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_005 (
+ALTER SEQUENCE "large_table_004_id_seq" OWNED BY "large_table_004"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_005" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_005_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -142,13 +168,15 @@ CREATE TABLE IF NOT EXISTS large_table_005 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_005_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_005_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_006 (
+ALTER SEQUENCE "large_table_005_id_seq" OWNED BY "large_table_005"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_006" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_006_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -158,14 +186,16 @@ CREATE TABLE IF NOT EXISTS large_table_006 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_006_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_006_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_007 (
+ALTER SEQUENCE "large_table_006_id_seq" OWNED BY "large_table_006"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_007" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_007_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -175,13 +205,15 @@ CREATE TABLE IF NOT EXISTS large_table_007 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_007_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_007_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_008 (
+ALTER SEQUENCE "large_table_007_id_seq" OWNED BY "large_table_007"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_008" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_008_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -191,14 +223,16 @@ CREATE TABLE IF NOT EXISTS large_table_008 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_008_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_008_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_009 (
+ALTER SEQUENCE "large_table_008_id_seq" OWNED BY "large_table_008"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_009" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_009_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -208,13 +242,15 @@ CREATE TABLE IF NOT EXISTS large_table_009 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_009_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_009_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_010 (
+ALTER SEQUENCE "large_table_009_id_seq" OWNED BY "large_table_009"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_010" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_010_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -224,14 +260,16 @@ CREATE TABLE IF NOT EXISTS large_table_010 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_010_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_010_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_011 (
+ALTER SEQUENCE "large_table_010_id_seq" OWNED BY "large_table_010"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_011" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_011_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -241,13 +279,15 @@ CREATE TABLE IF NOT EXISTS large_table_011 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_011_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_011_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_012 (
+ALTER SEQUENCE "large_table_011_id_seq" OWNED BY "large_table_011"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_012" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_012_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -257,14 +297,16 @@ CREATE TABLE IF NOT EXISTS large_table_012 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_012_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_012_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_013 (
+ALTER SEQUENCE "large_table_012_id_seq" OWNED BY "large_table_012"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_013" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_013_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -274,13 +316,15 @@ CREATE TABLE IF NOT EXISTS large_table_013 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_013_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_013_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_014 (
+ALTER SEQUENCE "large_table_013_id_seq" OWNED BY "large_table_013"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_014" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_014_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -290,14 +334,16 @@ CREATE TABLE IF NOT EXISTS large_table_014 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_014_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_014_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_015 (
+ALTER SEQUENCE "large_table_014_id_seq" OWNED BY "large_table_014"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_015" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_015_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -307,13 +353,15 @@ CREATE TABLE IF NOT EXISTS large_table_015 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_015_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_015_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_016 (
+ALTER SEQUENCE "large_table_015_id_seq" OWNED BY "large_table_015"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_016" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_016_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -323,14 +371,16 @@ CREATE TABLE IF NOT EXISTS large_table_016 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_016_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_016_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_017 (
+ALTER SEQUENCE "large_table_016_id_seq" OWNED BY "large_table_016"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_017" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_017_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -340,13 +390,15 @@ CREATE TABLE IF NOT EXISTS large_table_017 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_017_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_017_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_018 (
+ALTER SEQUENCE "large_table_017_id_seq" OWNED BY "large_table_017"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_018" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_018_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -356,14 +408,16 @@ CREATE TABLE IF NOT EXISTS large_table_018 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_018_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_018_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_019 (
+ALTER SEQUENCE "large_table_018_id_seq" OWNED BY "large_table_018"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_019" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_019_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -373,13 +427,15 @@ CREATE TABLE IF NOT EXISTS large_table_019 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_019_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_019_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_020 (
+ALTER SEQUENCE "large_table_019_id_seq" OWNED BY "large_table_019"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_020" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_020_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -389,14 +445,16 @@ CREATE TABLE IF NOT EXISTS large_table_020 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_020_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_020_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_021 (
+ALTER SEQUENCE "large_table_020_id_seq" OWNED BY "large_table_020"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_021" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_021_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -406,13 +464,15 @@ CREATE TABLE IF NOT EXISTS large_table_021 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_021_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_021_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_022 (
+ALTER SEQUENCE "large_table_021_id_seq" OWNED BY "large_table_021"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_022" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_022_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -422,14 +482,16 @@ CREATE TABLE IF NOT EXISTS large_table_022 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   "related_id" bigint,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_022_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_022_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_023 (
+ALTER SEQUENCE "large_table_022_id_seq" OWNED BY "large_table_022"."id";
+
+CREATE TABLE IF NOT EXISTS "large_table_023" (
   "id" bigint NOT NULL DEFAULT nextval('large_table_023_id_seq'::regclass),
   "name" varchar NOT NULL,
   "description" text,
@@ -439,107 +501,10 @@ CREATE TABLE IF NOT EXISTS large_table_023 (
   "metadata" jsonb DEFAULT '{}'::jsonb,
   "ip_address" inet,
   "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
+  "created_at" timestamp(6) NOT NULL,
+  "updated_at" timestamp(6) NOT NULL,
   PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_023_status CHECK (((status >= 0) AND (status <= 10)))
+  CONSTRAINT "chk_large_table_023_status" CHECK (((status >= 0) AND (status <= 10)))
 );
 
-CREATE TABLE IF NOT EXISTS large_table_024 (
-  "id" bigint NOT NULL DEFAULT nextval('large_table_024_id_seq'::regclass),
-  "name" varchar NOT NULL,
-  "description" text,
-  "status" integer DEFAULT 0,
-  "price" numeric(10,2),
-  "active" boolean DEFAULT true,
-  "metadata" jsonb DEFAULT '{}'::jsonb,
-  "ip_address" inet,
-  "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
-  "related_id" bigint,
-  PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_024_status CHECK (((status >= 0) AND (status <= 10)))
-);
-
-CREATE TABLE IF NOT EXISTS large_table_025 (
-  "id" bigint NOT NULL DEFAULT nextval('large_table_025_id_seq'::regclass),
-  "name" varchar NOT NULL,
-  "description" text,
-  "status" integer DEFAULT 0,
-  "price" numeric(10,2),
-  "active" boolean DEFAULT true,
-  "metadata" jsonb DEFAULT '{}'::jsonb,
-  "ip_address" inet,
-  "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
-  PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_025_status CHECK (((status >= 0) AND (status <= 10)))
-);
-
-CREATE TABLE IF NOT EXISTS large_table_026 (
-  "id" bigint NOT NULL DEFAULT nextval('large_table_026_id_seq'::regclass),
-  "name" varchar NOT NULL,
-  "description" text,
-  "status" integer DEFAULT 0,
-  "price" numeric(10,2),
-  "active" boolean DEFAULT true,
-  "metadata" jsonb DEFAULT '{}'::jsonb,
-  "ip_address" inet,
-  "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
-  "related_id" bigint,
-  PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_026_status CHECK (((status >= 0) AND (status <= 10)))
-);
-
-CREATE TABLE IF NOT EXISTS large_table_027 (
-  "id" bigint NOT NULL DEFAULT nextval('large_table_027_id_seq'::regclass),
-  "name" varchar NOT NULL,
-  "description" text,
-  "status" integer DEFAULT 0,
-  "price" numeric(10,2),
-  "active" boolean DEFAULT true,
-  "metadata" jsonb DEFAULT '{}'::jsonb,
-  "ip_address" inet,
-  "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
-  PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_027_status CHECK (((status >= 0) AND (status <= 10)))
-);
-
-CREATE TABLE IF NOT EXISTS large_table_028 (
-  "id" bigint NOT NULL DEFAULT nextval('large_table_028_id_seq'::regclass),
-  "name" varchar NOT NULL,
-  "description" text,
-  "status" integer DEFAULT 0,
-  "price" numeric(10,2),
-  "active" boolean DEFAULT true,
-  "metadata" jsonb DEFAULT '{}'::jsonb,
-  "ip_address" inet,
-  "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
-  "related_id" bigint,
-  PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_028_status CHECK (((status >= 0) AND (status <= 10)))
-);
-
-CREATE TABLE IF NOT EXISTS large_table_029 (
-  "id" bigint NOT NULL DEFAULT nextval('large_table_029_id_seq'::regclass),
-  "name" varchar NOT NULL,
-  "description" text,
-  "status" integer DEFAULT 0,
-  "price" numeric(10,2),
-  "active" boolean DEFAULT true,
-  "metadata" jsonb DEFAULT '{}'::jsonb,
-  "ip_address" inet,
-  "external_id" uuid,
-  "created_at" timestamp NOT NULL,
-  "updated_at" timestamp NOT NULL,
-  PRIMARY KEY ("id"),
-  CONSTRAINT chk_large_table_029_status CHECK (((status >= 0) AND (status <= 10)))
-);
+ALTER SEQUENCE "large_table_023_id_seq" OWNED BY "large_table_023"."id";

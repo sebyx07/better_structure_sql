@@ -8,6 +8,8 @@ CREATE INDEX `idx_accounts_price_desc` ON `accounts` (`price` DESC, `quantity`);
 
 CREATE UNIQUE INDEX `uq_accounts_region_code` ON `accounts` (`region`, `code`);
 
+CREATE INDEX `idx_audit_logs_account` ON `audit_logs` (`account_id`, `logged_on`) COMMENT 'History of one account';
+
 CREATE INDEX `index_better_structure_sql_schema_versions_on_content_hash` ON `better_structure_sql_schema_versions` (`content_hash`);
 
 CREATE INDEX `index_better_structure_sql_schema_versions_on_created_at` ON `better_structure_sql_schema_versions` (`created_at` DESC);

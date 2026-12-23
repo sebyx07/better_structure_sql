@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared helpers for bin/setup, bin/check, bin/dev and bin/stop. Sourced, never run.
+# Shared helpers for the Bash scripts in bin/. Sourced, never run.
 # shellcheck disable=SC2034  # variables here are read by the scripts that source this file
 #
 # Exit codes used by every script:
@@ -23,6 +23,21 @@ DEFAULT_DATABASE_URL="${BSS_PG_SERVER_URL}/better_structure_sql_test"
 DX_STATE_DIR="$ROOT/tmp/dx"
 PG_STARTED_MARKER="$DX_STATE_DIR/pg-started-by-setup"
 DEV_PID_FILE="$ROOT/integration/tmp/pids/server.pid"
+
+# port_open <port> — something listens on it (no gem needed, unlike pg_probe)
+port_open() { (: <>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+# dev_server_pid — prints the pid of the running bin/dev server, fails when there is none. A pid file
+# survives a crash or a reboot, and its number may belong to another program by then.
+dev_server_pid() {
+  local pid
+  [ -f "$DEV_PID_FILE" ] || return 1
+  pid="$(cat "$DEV_PID_FILE")"
+  case "$(ps -p "$pid" -o args= 2>/dev/null)" in
+    puma*'[integration]'* | *'bin/rails server'*) printf '%s\n' "$pid" ;;
+    *) return 1 ;;
+  esac
+}
 
 step() { printf '\n▸ %s\n' "$*"; }
 ok() { printf '  ✔ %s\n' "$*"; }
@@ -59,14 +74,14 @@ use_ruby() {
   elif command -v rbenv >/dev/null 2>&1; then
     if [ "${1:-}" = install ]; then
       rbenv install --skip-existing "$want" ||
-        env_missing "rbenv could not install ruby $want" "rbenv install $want"
+        env_missing "rbenv could not install ruby $want" "update ruby-build if it does not know $want, then: rbenv install $want"
     fi
     export RBENV_VERSION="$want"
     PATH="$(rbenv root)/shims:$PATH"
   fi
   export PATH
 
-  have="$(ruby -e 'print RUBY_VERSION' 2>/dev/null || true)"
+  have="$(ruby --disable=gems -e 'print RUBY_VERSION' 2>/dev/null || true)"
   [ -n "$have" ] ||
     env_missing "ruby $want is not installed" "install mise (https://mise.jdx.dev) or rbenv, then run bin/setup"
   [ "$have" = "$want" ] ||

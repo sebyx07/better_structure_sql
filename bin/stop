@@ -6,7 +6,7 @@
 #
 # A Postgres that was already running when bin/setup ran (yours, or another session's)
 # is left alone: bin/setup records the containers it started in tmp/dx/.
-# The container is stopped, never removed — its data survives and bin/setup restarts it.
+# The container is stopped, never removed: bin/setup restarts it, with an empty server (its data is in RAM).
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=_dx.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_dx.sh"
@@ -21,12 +21,7 @@ esac
 
 stop_dev_server() {
   local pid waited=0
-  if [ ! -f "$DEV_PID_FILE" ]; then
-    echo "bin/dev server: not running"
-    return
-  fi
-  pid="$(cat "$DEV_PID_FILE")"
-  if kill -0 "$pid" 2>/dev/null; then
+  if pid="$(dev_server_pid)"; then
     kill -TERM "$pid"
     while kill -0 "$pid" 2>/dev/null; do
       waited=$((waited + 1))
@@ -38,23 +33,24 @@ stop_dev_server() {
     done
     echo "bin/dev server: stopped (pid $pid)"
   else
-    echo "bin/dev server: not running (stale pid file removed)"
+    echo "bin/dev server: not running"
   fi
   rm -f "$DEV_PID_FILE"
 }
 
 stop_private_postgres() {
-  local container
+  local container started_at
   if [ ! -f "$PG_STARTED_MARKER" ]; then
     echo "postgres: not started by bin/setup — left running"
     return
   fi
-  container="$(cat "$PG_STARTED_MARKER")"
-  if docker container inspect "$container" >/dev/null 2>&1; then
+  read -r container started_at <"$PG_STARTED_MARKER"
+  container="${container#/}"
+  if [ "$(docker container inspect --format '{{.State.StartedAt}}' "$container" 2>/dev/null)" = "$started_at" ]; then
     docker stop "$container" >/dev/null
-    echo "postgres: stopped container $container (data kept; bin/setup restarts it)"
+    echo "postgres: stopped container $container (bin/setup restarts it)"
   else
-    echo "postgres: container $container is gone"
+    echo "postgres: the container bin/setup started here is gone, or was started again by somebody else — left alone"
   fi
   rm -f "$PG_STARTED_MARKER"
 }
