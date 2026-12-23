@@ -30,8 +30,8 @@ gate and what it reads: `bin/check` and its steps (`bin/repo-guards`, RuboCop wi
 RSpec with `.rspec`), `bin/setup` and `bin/_dx.sh` (the Ruby in `.ruby-version`, the bundle in
 `Gemfile.lock`, the `bss-pg` PostgreSQL container or `DATABASE_URL`), `config/database.yml`,
 `spec/spec_helper.rb` and `spec/rails_helper.rb`, the round-trip oracle
-`spec/integration/postgresql_round_trip_spec.rb` with its fixture
-`spec/fixtures/postgresql_round_trip.sql`, and the file under `lib/` or `app/` the failing spec
+`spec/integration/postgresql_round_trip_spec.rb` with its fixture directory
+`spec/fixtures/postgresql_round_trip/`, and the file under `lib/` or `app/` the failing spec
 names. A cause is a `path:line` you read.
 
 A `bin/check` run that exited 75 graded nothing: the environment was missing (no Ruby, no bundle,

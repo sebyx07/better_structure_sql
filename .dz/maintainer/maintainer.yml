@@ -60,7 +60,8 @@ pr:
   auto_merge_scope: any
   require_review: true
   # The one required check: ci.yml's aggregate job. Every CI job must pass. Ruby head, Rails edge
-  # and the newest PostgreSQL run monthly in canary.yml and are fixed by the `improve` checkup.
+  # and the newest PostgreSQL, MySQL and MariaDB run monthly in canary.yml and are fixed by the
+  # `improve` checkup.
   required_checks:
     - "CI OK"
   close_awaiting_author_after_days: 60
@@ -92,27 +93,26 @@ review:
         Introspection SQL is a security boundary: every identifier or value that reaches a query
         goes through connection.quote / quote_table_name, never raw interpolation. Every result
         list needs a deterministic ORDER BY (or a Ruby sort) so dumps are byte-stable. A
-        capability added to one adapter needs the matching supports_*? flag and behaviour on the
-        other two (PostgreSQL, MySQL, SQLite) or an explicit graceful no-op, with specs per adapter.
+        capability added to one adapter needs its empty default in BaseAdapter, which the adapters
+        of the other databases inherit, with specs per adapter that implements it.
     - path: "lib/better_structure_sql/generators/**"
       instructions: >-
         Generated SQL must load back: check identifier quoting, reserved words, and that the
         statement is valid for the adapter that produced the data. Output must be deterministic
         (no hash-order iteration, no timestamps). Each generator stays one object type.
-    - path: "lib/better_structure_sql/dumper.rb"
+    - path: "lib/better_structure_sql/section_builder.rb"
       instructions: >-
-        Section load order is a contract shared by dump_single_file (the *_section methods),
-        generate_sections_for_multi_file and FileWriter::SECTION_DIRECTORIES (extensions,
-        types/domains, functions, sequences, tables, indexes, foreign_keys,
-        views/materialized_views, triggers, comments, migrations). A change to one place needs
-        lib/better_structure_sql/file_writer.rb, schema_loader.rb and schema_versions.rb (they
-        read the numbered directories back in that order) to agree, plus a round-trip load spec.
-        Objects inside a section that depend on each other stay ordered by CreationOrder /
-        DependencyResolver, deterministically.
+        SectionBuilder#build is the one place that decides what a dump contains and in which
+        order; the single-file and the multi-file dump render the same sections. A section moved
+        or added needs a FileWriter::SECTION_DIRECTORIES number that sorts the same way
+        (schema_loader.rb and schema_versions.rb read the directories back by name), a line in
+        Section::LAYOUT, and a round-trip load spec. Objects inside a section that depend on each
+        other stay ordered by CreationOrder / DependencyResolver, deterministically.
     - path: "lib/better_structure_sql/file_writer.rb"
       instructions: >-
         Numbered directory prefixes are the multi-file load order and must match the section order
-        in dumper.rb. Chunking must stay deterministic (same schema, same file split).
+        in section_builder.rb. File names and splits depend only on the schema: same schema, same
+        files, in both file layouts.
     - path: "app/**"
       instructions: >-
         The engine renders stored schema content: it must stay escaped (no raw / html_safe on

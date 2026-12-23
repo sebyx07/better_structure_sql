@@ -11,19 +11,20 @@
 `better_structure_sql` is a RubyGems gem that dumps a Rails app's database structure to clean,
 deterministic SQL without `pg_dump` / `mysqldump` / the `sqlite3` CLI. Pieces:
 
-- `lib/better_structure_sql/adapters/` — one adapter per database (PostgreSQL, MySQL, SQLite)
-  behind `BaseAdapter` and `Registry`; introspection SQL over `pg_catalog`,
+- `lib/better_structure_sql/adapters/` — one adapter per database (PostgreSQL, MySQL, SQLite),
+  split into one module per object type, behind `BaseAdapter` and `Registry`; introspection SQL over `pg_catalog`,
   `information_schema`, `sqlite_master` / `PRAGMA`, plus `supports_*?` capability flags.
-- `lib/better_structure_sql/introspection/` — thin per-object fetchers delegating to the adapter.
+- `lib/better_structure_sql/introspection.rb` — `fetch_*` for host apps, delegating to the adapter;
+  the dump does not go through it.
 - `lib/better_structure_sql/generators/` — one generator per object type, `generate(object)`
   returns SQL; inherits `Generators::Base`.
-- `dumper.rb` (orchestration), `file_writer.rb` + `manifest_generator.rb` (multi-file output in
+- `section_builder.rb` (what a dump contains, in load order), `dumper.rb` (renders it), `file_writer.rb` + `manifest_generator.rb` (multi-file output in
   numbered directories), `schema_loader.rb` (loads both modes back), `schema_versions.rb` /
   `schema_version.rb` / `zip_generator.rb` (stored versions, MD5 dedup, ZIP archives).
 - `app/` + `engine.rb` — a mountable Rails engine browsing stored versions; `railtie.rb` and
   rake tasks.
 - Specs: RSpec under `spec/` against a real PostgreSQL (`DATABASE_URL`); adapter specs for MySQL
-  and SQLite; `integration*/` are sample apps (excluded from RuboCop).
+  and SQLite; `integration*/` are sample apps (RuboCop checks them, except for the documentation cops).
 
 ## What to reject
 
@@ -50,12 +51,11 @@ deterministic SQL without `pg_dump` / `mysqldump` / the `sqlite3` CLI. Pieces:
   database (or asserts the exact SQL) and compares.
 
 **Section ordering**
-- The load order is a contract across five places: `Dumper#dump_single_file` (the `*_section`
-  methods), `Dumper#generate_sections_for_multi_file`, `FileWriter::SECTION_DIRECTORIES` (the
-  numbered directory prefixes), `SchemaLoader#sql_files_in_load_order` and the readers in
-  `schema_versions.rb` that hash and store a multi-file dump. Order: extensions, types/domains,
-  functions, sequences, tables, indexes, foreign_keys, views/materialized_views, triggers,
-  comments, migrations. A change in one without the others is a finding.
+- `SectionBuilder#build` decides the load order for both layouts, and
+  `FileWriter::SECTION_DIRECTORIES` numbers the directories `SchemaLoader` and `schema_versions.rb`
+  read back by name. The order is the table in `CLAUDE.md` § Dump order. A section whose directory
+  number sorts differently from its place in `build` is a finding, and so is a second place that
+  decides what a dump contains.
 - Inside a section, objects that depend on each other are ordered by `CreationOrder` /
   `DependencyResolver` (views, materialized views, functions that need a relation, types that
   need a function or another type). A change that emits such objects in plain name order, or
@@ -65,8 +65,8 @@ deterministic SQL without `pg_dump` / `mysqldump` / the `sqlite3` CLI. Pieces:
   SQLite they are inline by design.
 
 **Adapter parity**
-- A capability added to one adapter without the `supports_*?` flag and the other adapters either
-  implementing it or returning an empty result (graceful degradation), with a spec per adapter.
+- A `fetch_*` or `supports_*?` added to one adapter without its empty default in `BaseAdapter`, or
+  without a spec for each adapter that implements it.
 - Adapter-specific SQL leaking into a generator that other adapters also call, without a branch
   on the adapter or capability.
 - A `require 'mysql2'` / `require 'sqlite3'` at load time: adapter gems load lazily with a
@@ -114,7 +114,7 @@ deterministic SQL without `pg_dump` / `mysqldump` / the `sqlite3` CLI. Pieces:
   under it must pass; none may `continue-on-error`.
 - Locally `bin/check` runs RuboCop and the suite against PostgreSQL; it exits 75 (could not
   grade) when Postgres is unreachable. A change that has not passed it is not proven.
-- `canary.yml` (monthly: Ruby head, Rails edge, newest PostgreSQL) is not gating; the `improve`
+- `canary.yml` (monthly: Ruby head, Rails edge, newest PostgreSQL, MySQL and MariaDB) is not gating; the `improve`
   checkup owns its failures.
 
 ## Never flag
@@ -128,5 +128,5 @@ deterministic SQL without `pg_dump` / `mysqldump` / the `sqlite3` CLI. Pieces:
   objects inside a section are dependency-sorted.
 - Hardcoded SQL, table names and expected dump text in specs: tests should hardcode expectations.
 - Heredoc SQL strings longer than a method-length cop would like inside adapters.
-- `integration*/` sample apps not following gem style: they are excluded from RuboCop.
+- Missing documentation comments in the `integration*/` sample apps: those cops skip them.
 - A red monthly `canary.yml`: not gating.
