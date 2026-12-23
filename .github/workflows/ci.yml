@@ -202,7 +202,7 @@ jobs:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
       - name: Resolved versions
-        run: bundle list | grep -E ' (rails|pg|sqlite3|rubyzip|rspec-rails) '
+        run: bundle list | grep -E ' (rails|pg|sqlite3|rubyzip|fast_rspec) '
       - name: Wait for the servers
         run: xargs .github/scripts/database.sh wait <<<"$SERVERS"
       - run: bundle exec rspec

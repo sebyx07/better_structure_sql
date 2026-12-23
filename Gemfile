@@ -23,13 +23,10 @@ gem 'json', '< 3' if rails_version && rails_version != 'edge' && Gem::Version.ne
 gem 'rake', '>= 13.0'
 
 group :development, :test do
-  gem 'database_cleaner-active_record', '>= 2.1'
-  gem 'factory_bot_rails', '>= 6.2'
+  gem 'fast_rspec', '~> 1.0'
   gem 'pry'
   gem 'pry-byebug'
   gem 'rails-controller-testing', '>= 1.0'
-  gem 'rspec', '>= 3.12'
-  gem 'rspec-rails', '>= 6.1'
   gem 'rubocop', '>= 1.50'
   gem 'rubocop-performance', '>= 1.20'
   gem 'rubocop-rails', '>= 2.19'
