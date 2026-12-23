@@ -99,9 +99,9 @@ module BetterStructureSql
         entries = open_zip(zip_binary)
         raise ZipError, "Too many files in ZIP (max #{MAX_FILES_IN_ZIP})" if entries.size > MAX_FILES_IN_ZIP
 
-        entries = entries.reject(&:directory?)
         raise_too_large if entries.sum(&:size) > MAX_UNCOMPRESSED_SIZE
 
+        entries = entries.reject(&:directory?)
         unsafe = entries.find { |entry| entry.symlink? || !plain_relative_path?(entry.name) } || file_used_as_directory(entries)
         raise ZipError, "Unsafe entry in ZIP: #{unsafe.name.inspect}" if unsafe
 

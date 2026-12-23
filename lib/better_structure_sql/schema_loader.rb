@@ -89,7 +89,7 @@ module BetterStructureSql
     # @param directory [Pathname, String] Schema directory
     # @return [Array<String>] Paths relative to the directory
     def self.sql_files(directory)
-      in_load_order(Dir.glob(SQL_FILES, base: directory))
+      in_load_order(Dir.glob(SQL_FILES, base: directory).select { |name| File.file?(File.join(directory, name)) })
     end
 
     # Picks the files that a load reads: the header, then the numbered directories and the

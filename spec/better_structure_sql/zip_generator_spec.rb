@@ -189,6 +189,12 @@ RSpec.describe BetterStructureSql::ZipGenerator do
       expect { described_class.validate_zip!(directories) }.to raise_error(described_class::ZipError, /Too many files in ZIP/)
     end
 
+    it 'counts what a directory claims to hold, too' do
+      stub_const("#{described_class}::MAX_UNCOMPRESSED_SIZE", 10)
+
+      expect { described_class.validate_zip!(raw_zip(name: 'a/', data: 'x' * 11)) }.to raise_error(described_class::ZipError, /too large/)
+    end
+
     it 'refuses an unsafe entry, so that it is never offered for download' do
       expect { described_class.validate_zip!(raw_zip(name: '../a.sql', data: '')) }
         .to raise_error(described_class::ZipError, /Unsafe entry in ZIP/)

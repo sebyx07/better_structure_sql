@@ -186,7 +186,8 @@ RSpec.describe BetterStructureSql::MigrationPatch do
     end
 
     it 'erases nothing when the schema directory has no file that a load reads' do
-      FileUtils.rm_rf(File.join(schema_dir, '05_tables'))
+      FileUtils.rm(File.join(schema_dir, '05_tables/000001.sql'))
+      FileUtils.mkdir(File.join(schema_dir, '05_tables/a_directory.sql'))
       File.write(File.join(schema_dir, 'notes.sql'), 'SELECT 1;')
 
       expect { migration.maintain_test_schema! }.to raise_error(SystemExit).and output(/contains no SQL files/).to_stderr
