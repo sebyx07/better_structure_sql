@@ -17,7 +17,7 @@ git diff --stat "$(git rev-list -1 --before='7 days ago' origin/main)" origin/ma
 
 `bin/setup` exiting 75 means the environment is missing (Ruby, gems, Docker, PostgreSQL): nothing
 can be proved, so say so and stop. The touched area is the changed files and their direct callers
-along the flow adapter -> `Introspection` -> generator -> `Dumper` section -> `FileWriter` /
+along the flow adapter -> generator -> `SectionBuilder` -> `Dumper` -> `FileWriter` /
 `SchemaLoader`. Nothing merged, or only dependency bumps with a green `main`: say so and stop.
 
 ## 2. Hunt
@@ -26,12 +26,12 @@ Read the touched area for, worst first:
 
 - **correctness**: a dump that no longer loads back or differs on a second run (an introspected
   list with no `ORDER BY` or Ruby sort, hash-order iteration, an unquoted identifier or reserved
-  word); a section changed in the single-file path and not the multi-file one, or not in
-  `FileWriter::SECTION_DIRECTORIES`, `schema_loader.rb` and `schema_versions.rb`; an error path
+  word); a section placed in `SectionBuilder#build` before something it needs, or written to a
+  `FileWriter::SECTION_DIRECTORIES` directory whose number sorts differently; an error path
   swallowed by a blanket `rescue` so a section comes out empty; a name or value interpolated
   unquoted into introspection SQL
 - **adapter parity**: a `fetch_*` or `supports_*?` added to one adapter with neither an
-  implementation nor an explicit no-op on the other two
+  default in `BaseAdapter` nor an implementation on the other two
 - **cost**: a catalog query issued one per table or column in a loop, all stored versions read
   with their content to page or filter in Ruby, a new filter or sort on the versions table that
   no index serves
@@ -47,8 +47,9 @@ Skip fixtures and generated files. Confirm before you claim: a defect is one you
 
 - One pull request for the whole sweep, one goal: the defects this week's merges brought in.
 - For each defect, a spec that fails before the fix and passes after. A generator spec asserts the
-  whole statement; a dump defect on PostgreSQL adds the object to
-  `spec/fixtures/postgresql_round_trip.sql` so the round-trip spec pins it. Run it red first.
+  whole statement; a dump defect on PostgreSQL adds the object to a file of
+  `spec/fixtures/postgresql_round_trip/` (and to `spec/support/postgresql_fingerprint/` when nothing
+  there sees it) so the round-trip spec pins it. Run it red first.
 - A user-visible fix carries a `CHANGELOG.md` `## [Unreleased]` line.
 - Delete what the fix makes dead.
 - `bin/check` (full, on PostgreSQL) must be green before you open the pull request. Exit 75 is a

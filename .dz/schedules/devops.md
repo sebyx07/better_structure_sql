@@ -10,8 +10,7 @@ What ships here: a Ruby gem (`better_structure_sql`: `lib/`, `app/`, `config/rou
 by `.github/workflows/release.yml` through RubyGems trusted publishing when
 `lib/better_structure_sql/version.rb` changes on `main`, and the docs site (`site/`) published to
 GitHub Pages by `.github/workflows/deploy-docs.yml`. There is no server of ours: the gem and its
-web UI engine run inside users' Rails apps. The Dockerfiles and compose files are the development
-environment only.
+web UI engine run inside users' Rails apps. The compose files are the development environment only.
 
 **Evidence or nothing.** Every point lost names a `path:line` or a Signals line. A number you
 cannot read is reported as `not read`, never an estimate, and a finding whose harm depends on a

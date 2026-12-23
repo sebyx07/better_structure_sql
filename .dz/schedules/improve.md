@@ -12,7 +12,7 @@ before any PR.
 
 ## Rows
 
-- `canary-red`: the latest `canary.yml` run (Ruby head, Rails edge, newest PostgreSQL) failed, or none ran in the last 35 days (§1).
+- `canary-red`: the latest `canary.yml` run (Ruby head, Rails edge, newest PostgreSQL, MySQL and MariaDB) failed, or none ran in the last 35 days (§1).
 - `upstream-release`: a new upstream release this gem must track is not yet covered by CI or the canary (§2).
 - `determinism-or-roundtrip`: dumping the test schema twice differs, or the dump does not load back into an empty database and re-dump identically (§3).
 - `dep-major`: a dependency major Dependabot could not land (§4 item 2).

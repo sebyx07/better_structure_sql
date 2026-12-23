@@ -39,11 +39,10 @@ guessed. Read `CLAUDE.md` and `lib/CLAUDE.md` first: their invariants define wha
    or only logs (a dump silently missing objects); a file or method far beyond the others' size;
    dead code (a method nothing calls, a configuration option nothing reads, an adapter `fetch_*`
    no section uses); a `supports_*?` flag one adapter has and another lacks.
-7. **Infrastructure.** `Dockerfile`, `Dockerfile.mysql`, `docker-compose.yml`,
-   `docker-compose.mysql.yml` and `docker-entrypoint.sh` are the development environment, not a
-   deployment: a base image whose Ruby is below the gemspec floor or differs from `.ruby-version`,
-   an unpinned image, no non-root user, a credential beyond the documented local defaults, a copy
-   of the whole context that `.dockerignore` does not trim. Quote the key, never a secret's value.
+7. **Infrastructure.** `docker-compose.yml` and `docker-compose.mysql.yml` are the development
+   environment, not a deployment: an image whose Ruby is below the gemspec floor or differs from
+   `.ruby-version`, an unpinned image, a port open beyond 127.0.0.1, a credential beyond the
+   documented local defaults. Quote the key, never a secret's value.
    Skip CI configuration (workflow files) and secret-shaped paths: a handoff naming one is refused
    whole.
 
