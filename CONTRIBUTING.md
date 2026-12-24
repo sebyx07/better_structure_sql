@@ -62,7 +62,7 @@ Security problems go to [SECURITY.md](SECURITY.md), never to a public issue.
 
 ## How pull requests get merged
 
-This repo is maintained by [developerz.ai](https://developerz.ai). Its agent reviews every pull request, may request changes, and merges every pull request (contributors, members, bots) once you mark it ready for review and CI is green; keep it a draft until then. The policy is in [`.dz/maintainer/maintainer.yml`](.dz/maintainer/maintainer.yml). Commit with an email linked to your GitHub account.
+This repo is maintained by [developerz.ai](https://developerz.ai). Its agent reviews every pull request, may ask for changes, and a maintainer merges it once you mark it ready for review, CI is green and every comment is resolved; keep it a draft until then. The agent merges only its own and the dependency bots' pull requests. The policy is in [`.dz/maintainer/maintainer.yml`](.dz/maintainer/maintainer.yml). Commit with an email linked to your GitHub account.
 
 Changes to CI, release or publishing automation (`.github/`, `bin/`, the gemspec, `BetterStructureSql::VERSION`) are made by the owner only. Breaking changes are decided by the owner.
 
