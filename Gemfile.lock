@@ -97,7 +97,7 @@ GEM
     drb (2.2.3)
     erb (6.0.7)
     erubi (1.13.1)
-    fast_rspec (1.0.1)
+    fast_rspec (1.1.0)
     globalid (1.4.0)
       activesupport (>= 6.1)
     i18n (1.15.2)
