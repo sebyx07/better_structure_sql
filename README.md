@@ -201,7 +201,7 @@ bin/dev     # start the integration app
 
 Pull requests: [CONTRIBUTING.md](CONTRIBUTING.md). Working on the code: [CLAUDE.md](CLAUDE.md), [Architecture](docs/architecture.md), [Testing](docs/testing.md). Vulnerabilities: [SECURITY.md](SECURITY.md), privately.
 
-This project is maintained by [developerz.ai](https://developerz.ai): its agent triages issues, reviews every pull request, and merges one when its author marks it ready and CI is green. The policy is in [`.dz/maintainer/maintainer.yml`](.dz/maintainer/maintainer.yml). Breaking changes stay with the owner.
+This project is maintained by [developerz.ai](https://developerz.ai): its agent triages issues, reviews every pull request, and merges its own and the dependency bots' when CI is green; a maintainer merges the rest. The policy is in [`.dz/maintainer/maintainer.yml`](.dz/maintainer/maintainer.yml). Breaking changes stay with the owner.
 
 ## License
 

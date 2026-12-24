@@ -16,4 +16,4 @@
 - [ ] `CHANGELOG.md` `## [Unreleased]` updated for user-visible changes
 - [ ] `README.md`, `docs/` and `llms.txt` updated if options, tasks or output changed
 
-Keep the pull request a draft until it is ready: the maintainer agent merges a ready pull request once CI is green.
+Keep the pull request a draft until it is ready: the maintainer agent reviews it, and a maintainer merges it once CI is green and every comment is resolved.
