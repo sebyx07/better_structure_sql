@@ -119,7 +119,7 @@ Errors: raise a class from `errors.rb` (`ConfigurationError`, `SchemaVersionErro
 
 - **`CI OK` is the required check**: the aggregate job of `ci.yml`; every job must pass, cancelled counts as failed, and so does skipped unless the change is docs-only. Live rules: `gh api repos/sebyx07/better_structure_sql/rulesets`. Never restate the list.
 - **A PR body claims only what the diff does.** Say what you verified, and what you could not.
-- One concern per PR. Keep it a draft (or `WIP` in the title) until ready: the bot merges its own and Dependabot's ready, green PRs; you merge yours once CI is green and every comment is resolved.
+- One concern per PR. Keep it a draft (or `WIP` in the title) until ready: you merge it on green CI with every comment resolved.
 - Fill `.github/PULL_REQUEST_TEMPLATE.md`. `bin/check` green on the tree the PR actually contains.
 
 ## Release lane
@@ -128,4 +128,4 @@ Merging a PR that changes `BetterStructureSql::VERSION` **is** the release: `.gi
 
 ## AI-maintained
 
-This repository is run by the developerz.ai maintainer agent; policy in `.dz/` (`.dz/README.md`, `.dz/maintainer/maintainer.yml`, `.dz/maintainer/reviewer.md`, `.dz/schedules/`). It triages issues, reviews every PR and **merges its own and the dependency bots' on green** (a person merges the rest), so soak and review happen before the push, not after. Outside changes to `.github/`, `bin/`, the gemspec or `VERSION` stay with the owner; breaking changes ask the owner first.
+This repository is run by the developerz.ai maintainer agent; policy in `.dz/` (`.dz/README.md`, `.dz/maintainer/maintainer.yml`, `.dz/maintainer/reviewer.md`, `.dz/schedules/`). It triages issues, reviews every PR and **merges only its own and Dependabot's on green**, so soak and review happen before the push, not after. Outside changes to `.github/`, `bin/`, the gemspec or `VERSION` stay with the owner; breaking changes ask the owner first.
