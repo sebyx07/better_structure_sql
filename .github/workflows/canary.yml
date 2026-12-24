@@ -49,7 +49,7 @@ jobs:
       - name: Resolved versions
         run: |
           ruby -v
-          bundle list | grep -E ' (rails|pg|sqlite3|rubyzip|rspec-rails) '
+          bundle list | grep -E ' (rails|pg|sqlite3|rubyzip|fast_rspec) '
       - name: Wait for PostgreSQL
         run: .github/scripts/database.sh wait 5432=postgres:latest
       - run: bundle exec rspec
