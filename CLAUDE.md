@@ -119,7 +119,7 @@ Errors: raise a class from `errors.rb` (`ConfigurationError`, `SchemaVersionErro
 
 - **`CI OK` is the required check**: the aggregate job of `ci.yml`; every job must pass, cancelled counts as failed, and so does skipped unless the change is docs-only. Live rules: `gh api repos/sebyx07/better_structure_sql/rulesets`. Never restate the list.
 - **A PR body claims only what the diff does.** Say what you verified, and what you could not.
-- One concern per PR. Keep it a draft (or `WIP` in the title) until ready: you merge it on green CI with every comment resolved.
+- One concern per PR. Keep it a draft (or `WIP` in the title) until ready: merge it on green CI, comments resolved.
 - Fill `.github/PULL_REQUEST_TEMPLATE.md`. `bin/check` green on the tree the PR actually contains.
 
 ## Release lane
