@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Every agent run loads this file. Keep it under 12,000 characters: the developerz.ai loader cuts the rest. Move detail into scoped guidance, never raise the cap.
+Keep this file under 12,000 characters, the loader cuts the rest. Move detail into scoped guidance, never raise the cap.
 
 ## Non-negotiables
 
@@ -8,7 +8,7 @@ Every agent run loads this file. Keep it under 12,000 characters: the developerz
 2. **Deterministic.** Same schema = byte-identical dump on every run, machine and server version. Every introspected list has an `ORDER BY` or a Ruby sort; no timestamps, no version comments, no hash-order iteration.
 3. **Round trip.** dump -> load into an empty database -> dump is byte-identical and the catalogs match. Oracle: `spec/integration/postgresql_round_trip_spec.rb`, which loads every file of `spec/fixtures/postgresql_round_trip/` and compares every query of `spec/support/postgresql_fingerprint/`. A PostgreSQL feature is done when both directories cover it and the spec is green.
 4. **Structure only.** Never dump or store table data, sequence values or credentials. The one exception is the `schema_migrations` version list.
-5. **Quoted SQL.** Values reach introspection queries through `connection.quote`; generated identifiers go through `Generators::Base#quote_identifier`. No raw interpolation of names or values.
+5. **Quoted SQL.** Values reach introspection queries through `connection.quote`; generated identifiers go through `Generators::Base#quote_identifier`.
 6. **Adapters.** PostgreSQL is the primary target. SQLite oracle: `spec/integration/sqlite_round_trip_spec.rb` with `spec/fixtures/sqlite_round_trip/`. MySQL and MariaDB (`mysql2`, `trilogy`): `bss:fixture_round_trip` in `integration_mysql/` with `spec/fixtures/mysql_round_trip/`, run by CI. `pg` is a hard gemspec dependency; the MySQL and SQLite drivers are required lazily by `Adapters::Registry`, which raises with install instructions.
 
 Floors (Ruby, Rails) live in the gemspec; the dev Ruby is `.ruby-version`. Tested versions live in `.github/workflows/ci.yml`. Never restate them in docs.
@@ -39,6 +39,8 @@ Floors (Ruby, Rails) live in the gemspec; the dev Ruby is `.ruby-version`. Teste
 | `app/`, `config/routes.rb` | [`app/CLAUDE.md`](app/CLAUDE.md): engine access control, escaping |
 
 `AGENTS.md` links here. User reference: `README.md`, `docs/` (index: `docs/README.md`), `llms.txt`; draft direction: `docs/idea/`.
+
+**Finding code:** ask the `ulsp` MCP server before grep: `explore`, `impact`.
 
 ## Commands
 
