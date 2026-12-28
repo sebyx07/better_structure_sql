@@ -23,6 +23,9 @@ export default function Footer({ version }) {
         <li>
           <a href={`${pageUrl('')}llms.txt`}>llms.txt</a>
         </li>
+        <li>
+          <a href="https://sebyx07.com/projects/better-structure-sql">sebyx07.com</a>
+        </li>
       </ul>
     </footer>
   );
