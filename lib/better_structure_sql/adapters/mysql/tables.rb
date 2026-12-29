@@ -17,6 +17,13 @@ module BetterStructureSql
         # MariaDB 11.8: a constant that an expression compares a TIMESTAMP with
         LOCAL_TIME = %r{TIMESTAMP/\*WITH LOCAL TIME ZONE\*/'[^']*'}
 
+        # Collations without the rules of a language: only case makes two strings of printable ASCII characters equal
+        CASE_ONLY = /\A(?:utf8(?:mb[34])?_(?:general|unicode|unicode_520|0900_ai|uca1400_ai)|latin1_swedish)_ci\z/
+
+        # A string of printable ASCII characters. The servers write the others with a backslash, or as they are
+        PLAIN = /\A[ -~&&[^\\]]*\z/
+        private_constant :CASE_ONLY, :PLAIN
+
         # Engines of tables that live on another server
         REMOTE_ENGINES = %w[CONNECT FEDERATED SPHINX SPIDER].freeze
 
@@ -97,13 +104,13 @@ module BetterStructureSql
         end
 
         # Tables with an ENUM or SET that lists a value twice. The collation tells what is the same value: upper and lower
-        # case, but also 'resume' and 'résumé', or 'ss' and 'ß'. The server is asked about the few lists that can have such
-        # values, once for all of them.
+        # case, but also 'resume' and 'résumé', or 'c' and 'ch' in Lithuanian. The server is asked about the few lists that
+        # can have such values, once for all of them.
         #
         # @return [Array<String>] Their names
         def tables_with_repeated_values(connection, tables)
           repeated, others = value_lists(connection, tables).partition { |list| list[:values].uniq.size < list[:values].size }
-          unclear = others.reject { |list| list[:collation].match?(/bin(?:ary)?\z/) || different_in_any_language?(list[:values]) }
+          unclear = others.reject { |list| list[:collation].match?(/bin(?:ary)?\z/) || clearly_different?(list) }
           return repeated.pluck(:table) if unclear.empty?
 
           queries = unclear.map.with_index do |list, index|
@@ -114,9 +121,9 @@ module BetterStructureSql
           repeated.pluck(:table) | unclear.values_at(*connection.select_values(driver_text(queries.join(' UNION ALL ')))).pluck(:table)
         end
 
-        # Only case makes printable ASCII characters equal, except that a few languages have i = j = y and u = v
-        def different_in_any_language?(values)
-          values.all?(/\A[ -~]*\z/) && values.uniq { |value| value.downcase.tr('jyv', 'iiu') }.size == values.size
+        def clearly_different?(list)
+          values = list[:values]
+          list[:collation].match?(CASE_ONLY) && values.all?(PLAIN) && values.uniq(&:downcase).size == values.size
         end
 
         # @return [Array<Hash>] :table, :values (as SQL) and :collation of each ENUM and SET column

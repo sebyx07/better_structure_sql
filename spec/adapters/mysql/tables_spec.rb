@@ -227,6 +227,26 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
       end
     end
 
+    # The list of each collation is one a dump must ask about, or need not
+    it 'asks about plain ASCII in every collation but those known to make nothing equal except upper and lower case' do
+      asked = lambda do |type, collation|
+        stub_table(["`a` #{type} CHARACTER SET #{collation[/\A[^_]+/]} COLLATE #{collation}"])
+        queries = []
+        allow(connection).to receive(:select_values) { |sql| queries << sql and [] }
+        described_class.new(connection).fetch_tables(connection)
+        queries.any?
+      end
+
+      %w[
+        utf8mb4_0900_ai_ci utf8mb4_general_ci utf8mb4_unicode_ci utf8mb4_unicode_520_ci utf8mb4_uca1400_ai_ci utf8mb3_general_ci utf8_unicode_ci latin1_swedish_ci
+        utf8mb4_bin latin1_bin
+      ].each { |collation| expect([collation, asked.call("enum('c','ch','i','y')", collation)]).to eq([collation, false]) }
+      %w[
+        utf8mb4_lithuanian_ci utf8mb4_lt_0900_ai_ci utf8mb4_hu_0900_ai_ci utf8mb4_uca1400_lithuanian_ai_ci macce_general_ci swe7_swedish_ci utf8mb4_0900_as_cs
+      ].each { |collation| expect([collation, asked.call("enum('c','ch')", collation)]).to eq([collation, true]) }
+      expect(asked.call("set('x','x\\0')", 'utf8mb4_0900_ai_ci')).to be(true)
+    end
+
     it 'lets the server tell which values are equal in a collation, in one query for all lists that can have such values' do
       stub_rows(/FROM information_schema.CHARACTER_SETS/, [%w[latin1 latin1_swedish_ci]])
       stub_tables({

@@ -55,6 +55,8 @@ CREATE TABLE mytables_repeated_values (
 );
 CREATE TABLE mytables_equal_by_accent (a enum('resume', 'résumé') COLLATE utf8mb4_unicode_ci);
 CREATE TABLE mytables_equal_by_letters (a set('ss', 'ß') CHARACTER SET latin1 COLLATE latin1_german2_ci);
+CREATE TABLE mytables_equal_by_language (a enum('c', 'ch') CHARACTER SET utf8mb4 COLLATE utf8mb4_lithuanian_ci);
+CREATE TABLE mytables_equal_by_character_set (a enum('m', 'n') CHARACTER SET macce COLLATE macce_general_ci);
 SET sql_mode = @saved_sql_mode;
 
 CREATE TABLE mytables_comments (
