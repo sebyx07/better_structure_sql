@@ -1,6 +1,6 @@
 # Web UI
 
-A mountable Rails engine that lists stored [schema versions](../schema_versions.md), shows one, compares two, follows one object through all of them, and offers downloads. It reads the `better_structure_sql_schema_versions` table and nothing else. Set up the table and store a version first: [Schema versions](../schema_versions.md#setup).
+A mountable Rails engine that lists stored [schema versions](../schema_versions.md), shows one, compares two, follows one object through all of them, and offers downloads. It only reads the table they are stored in. Create that and store a version first: [Setup](../schema_versions.md#setup).
 
 ## Mount
 
@@ -11,7 +11,7 @@ mount BetterStructureSql::Engine, at: '/schema_versions'
 
 | Route (relative to the mount point) | Action |
 |---|---|
-| `/` and `/schema_versions` | List, newest first, paginated with `?page=N` |
+| `/` and `/schema_versions` | List, newest first, paginated with `?page=N`. "What changed" on a version compares it with the one before |
 | `/schema_versions/:id` | Metadata and, for content up to the display limit, the schema text |
 | `/schema_versions/compare?from=3&to=5` | What changed between two versions, object by object. Without `to`: the latest version. Without `from`: the version before it |
 | `/schema_versions/history?name=users` | The versions in which one object was added, changed or removed. `object_type=table` tells objects of the same name apart |
@@ -31,7 +31,7 @@ Both pages match objects by name, not by line, as [`db:schema:diff`](../schema_v
 | Label | Examples |
 |---|---|
 | destructive | A dropped table or column, a type change that can lose data, a column that becomes `NOT NULL` |
-| security | A changed or dropped policy, row level security switched off |
+| security | A changed or dropped policy, a new permissive one, row level security switched off |
 
 No label means nothing is known, not that a change is safe. A renamed table or column shows as a drop and an addition: a dump cannot tell the two apart.
 
@@ -76,7 +76,8 @@ constraints AdminConstraint.new do
 end
 ```
 
-`authentication_handled_by_routes!` only tells the engine not to block; the route constraint is what protects the UI. Declaring it without a constraint leaves the UI public.
+> [!WARNING]
+> `authentication_handled_by_routes!` only tells the engine not to block. The route constraint is what protects the UI: without one, it is public.
 
 **3. Override the hook**
 
@@ -108,17 +109,8 @@ Overriding `authenticate_access!` replaces the engine's check, so no other decla
 
   It replaces the policy of your application on these pages, takes nothing over from it (`report-uri` included), and is enforced even if yours only reports.
 - Before the versions table exists, every page answers `503` with the commands that create it.
+- Ids are numeric. A missing one answers `404`: a page for browsers, plain text for other clients. `429` and `503` do the same.
+- The pages are in English in every locale. SQL with invisible characters that reorder a line gets a warning.
 - Schema content is rendered escaped. The same responses carry `Cache-Control: no-store`.
-- The list loads metadata only, the detail page also the text up to the display limit; `content` and `zip_archive` are read by the actions that send them.
 - A ZIP is validated (file count, uncompressed size, every file readable) before it is sent.
-- Ids are numeric; a missing id answers `404` with a plain-text body.
-- Text downloads are `text/plain; charset=utf-8` attachments. `download` names them `schema_version_<id>.sql` or `.rb`, `raw` `schema_version_<id>_sql.txt` or `_rb.txt`.
-
-## Try it locally
-
-```bash
-bin/setup
-bin/dev    # http://127.0.0.1:3000/better_structure_sql/schema_versions
-```
-
-`bin/dev` boots the PostgreSQL integration app in `integration/`, seeded with sample versions.
+- Text downloads are `text/plain; charset=utf-8` attachments. `download` names them `schema_version_<id>.sql` or `.rb`, `raw` `schema_version_<id>_sql.txt` or `_rb.txt`. A ZIP is `schema_version_<id>_<time>.zip`.

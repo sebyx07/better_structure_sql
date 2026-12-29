@@ -80,9 +80,9 @@ describe('search', () => {
   it.each([
     ['output_path', '/better_structure_sql/configuration/#output'],
     ['403', '/better_structure_sql/troubleshooting/#the-web-ui-answers-403-forbidden'],
-    ['delimiter', '/better_structure_sql/databases/mysql/#loading-a-dump'],
-    ['restore', '/better_structure_sql/schema-versions/#restore'],
-    ['row level security', '/better_structure_sql/databases/postgresql/#row-level-security'],
+    ['delimiter', '/better_structure_sql/databases/#loading-a-mysql-dump'],
+    ['restore', '/better_structure_sql/schema-versions/#restoring'],
+    ['row level security', '/better_structure_sql/databases/#row-level-security-and-roles'],
   ])('finds "%s"', (query, url) => {
     expect(first(query)).toBe(url);
   });

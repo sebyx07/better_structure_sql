@@ -297,10 +297,6 @@ svg {
   font-family: var(--mono);
 }
 
-.nav .nested > a {
-  padding-left: 2.5rem;
-}
-
 .nav-sections {
   margin: 0.25rem 0 0.5rem 1.5rem;
   border-left: 1px solid var(--rule);
@@ -327,7 +323,7 @@ svg {
   padding: clamp(1.75rem, 5vw, 3rem) var(--edge) 4rem;
 }
 
-.prose > .lead {
+.prose > div > p:first-child {
   max-width: 40rem;
   margin-top: 0.75rem;
   color: var(--muted);
@@ -354,6 +350,12 @@ svg {
 
 .prose li + li {
   margin-top: 0.35rem;
+}
+
+/* The steps of a guide: paragraphs with code between them */
+.prose li:has(> .code) + li,
+.prose li > :is(p, .code) + :is(p, .code) {
+  margin-top: 0.75rem;
 }
 
 .prose :is(ul, ol) {

@@ -33,6 +33,8 @@ A first line `-- requires server_version_num >= 180000` (PostgreSQL), `-- requir
 
 `spec/integration/fuzz_round_trip_spec.rb` puts generated schemas through the same cycle, on PostgreSQL and SQLite. A failure prints the smallest schema it could find and its seed: `BSS_FUZZ_SEED=42` runs one seed, `BSS_FUZZ_RUNS=500` many. Without either it checks three fixed seeds, so a pull request does not fail over a schema it has nothing to do with; the canary draws random ones.
 
+`spec/integration/schema_merge_migrations_spec.rb` does the same for the merge driver, on PostgreSQL: random migrations on two branches, and the merged dump must be the one of a database that ran both, or a conflict. `BSS_MERGE_SEED=42` runs one seed, `BSS_MERGE_RUNS=500` many.
+
 The integration apps are separate Rails applications with their own `Gemfile`, not part of `bin/check`. How to run each one: its `CLAUDE.md`. For example:
 
 ```bash

@@ -14,12 +14,13 @@ const assets = {
 export const sources = readSources();
 export const files = new Map(renderSite({ sources, assets }));
 
-const isPage = ([path]) => path.endsWith('.html');
+const isPage = ([path, content]) =>
+  path.endsWith('.html') && !content.includes('http-equiv="refresh"');
 
 export function parse(html) {
   const window = new Window();
   return new window.DOMParser().parseFromString(html, 'text/html');
 }
 
-// [path, document] of every HTML page
+// [path, document] of every HTML page, without the ones that only say where a page has moved
 export const documents = [...files].filter(isPage).map(([path, html]) => [path, parse(html)]);

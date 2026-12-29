@@ -28,9 +28,6 @@ const WORKFLOW = `- run: bin/rails db:create db:schema:load
 const DIRECTORY = `db/schema/
   _header.sql
   _manifest.json
-  04_sequences/
-    accounts_id_seq.sql
-    invoices_id_seq.sql
   05_tables/
     accounts.sql
     invoices.sql
@@ -91,10 +88,10 @@ export default function Home({ samples }) {
       <section className="hero">
         <h1>Schema dumps that only change when your schema does</h1>
         <p>
-          BetterStructureSql writes <code>structure.sql</code> for Rails in pure Ruby. It reads the
-          catalog over the database connection you already have, so there is no <code>pg_dump</code>{' '}
-          or <code>mysqldump</code> to install, and the same schema gives the same bytes on every
-          machine.
+          A Ruby gem for Rails teams that keep their schema as SQL. It writes{' '}
+          <code>structure.sql</code> over the database connection you already have: no{' '}
+          <code>pg_dump</code> or <code>mysqldump</code> to install, and the same bytes on every
+          machine. For PostgreSQL, MySQL, MariaDB and SQLite.
         </p>
         <div className="start">
           <a className="button" href={pageUrl('getting-started')}>
@@ -153,7 +150,7 @@ export default function Home({ samples }) {
           </p>
           <p>
             That makes it cheap to <a href={pageUrl('ci')}>check in CI</a> that the committed dump
-            matches the migrations.
+            loads and has every migration.
           </p>
         </Reason>
         <Reason
@@ -163,10 +160,10 @@ export default function Home({ samples }) {
           }
         >
           <p>
-            Set <code>output_path</code> to a directory and the dump is{' '}
-            <a href={pageUrl('multi-file')}>split into small files</a>, one per table if you like. A
-            pull request shows the files that changed, and <code>git log</code> on one of them is
-            the history of that table.
+            The dump can be a directory with{' '}
+            <a href={pageUrl('multi-file')}>one file per table, view and function</a>. A pull
+            request shows the files that changed, and <code>git log</code> on one of them is the
+            history of that table.
           </p>
         </Reason>
       </section>
@@ -185,8 +182,9 @@ export default function Home({ samples }) {
           <Fact slug="tasks" term="Doctor">
             <code>db:schema:doctor</code> lists what your dump leaves out before you find out.
           </Fact>
-          <Fact slug="multi-file" term="Merge driver">
-            Two branches that each add a table merge without a conflict.
+          <Fact slug="merging" term="Merge driver">
+            Two branches that both change a single-file dump: git merges it table by table instead
+            of line by line.
           </Fact>
           <Fact slug="schema-versions" term="Schema versions">
             Store the schema at each deploy, then compare any two versions in the terminal or a{' '}

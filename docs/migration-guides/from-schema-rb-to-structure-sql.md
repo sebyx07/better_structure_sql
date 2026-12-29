@@ -7,7 +7,7 @@
 | Check | Why |
 |---|---|
 | Your development database is fully migrated | The first SQL dump is made from it |
-| Your objects are in the [feature table](../../README.md#what-a-dump-contains), and not under [Known limits](../known-limits.md) | A dump leaves some kinds of objects out. Once the gem is installed, `rails db:schema:doctor` names most of what that means for your database |
+| Your objects are in the [table of what is dumped](../features/multi-database.md), and not under [Known limits](../known-limits.md) | A dump leaves some kinds of objects out. Once the gem is installed, `rails db:schema:doctor` names most of what that means for your database |
 
 ## Steps
 
@@ -67,12 +67,3 @@ config.replace_default_load = false
 ```
 
 Remove `config.active_record.schema_format = :sql` from `config/application.rb` if you set it there, run `rails db:schema:dump`, commit `db/schema.rb` and delete `db/structure.sql`. `schema.rb` lacks what it cannot express, such as functions and triggers. Stored versions of either format stay in the table.
-
-## Troubleshooting
-
-| Symptom | Cause and fix |
-|---|---|
-| `The database has tables of this schema already` | A schema loads into an empty database, unlike `schema.rb`, which replaces each table: run `db:drop db:create` first. |
-| An object is missing from the dump | Run `rails db:schema:doctor`. If it should be there, open a bug report with the object's definition. |
-| `rails db:schema:dump` still writes `schema.rb` | `replace_default_dump` is off, for example because the generator kept an initializer that existed, or `output_path` ends in `.rb`, which switches the option off. |
-| The dump is too large to review | [Large schemas and merge conflicts](../guides/large-schemas.md) |

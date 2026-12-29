@@ -1,23 +1,30 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path/posix';
 import { describe, expect, it, vi } from 'vitest';
-import { BASE, REPO_URL, SITE_URL, SLUGS } from '../src/site.js';
+import { BASE, MOVED, PAGES, REPO_URL, SITE_URL, SLUGS } from '../src/site.js';
 import { parsePage } from '../src/markdown.jsx';
 import { LEGACY_HASH_REDIRECT } from '../src/pages/Home.jsx';
-import { documents, files, sources } from './site.js';
+import { documents, files, parse, sources } from './site.js';
 
 const documentAt = new Map(documents);
 
 // /better_structure_sql/ci/ => ci/index.html
 const fileOf = (path) => path.slice(BASE.length + 1).replace(/(^|\/)$/, '$1index.html');
 
-// The anchors GitHub gives the headings of a Markdown file
-const headingsOf = (file) =>
-  [...readFileSync(file, 'utf8').matchAll(/^#+ (.+)$/gm)].map(([, title]) =>
-    title
+// The anchors GitHub gives the headings of a Markdown file. The # of a comment in a code block is none
+const headingsOf = (file) => {
+  const seen = new Map();
+  const prose = readFileSync(file, 'utf8').replace(/^ *```[\s\S]*?^ *```/gm, '');
+  return [...prose.matchAll(/^#+ (.+)$/gm)].map(([, title]) => {
+    const anchor = title
       .toLowerCase()
       .replace(/[^\w\s-]/g, '')
-      .replaceAll(' ', '-'),
-  );
+      .replaceAll(' ', '-');
+    const count = seen.get(anchor) ?? 0;
+    seen.set(anchor, count + 1);
+    return count ? `${anchor}-${count}` : anchor;
+  });
+};
 
 describe.each(documents)('%s', (path, document) => {
   it('has one heading, a title and a description', () => {
@@ -60,6 +67,71 @@ describe.each(documents)('%s', (path, document) => {
       return Boolean(anchor) && !documentAt.get(file).getElementById(anchor);
     });
     expect(broken).toEqual([]);
+  });
+});
+
+// What the site had when it was written apart from docs/
+const FORMER_ADDRESSES = [
+  '',
+  'getting-started/',
+  'compare/',
+  'upgrading/',
+  'multi-file/',
+  'ci/',
+  'schema-versions/',
+  'web-ui/',
+  'configuration/',
+  'tasks/',
+  'databases/',
+  'databases/postgresql/',
+  'databases/mysql/',
+  'databases/sqlite/',
+  'troubleshooting/',
+];
+
+it.each(FORMER_ADDRESSES)('still answers at /%s', (address) => {
+  expect(files.has(`${address}index.html`)).toBe(true);
+  if (address) expect(files.has(`${address.slice(0, -1)}.md`)).toBe(true);
+});
+
+it.each(Object.entries(MOVED))('leads /%s/ to %s', (from, to) => {
+  const [page, anchor] = to.split('/#');
+  expect(documentAt.get(`${page}/index.html`).getElementById(anchor)).not.toBeNull();
+
+  const moved = parse(files.get(`${from}/index.html`));
+  expect(moved.querySelector('meta[http-equiv=refresh]').content).toBe(`0; url=${SITE_URL}/${to}`);
+  expect(moved.querySelector('link[rel=canonical]').href).toBe(`${SITE_URL}/${to}`);
+  expect(moved.querySelector('a').href).toBe(`${SITE_URL}/${to}`);
+  expect(files.get(`${from}.md`)).toContain(`${SITE_URL}/${page}.md`);
+});
+
+describe('docs/ on GitHub', () => {
+  const docs = readdirSync('../docs', { recursive: true }).filter((file) => file.endsWith('.md'));
+
+  it.each([...docs.map((file) => `docs/${file}`), 'README.md'])('%s has no dead link', (file) => {
+    const text = readFileSync(`../${file}`, 'utf8').replace(/^ *```[\s\S]*?^ *```/gm, '');
+    const links = [...text.matchAll(/\]\((?!https?:|mailto:)([^)#\s]*)(?:#([^)\s]+))?\)/g)];
+    const broken = links.filter(([, target, anchor]) => {
+      const path = target ? join('..', dirname(file), target) : `../${file}`;
+      return !existsSync(path) || (Boolean(anchor) && !headingsOf(path).includes(anchor));
+    });
+    expect(broken.map(([link]) => link)).toEqual([]);
+  });
+
+  it.each(PAGES)('$file has nothing that only the site understands', ({ file }) => {
+    const text = readFileSync(`../docs/${file}`, 'utf8');
+    expect(text).toMatch(/^# /);
+    expect(text).not.toContain('<!--');
+    // Links from the root of the site, and captions behind the language of a code block
+    expect(text).not.toMatch(/\]\(\//);
+    expect(text).not.toMatch(/^ *```\w+ \S/m);
+  });
+
+  it('has the same anchors as the site', () => {
+    PAGES.forEach(({ slug, file }) => {
+      const headings = [...documentAt.get(`${slug}/index.html`).querySelectorAll('h2, h3')];
+      expect(headings.map(({ id }) => id)).toEqual(headingsOf(`../docs/${file}`).slice(1));
+    });
   });
 });
 
@@ -108,14 +180,13 @@ it('links Markdown copies to each other', () => {
   const copy = files.get('getting-started.md');
   expect(copy).toMatch(/^# Getting started\n/);
   expect(copy).toContain(`](${SITE_URL}/configuration.md)`);
-  expect(copy).toContain(`](${SITE_URL}/)`);
   files.forEach((content, path) => {
     if (path.endsWith('.md')) expect(content).not.toContain('](/');
   });
 });
 
 it('shows HTML in a page as text', () => {
-  const page = parsePage('page', '---\ntitle: T\ndescription: D\n---\ndb/<name>.sql\n\n<b>x</b>\n');
+  const page = parsePage({ slug: 'page', file: 'page.md' }, '# T\n\ndb/<name>.sql\n\n<b>x</b>\n');
   expect(page.html).toContain('db/&lt;name&gt;.sql');
   expect(page.html).toContain('&lt;b&gt;x&lt;/b&gt;');
 });
@@ -135,8 +206,12 @@ it.each([
   expect(files.has(fileOf(BASE + path))).toBe(true);
 });
 
-it('shows the version of the gem', () => {
-  expect(sources.version).toMatch(/^\d+\.\d+\.\d+/);
+it('shows the version of the gem, and no prerelease', () => {
+  const [, inSource] = readFileSync('../lib/better_structure_sql/version.rb', 'utf8').match(
+    /VERSION = '([^']+)'/,
+  );
+  expect(sources.version).toMatch(/^\d+\.\d+\.\d+$/);
+  if (!/[a-z]/.test(inSource)) expect(sources.version).toBe(inSource);
   expect(documentAt.get('index.html').querySelector('footer').textContent).toContain(
     `better_structure_sql ${sources.version}`,
   );

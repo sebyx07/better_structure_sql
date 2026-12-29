@@ -1,4 +1,6 @@
-# Usage
+# Tasks, Ruby API and events
+
+What each rake task does and how it exits, and how to call the gem from Ruby. A message you do not understand: [Troubleshooting](troubleshooting.md).
 
 ## Rake tasks
 
@@ -11,14 +13,23 @@
 | `db:schema:map` | Print a short Markdown map of the schema: [below](#a-map-of-the-schema) |
 | `db:schema:store` | Store the dump on disk as a [schema version](schema_versions.md); skip when unchanged |
 | `db:schema:versions` | List stored versions. `FORMAT=json` for a JSON array |
-| `db:schema:diff[FROM,TO]` | Compare two stored versions, or one with the database |
-| `db:schema:history[OBJECT,TYPE]` | List the stored versions in which an object changed. `TYPE` (`table`, `view`, ...) is optional |
+| `db:schema:diff[FROM,TO]` | Compare two stored versions, or one with the database: [comparing versions](schema_versions.md#comparing-versions) |
+| `db:schema:history[OBJECT,TYPE]` | List the stored versions in which an object changed. `TYPE` (`table`, `view`, `migration`, ...) is optional |
 | `db:schema:cleanup` | Delete versions beyond `schema_versions_limit` |
 | `db:schema:restore[ID]` | **Purge the database**, then load a stored version. Needs `CONFIRM=1` |
 
-With `replace_default_dump` and `replace_default_load`, which the install generator turns on, Rails' own tasks (`db:migrate`, `db:schema:dump`, `db:schema:load`, `db:setup`, `db:prepare`, `db:test:prepare`) use this gem, and `dump_better` / `load_better` are not needed.
+`dump_better` and `load_better` are not needed when Rails' own tasks use the gem, which the install generator [sets up](installation.md#install).
 
-Exit status: 0 when done or nothing to do, 1 when the task could not do what was asked, with the reason and the next step on standard error. `verify` and `diff` differ: 1 means a difference was found, 2 that they could not compare, for example because the database does not answer. `doctor` exits 1 when it finds an error. `history` exits 2 when no stored version has the object or the database does not answer.
+In zsh, quote a task that has brackets: `rails "db:schema:diff[3,5]"`.
+
+| Exit status | 0 | 1 | 2 |
+|---|---|---|---|
+| `verify`, `diff` | The same | A difference | Could not compare, for example because the database does not answer, the account lacks a privilege, or a setting is wrong |
+| `doctor` | No errors | An error; with `STRICT=1` also a warning | Could not check, for the same reasons |
+| `history` | Found | - | No stored version has the object, or the database does not answer |
+| All others | Done, or nothing to do | Could not do what was asked. The reason and the next step are on standard error | - |
+
+`store`, `versions` and `cleanup` have nothing to do while `enable_schema_versions` is off: they say so and exit 0.
 
 `load_better` and `restore` refuse protected environments, like `db:schema:load`. `load_better` does not drop anything first: load into an empty database.
 
@@ -47,10 +58,8 @@ Warnings (1)
 | Severity | Means | Examples |
 |---|---|---|
 | Errors | A dump, a load or a task fails | A table that needs an object of another schema, objects that need each other, an output path that cannot be written, a missing schema versions table |
-| Warnings | Something is missing or stale, and nothing fails | Objects outside `public`, objects the MySQL account may not see, an `include_*` option that hides existing objects (a load fails all the same when a table needs one), a dump ignored by git, a leftover dump of another layout, a `replace_default_*` option without effect |
+| Warnings | Something is missing or stale, and nothing fails | Objects outside `public`, objects the MySQL account may not see, an `include_*` option that hides existing objects (a load fails all the same when something in the dump needs one), a dump ignored by git, a leftover dump of another layout, a `replace_default_*` option without effect |
 | Left out on purpose | What belongs to a server or an account, not to a schema | Grants, foreign servers, subscriptions, database settings |
-
-It exits 1 on errors, and with `STRICT=1` on warnings too.
 
 Every dump also looks for objects the gem cannot dump and writes one line to the Rails log: `[BetterStructureSql] The dump leaves out: schema (1). Details: rails db:schema:doctor`. What an `include_*` option leaves out is only in the doctor's report.
 
@@ -92,7 +101,12 @@ LINE 4:   "title" varchr NOT NULL,
 Statement: CREATE TABLE IF NOT EXISTS "posts" (
 ```
 
-A database that already has tables of the schema is refused before anything is executed.
+Refused before anything is executed:
+
+- a database that already has tables of the schema. The error names them
+- a file that ends inside a string or a comment, is not UTF-8, or has `COPY ... FROM stdin`. The error names the file and the line
+
+MySQL and MariaDB accept some foreign keys during a load that cannot work: to a table that does not exist, and on MariaDB also to a column that is missing, has no index or another type or collation. The load names such keys in a warning with file and line, in the log and on stderr. Until you repair the key, the server refuses rows with values in it. A `NULL` in one of its columns switches the check off.
 
 What a failed load leaves behind:
 
@@ -112,7 +126,7 @@ BetterStructureSql::SchemaLoader.new.load_and_record      # also records environ
 
 | Call | Returns |
 |---|---|
-| `Dumper.new(config, connection).dump` | One file: the SQL, a `String`. Directory: a `Hash` of relative path (`'05_tables/000001.sql'`) to content, without `_header.sql` and `_manifest.json`. Both arguments of `new` are optional |
+| `Dumper.new(config, connection).dump` | One file: the SQL, a `String`. Directory: a `Hash` of relative path (`'05_tables/users.sql'`) to content, without `_header.sql` and `_manifest.json`. Both arguments of `new` are optional |
 | `SchemaLoader.new(config).load(path)` | Nothing to rely on. Raises `SchemaLoader::LoadError` when the path is missing, the database already has tables of the schema, or a statement fails. A path ending in `.rb` goes to Rails' own loader |
 
 `dump` stores a schema version too when `enable_schema_versions` is on, unless it gets `store_version: false`. It raises when storing fails.
@@ -125,12 +139,12 @@ Schema versions: [Ruby API](schema_versions.md#ruby-api). Diffs: [Read the resul
 
 ## Events
 
-Dumps, loads and stores send `ActiveSupport::Notifications` events:
+Dumps, loads and stores send `ActiveSupport::Notifications` events. `db:schema:verify`, and a `db:schema:diff` with the database, dump into a temporary directory, so they send the first one too.
 
 | Event | Payload |
 |---|---|
-| `dump.better_structure_sql` | `:output_path`, `:layout` (`:single_file`, `:chunked`, `:per_object`), `:objects` (statements per section, `{ tables: 12, indexes: 30 }`), `:file_count` (without `_header.sql`) |
-| `load.better_structure_sql` | `:path`, `:file_count`, `:statement_count` (the last two not for a `.rb` schema) |
+| `dump.better_structure_sql` | `:output_path`, `:layout` (`:single_file`, `:chunked`, `:per_object`), `:objects` (statements per section, `{ tables: 12, indexes: 30 }`, without the kinds that `CREATE TABLE` holds: indexes and foreign keys on MySQL and MariaDB, foreign keys on SQLite), `:file_count` (without `_header.sql`) |
+| `load.better_structure_sql` | `:path` (absolute), `:file_count`, `:statement_count` (the last two not for a `.rb` schema) |
 | `store.better_structure_sql` | `:output_path`, `:stored` (`false` when nothing changed), `:version_id`, `:content_hash` |
 
 A failed operation has `:exception` and `:exception_object`, as in Rails, and leaves out what it did not get to.
@@ -151,17 +165,6 @@ All inherit from `BetterStructureSql::Error`.
 | `AdapterError` | The database is not supported, or its driver gem is missing |
 | `SchemaLoader::LoadError` | A schema is missing, the database already has its tables, or a statement fails |
 | `SchemaVersionError` | A version cannot be stored, found, compared or restored |
-| `FileError` | A dump to compare is missing, or a dump needs the name of a hand-written file |
+| `FileError` | A dump to compare is missing, or a file cannot be written: a hand-written one has its name, for example |
 | `IntrospectionError`, `GenerationError` | The database has something the gem cannot read or write. It fails instead of leaving it out |
 | `ZipGenerator::ZipError` | A stored ZIP is damaged, unsafe or too large |
-
-## Troubleshooting
-
-| Symptom | Cause and fix |
-|---|---|
-| `Schema versioning is not enabled.` | Set `config.enable_schema_versions = true`. |
-| `Schema versions table does not exist` | `rails generate better_structure_sql:migration`, then `rails db:migrate`. |
-| `No schema found at ...` from `db:schema:store` | The task stores what is on disk. Run `rails db:schema:dump_better` first. |
-| `The database has tables of this schema already` | A schema loads into an empty database: `rails db:drop db:create db:schema:load`. To update the one you have, run `rails db:migrate`. |
-| An object is missing from the dump | `rails db:schema:doctor` names most of what is left out and why. The rest is on [Known limits](known-limits.md#not-part-of-a-dump). |
-| Two dumps differ although nobody changed the schema | Did both come from the same major version of the server? Between two of them [a few spellings](known-limits.md#between-server-versions) differ. Otherwise it is a bug: please report it with the two versions of the statement. |

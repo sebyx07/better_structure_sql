@@ -1,6 +1,6 @@
 # Documentation site
 
-The source of <https://sebyx07.github.io/better_structure_sql/>. A build script turns Markdown and a few JSX components into static HTML: every page is complete without JavaScript.
+The source of <https://sebyx07.github.io/better_structure_sql/>. A build script turns the user pages of [`docs/`](../docs) and a few JSX components into static HTML: every page is complete without JavaScript.
 
 ```bash
 npm ci          # Node version: .nvmrc
@@ -12,9 +12,8 @@ npm run build   # writes dist/
 
 | Path | Holds |
 |---|---|
-| `src/pages/*.md` | The documentation, one file per page |
+| `src/site.js` | The pages in menu order: file in `docs/`, address, title, description. Also where former addresses lead |
 | `src/pages/Home.jsx`, `NotFound.jsx` | The two pages that are not documentation |
-| `src/site.js` | Addresses, and the pages in menu order |
 | `src/components/` | Page shell, navigation, code blocks. They run at build time only |
 | `src/client/` | What runs in the browser: theme, copy buttons, search, menu |
 | `src/samples/` | The two dumps on the home page, written by `scripts/samples.rb` |
@@ -22,17 +21,18 @@ npm run build   # writes dist/
 | `scripts/` | Build, dev server |
 | `public/` | Files copied as they are |
 
-## Add a page
+## Change or add a page
 
-1. Write `src/pages/<slug>.md`. It starts with `title`, `description` and, if the menu needs a shorter name, `nav`.
-2. Add the slug to `NAV` in `src/site.js`.
+Change the text in `docs/`. To show another file of `docs/`, add it to `NAV` in `src/site.js`; every page there is a user page, so internals stay on GitHub.
 
-Link from the site root, `/configuration/#output`: the build adds the base path, and a test fails on a link that leads nowhere. After the language of a code block you can write a caption: ` ```ruby config/routes.rb `. `> [!NOTE]` and `> [!WARNING]` make callouts.
+`docs/` is written for a reader on GitHub: relative links, no front matter, no HTML. The build turns a link to another page of the site into its address, and any other link into one to GitHub. `> [!NOTE]` and `> [!WARNING]` make callouts on both.
 
 ## What the tests hold the pages to
 
-Every option and default in `configuration.rb` is on the configuration page. No page names an option, a rake task, a class or a method that the gem does not have. No page names a database version: those are in `.github/workflows/ci.yml`.
+- Every option and default in `configuration.rb` is on the configuration page. No page names an option, a rake task, a class or a method that the gem does not have.
+- No page but "Known limits" names a database version: those are in `.github/workflows/ci.yml`.
+- No link or anchor is dead, on the site or in `docs/`, and every address the site ever had still answers.
 
 ## Deployment
 
-`.github/workflows/ci.yml` (job `site`) runs lint, tests and build on every pull request. `.github/workflows/deploy-docs.yml` publishes `dist/` from `main`.
+`.github/workflows/ci.yml` (job `site`) runs lint, tests and build on every pull request. `.github/workflows/deploy-docs.yml` publishes `dist/` from `main`. The version in the footer is the newest one in `CHANGELOG.md` that is no prerelease.

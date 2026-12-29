@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
-import { SLUGS } from '../src/site.js';
+import { PAGES } from '../src/site.js';
 
 const read = (path) => readFileSync(path, 'utf8');
 
-// From the gem's source, so the site never shows a stale version
+// What `bundle add` installs: the newest row of the changelog that is no prerelease (1.0.0.rc1)
 function gemVersion() {
-  const path = '../lib/better_structure_sql/version.rb';
-  const match = read(path).match(/VERSION = '([^']+)'/);
-  if (!match) throw new Error(`No VERSION in ${path}`);
+  const path = '../CHANGELOG.md';
+  const match = read(path).match(/^\| \[(\d+\.\d+\.\d+)\]/m);
+  if (!match) throw new Error(`No released version in ${path}`);
   return match[1];
 }
 
@@ -16,7 +16,7 @@ export function readSources() {
   return {
     version: gemVersion(),
     llms: read('../llms.txt'),
-    markdown: Object.fromEntries(SLUGS.map((slug) => [slug, read(`src/pages/${slug}.md`)])),
+    markdown: Object.fromEntries(PAGES.map(({ slug, file }) => [slug, read(`../docs/${file}`)])),
     samples: {
       pgDump: read('src/samples/pg_dump.sql'),
       gem: read('src/samples/better_structure_sql.sql'),
