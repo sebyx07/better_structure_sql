@@ -13,6 +13,12 @@ RSpec.describe BetterStructureSql::SchemaHistory do
     end
   end
 
+  # The versions are read in the dialect of the database, whatever the suite runs on
+  def dialect(dialect)
+    adapter = instance_double(BetterStructureSql::Adapters::BaseAdapter, dialect:)
+    allow(BetterStructureSql::Adapters::Registry).to receive(:adapter_for).and_return(adapter)
+  end
+
   def summary(history)
     history.entries.map { |entry| [entry.version_id, entry.change.action, entry.change.object_type, entry.change.name] }
   end
@@ -135,6 +141,7 @@ RSpec.describe BetterStructureSql::SchemaHistory do
   end
 
   it 'follows the sequence of a serial column from the statements of dumps before 1.0 into the column' do
+    dialect(:postgresql)
     spelled_out = <<~SQL
       CREATE SEQUENCE IF NOT EXISTS "users_id_seq"
         START WITH 1
@@ -156,14 +163,10 @@ RSpec.describe BetterStructureSql::SchemaHistory do
 
   # What SchemaDiff takes for the same schema. The page of the web UI links every entry to that comparison
   describe 'with dumps of before and after 1.0 of the same database' do
-    def dialect(dialect)
-      adapter = instance_double(BetterStructureSql::Adapters::BaseAdapter, dialect:)
-      allow(BetterStructureSql::Adapters::Registry).to receive(:adapter_for).and_return(adapter)
-    end
-
     def changes_of(*names) = names.index_with { |name| summary(described_class.new(name, object_type: nil)).map { |_id, *change| change } }.reject { |_, changes| changes.empty? }
 
     it 'has no entry for a serial column, its sequence and the order of the versions' do
+      dialect(:postgresql)
       inserts = ->(*versions) { versions.map { |list| "INSERT INTO \"schema_migrations\" (version) VALUES\n#{list.map { |version| "('#{version}')" }.join(",\n")}\nON CONFLICT DO NOTHING;" }.join("\n") }
       old_dump = <<~SQL
         CREATE SEQUENCE IF NOT EXISTS "t_id_seq"

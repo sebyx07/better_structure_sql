@@ -17,7 +17,7 @@ RSpec.describe BetterStructureSql::Adapters::QueryLogTags do
   def tagged(sql, format: :legacy, **values)
     logs.tags = [values]
     logs.respond_to?(:update_formatter) ? logs.update_formatter(format) : logs.tags_formatter = format
-    logs.call(sql, nil)
+    logs.call(sql, double('connection').as_null_object)
   end
 
   def strip(sql) = described_class.strip(sql, dialect: :sqlite)

@@ -234,7 +234,7 @@ RSpec.describe 'schema diff rake tasks' do
         allow(BetterStructureSql).to receive(:connection).and_raise(NoMethodError, 'undefined method x')
         allow(BetterStructureSql::SchemaVersion).to receive(:table_exists?).and_raise(NoMethodError, 'undefined method x')
 
-        expect(invoke(task, *arguments)).to match([2, '', /\ACould not #{action}: \S+\.rb:\d+:in .*undefined method x \(NoMethodError\)\n\tfrom .*\.rb:\d+/m])
+        expect(invoke(task, *arguments)).to match([2, '', /\ACould not #{action}: \S+\.rb:\d+:in .*undefined method x \(NoMethodError\)\n.*\tfrom .*\.rb:\d+/m])
       end
     end
   end

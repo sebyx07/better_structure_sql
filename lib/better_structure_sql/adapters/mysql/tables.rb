@@ -53,7 +53,7 @@ module BetterStructureSql
                 table_foreign_keys.map { |foreign_key| foreign_key_item(foreign_key) },
               options: definition.options,
               partitioning: definition.partitioning,
-              settings: { **time_zone_settings(definition), **({ sql_mode: '' } if lenient) }
+              settings: { **time_zone_settings(definition), **(lenient ? { sql_mode: '' } : {}) }
             }
           end
         end

@@ -68,7 +68,7 @@ module BetterStructureSql
             ORDER BY LIBRARY_NAME
           SQL
           rows.map do |name, used|
-            { type: 'library', name:, reason: 'not supported', **({ error: 'A routine uses it, so a load stops there' } if used == 1) }
+            { type: 'library', name:, reason: 'not supported', **(used == 1 ? { error: 'A routine uses it, so a load stops there' } : {}) }
           end
         end
 

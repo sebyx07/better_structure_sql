@@ -113,7 +113,7 @@ RSpec.describe 'db:schema:doctor' do
     allow(BetterStructureSql::Doctor).to receive(:new).and_raise(NoMethodError, 'undefined method x')
 
     expect { Rake::Task['db:schema:doctor'].invoke }
-      .to raise_error(SystemExit) { |error| expect(error.status).to eq(2) }.and output(/\ACould not check the schema: .*undefined method x \(NoMethodError\)\n\tfrom /m).to_stderr
+      .to raise_error(SystemExit) { |error| expect(error.status).to eq(2) }.and output(/\ACould not check the schema: .*undefined method x \(NoMethodError\)\n.*\tfrom /m).to_stderr
   end
 
   context 'with several databases' do

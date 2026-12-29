@@ -214,6 +214,7 @@ RSpec.describe 'SQLite dump round-trip' do
         expect(tagged_dump).to eq(with_target { dump(ActiveRecord::Base.connection, 'untagged', 'structure.sql', {}) })
 
         with_target do
+          ActiveRecord::Base.remove_connection # Rails edge keeps the pool, and its database, of an equal configuration
           ActiveRecord::Base.establish_connection(adapter: 'sqlite3', database: ':memory:')
           BetterStructureSql::SchemaLoader.new.load(temp_dir.join('first/structure.sql'))
 
