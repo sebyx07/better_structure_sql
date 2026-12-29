@@ -115,6 +115,70 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Tables do
     SQL
   end
 
+  # PARTITION OF with a primary key gives the NOT NULL of its columns a generated name
+  it 'creates a partition as a table of its own only when its primary key would lose a chosen NOT NULL name' do
+    skip 'NOT NULL has a name from PostgreSQL 18 on' if server_version < 180_000
+
+    connection.execute(<<~SQL)
+      CREATE TABLE tables_plain (id integer NOT NULL, kind text CONSTRAINT "Chosen kind" NOT NULL) PARTITION BY LIST (kind);
+      CREATE TABLE tables_plain_1 PARTITION OF tables_plain FOR VALUES IN ('1');
+      ALTER TABLE tables_plain_1 ADD PRIMARY KEY (id);
+      CREATE TABLE tables_keyed (id integer CONSTRAINT "Chosen key" NOT NULL PRIMARY KEY) PARTITION BY LIST (id);
+      CREATE TABLE tables_keyed_1 PARTITION OF tables_keyed FOR VALUES IN (1);
+      CREATE TABLE tables_named (id integer CONSTRAINT "Chosen" NOT NULL, kind text) PARTITION BY LIST (kind);
+      CREATE TABLE tables_named_1 PARTITION OF tables_named FOR VALUES IN ('1');
+      ALTER TABLE tables_named_1 ADD PRIMARY KEY (id);
+      CREATE TABLE tables_unique (id integer CONSTRAINT "Chosen id" NOT NULL, UNIQUE (id)) PARTITION BY LIST (id);
+      CREATE TABLE tables_unique_1 (LIKE tables_unique);
+      ALTER TABLE tables_unique_1 ADD PRIMARY KEY (id);
+      ALTER TABLE tables_unique ATTACH PARTITION tables_unique_1 FOR VALUES IN (1);
+    SQL
+
+    expect(table_sql('tables_plain')).to eq(<<~SQL.strip)
+      CREATE TABLE IF NOT EXISTS "tables_plain" (
+        "id" integer NOT NULL,
+        "kind" text CONSTRAINT "Chosen kind" NOT NULL
+      ) PARTITION BY LIST (kind);
+
+      CREATE TABLE IF NOT EXISTS "tables_plain_1" PARTITION OF "tables_plain" (
+        PRIMARY KEY ("id")
+      ) FOR VALUES IN ('1');
+    SQL
+    expect(table_sql('tables_keyed')).to eq(<<~SQL.strip)
+      CREATE TABLE IF NOT EXISTS "tables_keyed" (
+        "id" integer CONSTRAINT "Chosen key" NOT NULL,
+        PRIMARY KEY ("id")
+      ) PARTITION BY LIST (id);
+
+      CREATE TABLE IF NOT EXISTS "tables_keyed_1" PARTITION OF "tables_keyed" FOR VALUES IN (1);
+    SQL
+    expect(table_sql('tables_named')).to eq(<<~SQL.strip)
+      CREATE TABLE IF NOT EXISTS "tables_named" (
+        "id" integer CONSTRAINT "Chosen" NOT NULL,
+        "kind" text
+      ) PARTITION BY LIST (kind);
+
+      CREATE TABLE IF NOT EXISTS "tables_named_1" (
+        "id" integer CONSTRAINT "Chosen" NOT NULL,
+        "kind" text,
+        PRIMARY KEY ("id")
+      );
+
+      ALTER TABLE ONLY "tables_named" ATTACH PARTITION "tables_named_1" FOR VALUES IN ('1');
+    SQL
+    # A later ALTER TABLE adds this key, and that keeps the name
+    expect(table_sql('tables_unique')).to eq(<<~SQL.strip)
+      CREATE TABLE IF NOT EXISTS "tables_unique" (
+        "id" integer CONSTRAINT "Chosen id" NOT NULL,
+        CONSTRAINT "tables_unique_id_key" UNIQUE (id)
+      ) PARTITION BY LIST (id);
+
+      CREATE TABLE IF NOT EXISTS "tables_unique_1" PARTITION OF "tables_unique" FOR VALUES IN (1);
+
+      ALTER TABLE "tables_unique_1" ADD CONSTRAINT "tables_unique_1_pkey" PRIMARY KEY ("id");
+    SQL
+  end
+
   # Every server we test with stamps each column with pg_attver=<number>, another one in every database
   it 'dumps the planner options of a column without the version stamp of the server' do
     connection.execute(<<~SQL)

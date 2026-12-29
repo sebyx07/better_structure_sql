@@ -25,7 +25,7 @@ module SchemaFuzzer
     # Action => weight; an action without what it needs (a table, a view, ...) does nothing
     ACTIONS = {
       enum: 3, composite: 2, domain: 3, range_type: 1, collation: 1, sequence: 2, text_search: 1, extension: 1,
-      table: 9, typed_table: 1, temporal_table: 1, partitioned_table: 3, partition: 5, detach: 1, inherited_table: 2, unique_index_key: 2,
+      table: 9, typed_table: 1, temporal_table: 1, partitioned_table: 3, partition: 5, partition_existing_table: 2, detach: 1, inherited_table: 2, unique_index_key: 2,
       index: 10, foreign_key: 5, statistics: 2, table_setting: 3, constraint: 4,
       add_column: 3, drop_column: 2, rename: 4, alter_column: 3, alter_type: 2, enum_label: 1, drop_table: 1,
       function: 6, relation_function: 3, trigger_function: 2, aggregate: 1, trigger: 4, migrations: 1,

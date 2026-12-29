@@ -60,6 +60,7 @@ A key is written as `bigserial`, `serial` or `smallserial` when its sequence is 
 - it has another start, increment, limit, cache or type than PostgreSQL gives it, or `CYCLE`
 - the column does not own it, or allows `NULL`
 - the table needs something that uses the sequence: a default calling a function that reads it, a column with the row type of a view on it, or two tables that use each other's sequences
+- the key belongs to a partition that was attached with a sequence of its own: the partitioned table can use that sequence, and comes first
 
 Anything else that uses the sequence, such as a view or the default of another table, is created after the table with the key.
 

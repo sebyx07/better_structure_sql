@@ -66,7 +66,7 @@ A merge without a conflict has to be the dump of a database that ran the migrati
 - Both branches changed who sees the rows of one table: its policies, its row level security, or a function, view, generated column or guarded table that a policy uses. Together they may show more than either of them.
 - Each branch dropped another one of two indexes on the same columns, on MySQL on the same first column. A foreign key may need one of them.
 - Both branches changed tables of one inheritance tree. Two new partitions of one table are the common case: they may overlap.
-- A statement would end up before one it names, or both branches changed the order of the statements.
+- A statement would end up before one it names or needs, such as the table whose serial key creates a sequence it uses, or both branches changed the order of the statements.
 - Only one branch has the line breaks of Windows in the file. Set `* text=auto` in `.gitattributes`, and both have the same.
 - One branch added a column to a table whose columns the other one put into another order.
 - One side of the file is cut off, or still has the markers of an earlier conflict.

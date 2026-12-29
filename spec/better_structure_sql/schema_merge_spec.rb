@@ -674,6 +674,33 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       end
     end
 
+    it 'is named in the conflict, together with who needs it and what to do' do
+      uses = %q("n" bigint DEFAULT nextval('z_id_seq'::regclass))
+      owner = table('z', '"id" bigserial')
+      free = [table('a', '"n" bigint'), table('m', '"n" bigint'), owner]
+      moved = [owner, table('a', uses), table('m', '"n" bigint')]
+      advice = 'Take either side, migrate and dump again'
+
+      changed = merge(dump(tables: moved), dump(tables: [owner, table('a', uses), table('m', uses)]), dump(tables: free))
+      expect(changed.conflicts).to eq(["table m: it needs the sequence z_id_seq of table z and would stand before it. #{advice}"])
+
+      function = function('f', '', "nextval('z_id_seq'::regclass)")
+      spelled_out = "#{table('z', %q("id" bigint NOT NULL DEFAULT nextval('z_id_seq'::regclass)))}\n\nALTER SEQUENCE \"z_id_seq\" OWNED BY \"z\".\"id\";"
+      sequences = [%(CREATE SEQUENCE IF NOT EXISTS "z_id_seq"\n  START WITH 1\n  MINVALUE 1\n  MAXVALUE 9223372036854775807;)]
+      early = "#{dump(sequences:)}\n-- Functions\n\n#{function}\n\n#{dump(tables: [table('m', '"n" bigint DEFAULT f()'), spelled_out])}"
+      unchanged = merge(dump(sequences:, tables: [table('m', '"n" bigint'), spelled_out], functions: [function]), early, dump(tables: [table('m', '"n" bigint'), owner], functions: [function]))
+      expect(unchanged.conflicts).to eq(["table z: function f() needs its sequence z_id_seq and would stand before it. #{advice}"])
+    end
+
+    # PostgreSQL does not look into the body of a function that is a string, so such a function can come first
+    it 'needs no table first for a statement that the other side has before the table' do
+      user = function('f', '', "nextval('z_id_seq'::regclass)")
+      tables = [table('z', '"id" bigserial')]
+      theirs = "-- Functions\n\n#{user}\n\n#{dump(tables:)}"
+
+      expect(merge(dump(tables:, functions: [user]), dump(tables: [table('a', '"id" bigserial'), *tables], functions: [user]), theirs).conflicts).to eq([])
+    end
+
     it 'needs no table first when the other side creates it with a statement of its own' do
       ['z', 'Z Order'].each do |name|
         user = ->(table) { table(table, %("n" bigint DEFAULT nextval('"#{name}_id_seq"'::regclass))) }
@@ -746,6 +773,20 @@ RSpec.describe BetterStructureSql::SchemaMerge do
 
         expect_conflict(old_base, base, theirs, 'table 0')
         expect(merge(old_base, base, described).conflicts).to eq([])
+      end
+
+      # That side has the statement for the sequence in front of everything, and the merge drops it for the serial column
+      it 'is a conflict when that side moves a user of the sequence before the table' do
+        %w[b B-Order].each do |name|
+          user = function('f', '', "nextval('\"#{name}_id_seq\"'::regclass)")
+          new = ->(*added) { dump(tables: [table('a', '"id" bigserial', '"n" bigint'), table(name, '"id" bigserial'), *added], functions: [user]) }
+          old = lambda do |default, first|
+            sql = old_dump({ 'a' => [%("n" bigint#{default})], name => [] })
+            first ? sql.sub('-- Tables', "-- Functions\n\n#{user}\n\n-- Tables") : "#{sql}\n-- Functions\n\n#{user}\n"
+          end
+
+          expect_conflict(old['', false], old[' DEFAULT f()', true], new[table('notes', '"id" bigserial')], "table #{name == 'b' ? 'b' : '"B-Order"'}")
+        end
       end
 
       it 'is a conflict when that side changed something about the sequence' do
@@ -1443,7 +1484,7 @@ RSpec.describe BetterStructureSql::SchemaMerge do
     ours = dump(views: [view('b', '1'), view('z', '2')])
     theirs = dump(views: [view('z', '2'), view('b', 'x FROM z')])
 
-    expect(merge(base, ours, theirs).conflicts).to eq(['view b: it would stand before z'])
+    expect(merge(base, ours, theirs).conflicts).to eq(['view b: it needs view z and would stand before it. Take either side, migrate and dump again'])
     expect(merge(base, theirs, ours).to_s).to eq(theirs)
   end
 

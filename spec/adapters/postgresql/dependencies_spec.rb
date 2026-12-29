@@ -471,6 +471,23 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
       end
     end
 
+    it 'need the relations that a generated column names, also on PostgreSQL 14' do
+      connection.execute(<<~SQL)
+        CREATE TABLE deps_owner (id serial, number integer GENERATED ALWAYS AS IDENTITY);
+        CREATE TABLE deps_z (id integer);
+        CREATE TABLE deps_a (r regclass, s boolean GENERATED ALWAYS AS (r = 'deps_owner_id_seq'::regclass) STORED);
+        CREATE TABLE deps_b (r regclass, s boolean GENERATED ALWAYS AS (r = 'deps_owner_number_seq'::regclass) STORED);
+        CREATE TABLE deps_c (r regclass, s boolean GENERATED ALWAYS AS (r = 'deps_z'::regclass) STORED);
+      SQL
+
+      expect(dependencies).to eq(
+        'function:deps_sum(deps_pair)' => ['relation:deps_pair'],
+        'relation:deps_a' => ['relation:deps_owner'],
+        'relation:deps_b' => ['relation:deps_owner'],
+        'relation:deps_c' => ['relation:deps_z']
+      )
+    end
+
     it 'need no table for a sequence that has a statement of its own' do
       connection.execute(<<~SQL)
         CREATE TABLE deps_owner (id serial);
@@ -485,7 +502,7 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
       )
     end
 
-    it 'count partitions and their sequences as their root table' do
+    it 'count partitions as their root table, but not the sequences they own' do
       connection.execute(<<~SQL)
         CREATE TABLE deps_events (id bigserial, kind text) PARTITION BY LIST (kind);
         CREATE TABLE deps_events_a PARTITION OF deps_events FOR VALUES IN ('a') PARTITION BY RANGE (id);
@@ -499,17 +516,15 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
       expect(dependencies).to eq(
         'function:deps_f()' => ['relation:deps_events'],
         'function:deps_sum(deps_pair)' => ['relation:deps_pair'],
-        'relation:deps_v' => ['relation:deps_events']
+        'relation:deps_v' => ['relation:deps_events_b_id_seq']
       )
     end
 
     # As before 1.0: in front of all tables, a sequence cannot be part of a cycle
     it 'let the sequence of a table stand on its own when the table needs what uses it' do
       connection.execute(<<~SQL)
-        CREATE TABLE deps_owner (id serial, kind text) PARTITION BY LIST (kind);
-        CREATE TABLE deps_part (id serial, kind text);
-        ALTER TABLE deps_owner ATTACH PARTITION deps_part FOR VALUES IN ('a');
-        CREATE VIEW deps_v AS SELECT last_value FROM deps_part_id_seq;
+        CREATE TABLE deps_owner (id serial, other serial);
+        CREATE VIEW deps_v AS SELECT last_value FROM deps_owner_id_seq;
         ALTER TABLE deps_owner ADD COLUMN last deps_v;
         CREATE TABLE deps_ring (id serial, n bigint);
         CREATE TABLE deps_other (id serial, n bigint DEFAULT nextval('deps_ring_id_seq'));
@@ -524,7 +539,7 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
       needs, sequences, tables = adapter.with_dump_session(connection, 'public') do
         [adapter.fetch_dependencies(connection), adapter.fetch_sequences(connection), adapter.fetch_tables(connection)]
       end
-      own = %w[deps_other_id_seq deps_part_id_seq deps_ring_id_seq]
+      own = %w[deps_other_id_seq deps_owner_id_seq deps_ring_id_seq]
 
       expect(needs).to eq(
         'default:deps_reader.n' => ['function:deps_f()'],
@@ -532,13 +547,12 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
         'function:deps_sum(deps_pair)' => ['relation:deps_pair'],
         'relation:deps_owner' => ['relation:deps_v'],
         'relation:deps_reader' => ['default:deps_reader.n'],
-        'relation:deps_v' => ['relation:deps_part_id_seq'],
+        'relation:deps_v' => ['relation:deps_owner_id_seq'],
         'relation:deps_w' => ['relation:deps_reader']
       )
       expect(sequences.pluck(:name).grep(/\Adeps_/)).to eq(own)
-      members = tables.flat_map { |table| [table, *table[:partitions]] }
-      expect(members.flat_map { |table| Array(table[:owned_sequences]).pluck(:sequence) }.grep(/\Adeps_/).sort).to eq(own)
-      expect(members.select { |table| table[:columns].any? { |column| column[:serial] } }.pluck(:name).grep(/\Adeps_/)).to eq(%w[deps_owner deps_plain deps_reader])
+      expect(tables.flat_map { |table| Array(table[:owned_sequences]).pluck(:sequence) }.grep(/\Adeps_/).sort).to eq(own)
+      expect(tables.select { |table| table[:columns].any? { |column| column[:serial] } }.pluck(:name).grep(/\Adeps_/)).to eq(%w[deps_owner deps_plain deps_reader])
     end
   end
 

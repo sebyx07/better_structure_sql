@@ -37,6 +37,11 @@ CREATE TABLE tables_v18_parts_named (id integer CONSTRAINT tables_v18_own_id NOT
 ALTER TABLE tables_v18_parts ATTACH PARTITION tables_v18_parts_named FOR VALUES IN ('named');
 ALTER TABLE tables_v18_parts ADD CONSTRAINT tables_v18_parts_late NOT NULL late NOT VALID;
 
+-- A table became the first partition of its successor. PARTITION OF would give the constraint of its key column a new name
+CREATE TABLE tables_v18_first (id bigint NOT NULL, kind text, PRIMARY KEY (id));
+CREATE TABLE tables_v18_successor (LIKE tables_v18_first) PARTITION BY LIST (kind);
+ALTER TABLE tables_v18_successor ATTACH PARTITION tables_v18_first FOR VALUES IN ('first');
+
 -- A parent and a partition whose generated names are shortened to the same text
 CREATE TABLE tables_v18_parts_of_a_table_with_a_really_long_name_1 (first_column integer NOT NULL, second_column integer) PARTITION BY LIST (second_column);
 CREATE TABLE tables_v18_parts_of_a_table_with_a_really_long_name_2

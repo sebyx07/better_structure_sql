@@ -45,6 +45,25 @@ ALTER TABLE wait_a_tree_own ALTER next SET DEFAULT nextval('wait_b_tree_own_id_s
 CREATE TABLE wait_a_tree_detached PARTITION OF wait_b_tree FOR VALUES IN ('detached');
 ALTER TABLE wait_b_tree DETACH PARTITION wait_a_tree_detached;
 
+-- The other tables of a tree use the sequence of a partition: the parent, partitions that come before it, and each other
+CREATE TABLE wait_c_tree_2020 (id bigserial, kind text, next bigint, name regclass, CHECK (name <> 'wait_c_tree_2020_id_seq'::regclass));
+ALTER TABLE wait_c_tree_2020 ADD own boolean GENERATED ALWAYS AS (name = 'wait_c_tree_2020_id_seq'::regclass) STORED;
+CREATE TABLE wait_c_tree (LIKE wait_c_tree_2020 INCLUDING ALL) PARTITION BY LIST (kind);
+CREATE TABLE wait_c_tree_2019 (LIKE wait_c_tree_2020 INCLUDING ALL);
+CREATE TABLE wait_c_tree_2021 (LIKE wait_c_tree_2020 INCLUDING ALL);
+CREATE SEQUENCE wait_c_tree_2021_id_seq OWNED BY wait_c_tree_2021.id;
+ALTER TABLE wait_c_tree_2021 ALTER id SET DEFAULT nextval('wait_c_tree_2021_id_seq'), ALTER next SET DEFAULT nextval('wait_c_tree_2020_id_seq');
+ALTER TABLE wait_c_tree_2020 ALTER next SET DEFAULT nextval('wait_c_tree_2021_id_seq');
+ALTER TABLE wait_c_tree ATTACH PARTITION wait_c_tree_2019 FOR VALUES IN ('2019');
+ALTER TABLE wait_c_tree ATTACH PARTITION wait_c_tree_2020 FOR VALUES IN ('2020');
+ALTER TABLE wait_c_tree ATTACH PARTITION wait_c_tree_2021 FOR VALUES IN ('2021');
+CREATE TABLE wait_c_tree_nested PARTITION OF wait_c_tree FOR VALUES IN ('nested', 'other') PARTITION BY LIST (kind);
+CREATE TABLE wait_c_tree_nested_own (LIKE wait_c_tree_2020 INCLUDING ALL);
+CREATE SEQUENCE wait_c_tree_nested_own_id_seq OWNED BY wait_c_tree_nested_own.id;
+ALTER TABLE wait_c_tree_nested_own ALTER id SET DEFAULT nextval('wait_c_tree_nested_own_id_seq');
+ALTER TABLE wait_c_tree_nested ATTACH PARTITION wait_c_tree_nested_own FOR VALUES IN ('nested');
+ALTER TABLE ONLY wait_c_tree ALTER next SET DEFAULT nextval('wait_c_tree_nested_own_id_seq');
+
 -- Parents and children
 CREATE TABLE wait_z_parent (id bigserial, next bigint);
 CREATE TABLE wait_a_child (id bigserial) INHERITS (wait_z_parent);
@@ -62,6 +81,12 @@ ALTER TABLE wait_b_row ADD last wait_a_row_view;
 CREATE TABLE wait_a_generated (id bigserial, n bigint);
 CREATE FUNCTION wait_is_own(n bigint) RETURNS boolean LANGUAGE sql IMMUTABLE BEGIN ATOMIC SELECT n <> 'wait_a_generated_id_seq'::regclass::oid::bigint; END;
 ALTER TABLE wait_a_generated ADD own boolean GENERATED ALWAYS AS (wait_is_own(n)) STORED;
+
+-- PostgreSQL 14 records in another way what a generated column uses
+CREATE TABLE wait_z_named (id bigserial, number bigint GENERATED ALWAYS AS IDENTITY);
+CREATE TABLE wait_a_names (name regclass, is_serial boolean GENERATED ALWAYS AS (name = 'wait_z_named_id_seq'::regclass) STORED);
+CREATE TABLE wait_b_names (name regclass, is_identity boolean GENERATED ALWAYS AS (name = 'wait_z_named_number_seq'::regclass) STORED);
+CREATE TABLE wait_c_names (name regclass, is_table boolean GENERATED ALWAYS AS (name = 'wait_z_named'::regclass) STORED);
 
 -- The sequence that a table cannot create stands in front of all tables: nobody waits for it
 CREATE TABLE wait_a_start (id bigserial, next bigint);

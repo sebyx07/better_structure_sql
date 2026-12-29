@@ -100,6 +100,18 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Sequences do
     expect(sequences).to eq([])
   end
 
+  # All tables of a tree come together, the parent first and then its partitions by name
+  it 'keeps the sequence that a partition has of its own, because its parent or an earlier partition can use it' do
+    connection.execute(<<~SQL)
+      CREATE TABLE search_parts (id bigserial, k integer) PARTITION BY LIST (k);
+      CREATE TABLE search_part PARTITION OF search_parts FOR VALUES IN (1);
+      CREATE TABLE search_part_own (id bigserial, k integer);
+      ALTER TABLE search_parts ATTACH PARTITION search_part_own FOR VALUES IN (2);
+    SQL
+
+    expect(sequences.pluck(:name)).to eq(%w[search_part_own_id_seq])
+  end
+
   # In a transaction that has just created everything, as after a load, the planner takes a list of hundreds for one row
   it 'does not read a catalog again for each sequence when the server has no statistics' do
     connection.execute(<<~SQL)

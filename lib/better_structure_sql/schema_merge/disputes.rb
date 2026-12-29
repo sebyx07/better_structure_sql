@@ -38,7 +38,19 @@ module BetterStructureSql
       USED_BY_POLICIES = [*QUERIES, 'type', 'domain', 'sequence', 'collation'].freeze
       # Types that decide together who sees which rows of a table
       ROW_SECURITY = ['policy', 'row level security', 'forced row level security'].freeze
+      DUMP_AGAIN = 'Take either side, migrate and dump again'
       INHERITANCE = /\b(?:PARTITION OF|INHERITS \()\s*(#{SchemaDiff::ObjectKey::NAME}(?:, #{SchemaDiff::ObjectKey::NAME})*)/
+
+      # Why a statement has to stand before others
+      #
+      # entry:    the statement
+      # words:    what a statement holds that needs it
+      # sequence: name of the sequence that the table creates, nil when it is about the object itself
+      # lost:     whether the other side has a statement for that sequence which the merge drops
+      Need = Data.define(:entry, :words, :sequence, :lost) do
+        def initialize(entry:, words:, sequence: nil, lost: false) = super
+      end
+      private_constant :Need
 
       # @param lists [ThreeWay] The statements of the three dumps
       # @param order [Array] Their keys in the order of the merged dump
@@ -241,7 +253,7 @@ module BetterStructureSql
         end
       end
 
-      # 5. A statement stands before one it names, because the other side has them in another order
+      # 5. A statement stands before one it needs, because the other side has them in another order
       def broken_order(side, other)
         merged, others = [@order, other.keys].map { |keys| keys.each_with_index.to_h }
         words_of = side.transform_values { |entry| Names.words(entry.text) }
@@ -252,28 +264,45 @@ module BetterStructureSql
           # Otherwise everything before it stays there
           if merged[key] < last && text_kept?(entry, other)
             words = words_of[key]
-            needed = words.flat_map { |word| before.fetch(word, []) }.find do |name, candidate|
-              merged[candidate.key] > merged[key] && name <= words && !gone?(candidate, other) && !free?(entry, candidate, other, others)
+            needed = words.flat_map { |word| before.fetch(word, []) }.find do |need|
+              merged[need.entry.key] > merged[key] && need.words <= words && !gone?(need.entry, other) && (need.lost || !free?(entry, need.entry, other, others))
             end
-            dispute(other[key]&.text == entry.text ? needed.last : entry, "it would stand before #{needed.last.object.name}") if needed
+            misplaced(entry, needed, other) if needed
           end
           last = [last, merged[key]].max
           next unless TouchedNames::NAMED.include?(entry.object.object_type)
 
-          [Names.words_of(entry.object), *sequence_words(entry, other)].select(&:any?).each do |name|
-            (before[name.min_by { |word| uses.fetch(word, 0) }] ||= []) << [name, entry]
-          end
+          needs(entry, other).each { |need| (before[need.words.min_by { |word| uses.fetch(word, 0) }] ||= []) << need }
         end
       end
 
-      # A statement can need a table without naming it: by the sequence of its serial or identity column, unless the
-      # other side creates that with a statement of its own, in front of all tables
-      def sequence_words(entry, other)
-        return [] unless entry.object.object_type == 'table'
+      # What others need a statement for: the object, and the sequences of the serial and identity columns of a table
+      #
+      # @return [Array<Need>]
+      def needs(entry, other)
+        needs = [Need.new(entry:, words: Names.words_of(entry.object))]
+        needs.concat(sequence_needs(entry, other)) if entry.object.object_type == 'table'
+        needs.select { |need| need.words.any? }
+      end
 
+      # Not those that the other side alone creates with a statement of its own, which stands in front of all tables. When
+      # the base has that statement as well, the merge drops it, because this side has a serial column instead
+      def sequence_needs(entry, other)
         changes = @sides.first
-        changes.sequences(entry, changes.elements(entry).to_a)
-               .reject { |name| other.key?([SchemaDiff::ObjectKey.for_name('sequence', name), nil, 1]) }.map { |name| Names.words(name) }
+        changes.sequences(entry, changes.elements(entry).to_a).filter_map do |name|
+          key = [SchemaDiff::ObjectKey.for_name('sequence', name), nil, 1]
+          Need.new(entry:, words: Names.words(name), sequence: name, lost: other.key?(key)) unless other.key?(key) && !@lists.base.key?(key)
+        end
+      end
+
+      # In conflict is the statement that this side changed. When both have the same one, it is what that needs
+      def misplaced(entry, needed, other)
+        user, owner = [entry, needed.entry].map { |statement| "#{statement.object.object_type} #{statement.object.name}" }
+        if other[entry.key]&.text == entry.text
+          dispute(needed.entry, "#{user} needs #{needed.sequence ? "its sequence #{needed.sequence}" : 'it'} and would stand before it. #{DUMP_AGAIN}")
+        else
+          dispute(entry, "it needs #{"the sequence #{needed.sequence} of " if needed.sequence}#{owner} and would stand before it. #{DUMP_AGAIN}")
+        end
       end
 
       # 6. Both sides changed who sees the rows of a table, and may count on what the other one took away. One of two

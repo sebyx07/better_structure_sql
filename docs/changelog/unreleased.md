@@ -79,7 +79,8 @@
 - MySQL and MariaDB: a foreign key that was written before the table it refers to has the column names of that table, in their upper and lower case
 - SQLite: a trigger on a table named `begin` loads
 - `maintain_test_schema!`: when the path of the application has brackets, such as `app[1]`, the checksum of a schema directory was that of no files, so an outdated test database counted as up to date
-- PostgreSQL 14: a table with a generated column that uses the row type of a view, or another type, is created after it
+- PostgreSQL 14: a table with a generated column that uses the row type of a view, another type, a sequence or another table is created after it
+- PostgreSQL 18 and newer: a partition with a primary key of its own keeps the chosen name of a `NOT NULL` constraint. It is written as a table and `ATTACH PARTITION`; the next dump differed before
 - When the output file is a symbolic link, a dump writes to its target. It replaced the link with a file
 - A damaged archive of a stored version is reported as damaged, instead of a `NoMethodError`
 - MySQL and MariaDB: `db:schema:verify` and `db:schema:diff` report when another unique key stands in for the primary key of a table that has none

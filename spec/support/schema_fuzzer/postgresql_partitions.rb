@@ -10,6 +10,8 @@ module SchemaFuzzer
 
     PARTITION_KEYS = [['integer', :number], ['date', :date], ['text', :text], ['bigint', :number], ['timestamptz', :timestamp], ['timestamp', :timestamp]].freeze
     PARTITION_FAMILIES = %i[number date text timestamp].freeze
+    # Type that brings a sequence => the type of the column
+    SERIAL_COLUMNS = { 'bigserial' => 'bigint', 'serial' => 'integer', 'smallserial' => 'smallint' }.freeze
 
     private
 
@@ -67,8 +69,9 @@ module SchemaFuzzer
       strategy, key, used = parent.partitioning
       bound = partition_bound(strategy, key, used)
       name = dice.name(:relation)
-      created = dice.chance(25) ? attached_partition(name, parent, bound) : declared_partition(name, parent, bound)
-      @parents[register(name, :partition, parent.columns.map(&:dup), parent.keys)] = [parent] if created && relations(:partitioned).none? { |relation| relation.name == name }
+      columns = without_serials(parent.columns)
+      created = dice.chance(35) ? attached_partition(name, parent, bound, columns) : declared_partition(name, parent, bound)
+      @parents[register(name, :partition, columns, parent.keys)] = [parent] if created && relations(:partitioned).none? { |relation| relation.name == name }
     end
 
     def declared_partition(name, parent, bound)
@@ -80,7 +83,7 @@ module SchemaFuzzer
       options = ' WITH (fillfactor = 60)' if nested.nil? && dice.chance(10)
       created = add("CREATE TABLE #{quote(name)} PARTITION OF #{quote(parent.name)} #{open}", parts, "#{close}#{bound}#{nested&.first}#{options}")
       if created && nested
-        relation = register(name, :partitioned, parent.columns.map(&:dup), parent.keys)
+        relation = register(name, :partitioned, without_serials(parent.columns), parent.keys)
         relation.partitioning = [nested[1], nested[2], []]
         @parents[relation] = [parent]
       end
@@ -95,15 +98,44 @@ module SchemaFuzzer
       [" PARTITION BY #{strategy} (#{quote(key.name)})", strategy, key]
     end
 
-    # CREATE TABLE ... (LIKE parent), then ATTACH: the same columns, but every object is created on its own
-    def attached_partition(name, parent, bound)
+    # CREATE TABLE ... (LIKE parent), then ATTACH: the same columns, but every object is created on its own. The copy of
+    # another partition has its defaults, which can use its sequence
+    #
+    # @param columns [Array<Column>] Those of the parent. One that gets a sequence of its own becomes serial
+    def attached_partition(name, parent, bound, columns)
       including = dice.pick(['INCLUDING ALL', 'INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING GENERATED', 'INCLUDING CONSTRAINTS INCLUDING GENERATED'])
-      return false unless add("CREATE TABLE #{quote(name)} (LIKE #{quote(parent.name)} #{including})")
+      model = dice.pick([parent, *relations(:partition).select { |relation| @parents[relation] == [parent] }])
+      return false unless add("CREATE TABLE #{quote(name)} (LIKE #{quote(model.name)} #{including})")
 
       # Moved to the end: a partition may have the columns in another order than its parent
-      moved = dice.pick(parent.columns.reject { |column| column.generated || column.type.end_with?('serial') })
-      add("ALTER TABLE #{quote(name)} DROP COLUMN #{quote(moved.name)}, ADD COLUMN #{quote(moved.name)} #{moved.type}") if moved && dice.chance(40)
+      moved = dice.pick(columns.reject(&:generated))
+      own = SERIAL_COLUMNS.key(moved.type) if moved && dice.chance(60)
+      add("ALTER TABLE #{quote(name)} DROP COLUMN #{quote(moved.name)}, ADD COLUMN #{quote(moved.name)} #{own || moved.type}") if own || (moved && dice.chance(40))
+      moved.type = own if own
       add("ALTER TABLE #{quote(parent.name)} ATTACH PARTITION #{quote(name)} #{bound}")
+    end
+
+    # How an existing table becomes the first partition of its successor. The defaults of that use its sequences
+    def partition_existing_table
+      table = dice.pick(relations(:table).select { |relation| serial_columns(relation).any? && @parents[relation].nil? })
+      key = table && dice.pick(table.columns.select { |column| PARTITION_FAMILIES.include?(column.family) && !column.generated })
+      return unless key
+
+      name = dice.name(:relation)
+      including = dice.pick(['INCLUDING DEFAULTS', 'INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING GENERATED'])
+      return unless add("CREATE TABLE #{quote(name)} (LIKE #{quote(table.name)} #{including}) PARTITION BY LIST (#{quote(key.name)})")
+
+      parent = register(name, :partitioned, without_serials(table.columns), [])
+      parent.partitioning = ['LIST', key, []]
+      return unless add("ALTER TABLE #{quote(name)} ATTACH PARTITION #{quote(table.name)} #{partition_bound(*parent.partitioning)}")
+
+      table.kind = :partition
+      @parents[table] = [parent]
+    end
+
+    # A partition uses the sequences of its parent
+    def without_serials(columns)
+      columns.map { |column| column.dup.tap { |copy| copy.type = SERIAL_COLUMNS.fetch(copy.type, copy.type) } }
     end
 
     def partition_bound(strategy, key, used)

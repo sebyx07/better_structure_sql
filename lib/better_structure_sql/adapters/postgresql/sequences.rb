@@ -111,7 +111,7 @@ module BetterStructureSql
           [
             "t.relkind IN ('r', 'p')", # foreign tables are not dumped
             't.reloftype = 0', # CREATE TABLE ... OF does not take the type of a column
-            '(t.relispartition OR a.attinhcount = 0)',
+            'a.attinhcount = 0', # the parent, or a partition that comes earlier, can use the sequence of a partition
             'a.attnotnull',
             'a.atttypid = s.seqtypid',
             # PostgreSQL 14 has no unlogged sequences, so the one of an unlogged table is logged

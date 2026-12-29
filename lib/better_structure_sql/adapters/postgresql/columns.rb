@@ -234,15 +234,18 @@ module BetterStructureSql
         #
         # Not-null constraints (PostgreSQL 18+) then have the name of the parent's. That loses a name
         # only when one of the two was chosen: a partition attached later has generated names of its own.
+        # Under a primary key that only the partition has, they get a generated name: a chosen one is lost.
         #
         # @param columns [Array<Hash>] Columns of the partition
         # @param parent_columns [Array<Hash>] Columns of its parent
+        # @param own_key [Array<String>] Columns of the primary key that the parent does not have
         # @return [Boolean]
-        def same_columns_as_parent?(columns, parent_columns)
+        def same_columns_as_parent?(columns, parent_columns, own_key)
           columns.map { |column| column.slice(*INHERITED_KEYS) } == parent_columns.map { |column| column.slice(*INHERITED_KEYS) } &&
             columns.zip(parent_columns).none? do |column, parent|
               names = [column, parent].map { |side| side.dig(:not_null_constraint, :name) }
-              column[:identity] || (names.uniq.many? && ![column, parent].all? { |side| side.dig(:not_null_constraint, :generated) })
+              chosen = [column, parent].map { |side| !side.dig(:not_null_constraint, :generated) }
+              column[:identity] || (names.uniq.many? && chosen.any?) || (names.last && chosen.last && own_key.include?(column[:name]))
             end
         end
 

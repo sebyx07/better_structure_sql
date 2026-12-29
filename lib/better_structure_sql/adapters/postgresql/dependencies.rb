@@ -157,7 +157,7 @@ module BetterStructureSql
           ), dependency AS (
             SELECT classid, objid, refclassid, refobjid, refobjsubid
             FROM pg_depend
-            WHERE deptype = 'n' OR (deptype = 'a' AND classid = 'pg_class'::regclass AND refclassid <> 'pg_class'::regclass)
+            WHERE deptype = 'n' OR (deptype = 'a' AND classid = 'pg_class'::regclass AND (refclassid <> 'pg_class'::regclass OR objsubid > 0))
           ), edge AS (
             SELECT COALESCE('#{CreationOrder::DOMAIN_DEFAULT_PREFIX}' || domain.typname, dependent.key) AS key,
                    CASE WHEN domain.oid IS NULL THEN dependent.owner ELSE dependent.key END AS owner, object.key AS needs,

@@ -147,7 +147,8 @@ module BetterStructureSql
           return unless row['partition']
 
           same_keys = constraints.all? { |constraint| !inherited_key?(constraint) || constraint[:generated] }
-          same_keys && same_columns_as_parent?(columns, parent_columns) ? :of : :attached
+          own_key = constraints.find { |constraint| constraint[:type] == :primary_key && !constraint[:inherited] && constraint[:added] != :after_attach }
+          same_keys && same_columns_as_parent?(columns, parent_columns, Array(own_key&.fetch(:columns))) ? :of : :attached
         end
 
         # Access method CREATE TABLE has to name. Only PARTITION OF takes the one of the parent (PostgreSQL 17+)

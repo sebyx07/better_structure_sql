@@ -23,7 +23,7 @@ module SchemaFuzzer
     end
 
     def serial_change
-      relation = dice.pick(relations(:table, :table, :partitioned).select { |candidate| serial_columns(candidate).any? })
+      relation = dice.pick(relations(:table, :partitioned, :partition).select { |candidate| serial_columns(candidate).any? })
       return unless relation
 
       column = dice.pick(serial_columns(relation))
