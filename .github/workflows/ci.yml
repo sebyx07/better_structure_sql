@@ -13,7 +13,7 @@ name: CI
 #   contributor gets from `bundle install`.
 # - matrix: gemfiles/matrix.gemfile (unlocked; RAILS_VERSION, see Gemfile),
 #   resolved fresh each run so new upstream releases are tested.
-# Ruby head, Rails edge and the newest database images run monthly in canary.yml.
+# Ruby head, Rails edge and the newest database images run weekly in canary.yml.
 #
 # Cost shape: `workflows` and `site` always run. A change that touches only prose,
 # the docs site or other files the rest does not read skips the rest (the `changes`
@@ -22,6 +22,10 @@ name: CI
 # release.yml calls this workflow. Every job is a few seconds of work behind its
 # setup, so one job tests every server its bundle can reach, and the servers
 # (<port>=<image>, .github/scripts/database.sh) boot while Ruby and the gems arrive.
+#
+# Two kinds of PostgreSQL image. RSpec runs on Debian's: the servers take a third less CPU than
+# with Alpine's malloc, and the larger pull is over before Ruby is ready. The integration app stays
+# on Alpine's, where the default collation sorts by bytes: both kinds have to give the same dump.
 on:
   pull_request:
   push:
@@ -65,7 +69,7 @@ jobs:
           # spec reads (bin/repo-guards compares the list with spec/).
           # shellcheck disable=SC2016  # $paths is a jq variable, not a shell one
           counts=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" --jq '
-            def in_specs: IN("docs/guides/large-schemas.md", "site/src/pages/multi-file.md", "llms.txt");
+            def in_specs: IN("docs/guides/large-schemas.md", "llms.txt");
             def unread: (in_specs | not) and (endswith(".md") or any(startswith(
               "docs/", "site/", ".claude/", ".dz/", ".vscode/", "docker-",
               ".github/dependabot.yml", ".github/ISSUE_TEMPLATE/"); .));
@@ -132,15 +136,15 @@ jobs:
       # others: all supported majors. In a pull request the rows of `matrix` cover the oldest and
       # the newest instead.
       SERVERS: >-
-        ${{ github.event_name == 'pull_request' && '5418=postgres:18-alpine' ||
-        '5414=postgres:14-alpine 5415=postgres:15-alpine 5416=postgres:16-alpine 5417=postgres:17-alpine 5418=postgres:18-alpine 5419=postgres:19-alpine' }}
+        ${{ github.event_name == 'pull_request' && '5418=postgres:18' ||
+        '5414=postgres:14 5415=postgres:15 5416=postgres:16 5417=postgres:17 5418=postgres:18 5419=postgres:19' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Start the servers
         run: xargs .github/scripts/database.sh start <<<"$SERVERS"
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true
@@ -171,33 +175,33 @@ jobs:
       fail-fast: false
       matrix:
         # Each supported Ruby and Rails at least once, on plain rspec; not the cross
-        # product (`locked` covers every PostgreSQL major). Floors: gemspec
+        # product (`locked` covers .ruby-version and every PostgreSQL major). Floors: gemspec
         # required_ruby_version and rails. The second list is the supported set; a
         # pull request runs the first (its floor row and its newest row). The newest row also
         # has a MySQL server, for the specs that need one (BSS_MYSQL_URL).
         include: >-
           ${{ fromJSON(github.event_name == 'pull_request' && '[
             { "ruby": "3.3", "rails": "7.1", "postgres": "14" },
-            { "ruby": "4.0", "rails": "8.1", "postgres": "19", "mysql": "3384=mysql:8.4" }
+            { "ruby": "4.1", "rails": "8.1", "postgres": "19", "mysql": "3384=mysql:8.4" }
           ]' || '[
             { "ruby": "3.3", "rails": "7.1", "postgres": "14" },
             { "ruby": "3.3", "rails": "7.2", "postgres": "15" },
             { "ruby": "3.4", "rails": "8.0", "postgres": "16" },
-            { "ruby": "4.0", "rails": "8.1", "postgres": "19", "mysql": "3384=mysql:8.4" }
+            { "ruby": "4.1", "rails": "8.1", "postgres": "19", "mysql": "3384=mysql:8.4" }
           ]') }}
     env:
       BUNDLE_GEMFILE: ${{ github.workspace }}/gemfiles/matrix.gemfile
       RAILS_VERSION: ${{ matrix.rails }}
       DB_ADAPTER: ${{ matrix.mysql && 'mysql2' }}
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/better_structure_sql_test
-      SERVERS: 5432=postgres:${{ matrix.postgres }}-alpine ${{ matrix.mysql }}
+      SERVERS: 5432=postgres:${{ matrix.postgres }} ${{ matrix.mysql }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Start the servers
         run: xargs .github/scripts/database.sh start <<<"$SERVERS"
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
@@ -254,7 +258,7 @@ jobs:
         run: xargs .github/scripts/database.sh start <<<"$SERVERS"
       # MySQL: both drivers in one bundle. mysql2 compiles against libmysqlclient-dev, which the
       # runner image ships (installing it with apt took from 15 seconds to 9 minutes).
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true
@@ -280,7 +284,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true
@@ -305,7 +309,7 @@ jobs:
         with:
           persist-credentials: false
       # No Bundler on purpose: the gem must build and install with plain RubyGems.
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
           bundler: none

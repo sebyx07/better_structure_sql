@@ -7,7 +7,7 @@
 # 1. Ruby from .ruby-version (mise, else rbenv)
 # 2. gems: the gem's bundle and the integration app's bundle
 # 3. Postgres, at the same time: reuses DATABASE_URL if you exported one (its settings are never
-#    touched); otherwise the private docker container `bss-pg` (postgres:17-alpine on
+#    touched); otherwise the private docker container `bss-pg` (postgres:17 on
 #    127.0.0.1:55432), started only when nothing answers there. It is disposable: the data is on
 #    a RAM disk and nothing waits for a disk, so a restart leaves an empty server.
 # 4. creates the test database
@@ -59,11 +59,18 @@ start_private_postgres() {
   done
 }
 
-# A container of an older bin/setup keeps its data on disk. Replacing it is up to you.
-suggest_ram_disk() {
-  [ "$(docker container inspect --format '{{len .HostConfig.Tmpfs}}' "$BSS_PG_CONTAINER" 2>/dev/null)" = 0 ] || return 0
-  echo "  ! $BSS_PG_CONTAINER keeps its data on disk, which makes bin/check slower. To move it to a RAM disk (this"
-  echo "    deletes its databases): docker rm --force --volumes $BSS_PG_CONTAINER && bin/setup"
+# A container of an older bin/setup works, only slower. Replacing it is up to you.
+suggest_new_container() {
+  local image="" ram_disks="" why=""
+  read -r image ram_disks < <(docker container inspect --format '{{.Config.Image}} {{len .HostConfig.Tmpfs}}' \
+    "$BSS_PG_CONTAINER" 2>/dev/null) || true
+  [ -n "$image" ] || return 0
+  [ "$image" = "$BSS_PG_IMAGE" ] || why="it runs $image, not $BSS_PG_IMAGE"
+  [ "$ram_disks" != 0 ] || why="${why:+$why, and }its data is on disk, not in RAM"
+  [ -n "$why" ] || return 0
+  echo "  ! $BSS_PG_CONTAINER is not what bin/setup creates now: $why."
+  echo "    bin/check works with it, but may be slower. To replace it (this deletes its databases):"
+  echo "    docker rm --force --volumes $BSS_PG_CONTAINER && bin/setup"
 }
 
 step "Ruby ($(tr -d '[:space:]' <.ruby-version), from .ruby-version)"
@@ -104,17 +111,15 @@ if [ "$probe" -eq 1 ]; then
     env_missing "DATABASE_URL ($(redact_url "$database_url")) is not reachable" \
       "start that Postgres, or unset DATABASE_URL to use the private $BSS_PG_CONTAINER container"
   fi
-  echo "No Postgres answers at $(redact_url "$database_url"). Either another program has the port" >&2
-  echo "(BSS_PG_PORT=<port> picks another one), or $BSS_PG_CONTAINER was created for another port or does not start:" >&2
-  echo "docker port $BSS_PG_CONTAINER, docker logs $BSS_PG_CONTAINER" >&2
-  exit 1
+  env_missing "no Postgres answers at $(redact_url "$database_url")" \
+    "another program has the port: BSS_PG_PORT=<port> bin/setup, and the same for bin/check. Or $BSS_PG_CONTAINER has another port or does not start: docker port $BSS_PG_CONTAINER, docker logs $BSS_PG_CONTAINER"
 fi
 if [ -n "${DATABASE_URL:-}" ]; then
   ok "using DATABASE_URL $(redact_url "$database_url")"
 elif [ -z "$postgres_start" ]; then
   ok "reusing the Postgres already answering on 127.0.0.1:${BSS_PG_PORT}"
 fi
-if [ -z "${DATABASE_URL:-}" ]; then suggest_ram_disk; fi
+if [ -z "${DATABASE_URL:-}" ]; then suggest_new_container; fi
 
 if [ "$probe" -eq 2 ]; then
   pg_create_database "$database_url"

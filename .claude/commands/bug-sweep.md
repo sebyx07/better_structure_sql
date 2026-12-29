@@ -14,10 +14,10 @@ Sweep `$ARGUMENTS` for defects. A clean area reported clean is a success: never 
 3. A defect class that recurred is fixed as a class: a spec, a RuboCop cop or a guard that makes the next one fail, in the same change.
 4. Prove it with `bin/check` (full, on PostgreSQL; `BSS_TEST_DB=<name>` when agents share the checkout). Exit 75 means the environment is missing: run `bin/setup`, never report it as a pass or a failure. Red is not a pull request: fix the cause, never silence the check (skill `verify-change`).
 5. Before the pull request, when the diff touches `lib/` or `app/`: agent `dump-reviewer`.
-6. Ship one goal-scoped pull request for the area, every defect in it with its spec, and a `CHANGELOG.md` `## [Unreleased]` line for what users see. A defect outside the area is its own pull request, named in the body.
+6. Ship one goal-scoped pull request for the area, every defect in it with its spec, and a line in `docs/changelog/unreleased.md` for what users see. A defect outside the area is its own pull request, named in the body.
 7. The body lists each defect: the schema or input that broke it, the spec that pins it, the fix.
 
-A fix that changes dump output format, a public method, a rake task or a version floor is breaking: report it and stop for the owner.
+A fix that `docs/versioning.md` calls major is the owner's: report it and stop.
 
 ## What to hunt — run the detector, do not just read
 

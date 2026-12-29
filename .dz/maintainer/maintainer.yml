@@ -10,7 +10,8 @@
 # merged. A human is asked only for what `escalate` names, the platform's hardcoded categories
 # (security, license, CLA), and two holds on outside contributions: GitHub asks a maintainer to
 # approve a first-time contributor's CI run (a repository Actions setting), and changes to CI,
-# release or publish automation stay with the owner (the last `triage.non_goals` line).
+# release or publish automation stay with the owner (the last `triage.non_goals` line). A change that
+# docs/versioning.md calls major needs the owner's yes: reviewer.md rejects it until then.
 #
 # Each week the `release-due` checkup judges whether a release is needed and opens a release PR when
 # so, and merging it IS the release (.github/workflows/release.yml publishes when
@@ -60,9 +61,7 @@ pr:
   # person with write access merges those once CI is green and every comment is resolved.
   auto_merge_scope: own_and_dependency_bots
   require_review: true
-  # The one required check: ci.yml's aggregate job. Every CI job must pass. Ruby head, Rails edge
-  # and the newest PostgreSQL, MySQL and MariaDB run monthly in canary.yml and are fixed by the
-  # `improve` checkup.
+  # The one required check: ci.yml's aggregate job. canary.yml (weekly) is not required.
   required_checks:
     - "CI OK"
   close_awaiting_author_after_days: 60
@@ -114,6 +113,42 @@ review:
         Numbered directory prefixes are the multi-file load order and must match the section order
         in section_builder.rb. File names and splits depend only on the schema: same schema, same
         files, in both file layouts.
+    - path: "lib/better_structure_sql/schema_loader.rb"
+      instructions: >-
+        A load runs on the application's own connection: every session setting a dump changes is put
+        back, also after a failure. The checks before the first statement (tables that exist, a file
+        that is cut off) stay before it.
+    - path: "lib/better_structure_sql/sql_lexer.rb"
+      instructions: >-
+        A statement split in the wrong place can still run, and mean something else. A change needs a
+        spec per dialect with a `;` in a string, a comment, a quoted identifier, a dollar quote and a
+        routine body.
+    # `**` with no slash before it: schema_merge.rb and everything in schema_merge/
+    - path: "lib/better_structure_sql/schema_merge**"
+      instructions: >-
+        The git merge driver (`exe/better_structure_sql`). A wrong merge loses schema without a word; a
+        conflict costs a minute. Whatever the code is not sure about stays a conflict (exit status
+        100), and a failure leaves OURS as it was (129). A change that turns a conflict into a merge
+        needs a spec for the case where the two sides do touch the same thing. It runs without Rails
+        and without a database: no new require of either.
+    - path: "lib/better_structure_sql/schema_diff**"
+      instructions: >-
+        `db:schema:verify` is a CI gate in users' projects, so a difference it does not report is worse
+        than one too many. Anything that is ignored or treated as equal needs a spec in which a real
+        change right next to it is still reported. "Could not compare" is exit status 2, never 0 or 1.
+    - path: "lib/better_structure_sql/railtie.rb"
+      instructions: &databases >-
+        This code decides which database is dumped, loaded or erased. Nothing is purged before Rails'
+        protected-environment check, nor any database but the one named. A connection that was switched
+        is switched back in an `ensure`. Check the change for an application with several databases, for
+        `RAILS_ENV=development` in a test helper, and for an exported DATABASE_URL. Where it patches
+        Rails, the method must exist with that signature in every Rails of ci.yml.
+    - path: "lib/better_structure_sql/migration_patch.rb"
+      instructions: *databases
+    - path: "lib/better_structure_sql/tasks.rb"
+      instructions: *databases
+    - path: "lib/tasks/**"
+      instructions: *databases
     - path: "app/**"
       instructions: >-
         The engine renders stored schema content: it must stay escaped (no raw / html_safe on
@@ -129,11 +164,11 @@ review:
       instructions: >-
         Deduplication relies on the MD5 content_hash of exactly the stored content; any change to
         what is hashed, or to retention cleanup (only after an actual store, never on a skip),
-        needs a spec.
+        needs a spec. `restore` erases a database: every check that can refuse runs before the purge.
 
 release:
   # No release manager and no agent-published channels: release.yml owns the whole lane (gem
-  # first via RubyGems trusted publishing, then the tag and the GitHub release from CHANGELOG).
+  # first via RubyGems trusted publishing, then the tag and the GitHub release).
   manager: none
   channels: []
 
@@ -144,9 +179,7 @@ escalate:
 # Modes. A `scout` firing (the default) is read-only: it reads the checkout and the platform's
 # signals and files asks, and an ask that names CI config or this policy is refused at ingest.
 # `mode: devops` runs the brief as one task with a shell and delivers a pull request (it needs
-# `handoff.mode: fleet`, set above). `release-due` and `improve` run commands and may open a pull
-# request, so they are devops; `repo-census` and `repo-score` only
-# read and file asks, so they stay scouts.
+# `handoff.mode: fleet`, set above).
 #
 # Cadence (owner, 2026-11-26: "it should be weekly not to the damn commits ... not so damn much
 # daily prs"): release-due weekly on Monday, improve monthly, nothing fires daily.
@@ -161,7 +194,7 @@ schedules:
     hours_utc: [3]
     brief_file: .dz/schedules/release-due.md
     mode: devops
-  # Monthly: the first Tuesday of the month (UTC days 1-7), after canary.yml's run on the 1st.
+  # Monthly: the first Tuesday of the month (UTC days 1-7). It starts with canary.yml's last Sunday run.
   - name: improve
     days: [tue]
     weeks_of_month: [1]
@@ -182,21 +215,9 @@ schedules:
     days: [tue]
     hours_utc: [14]
     brief_file: .dz/schedules/repo-score.md
-  # Offered, off: each makes work, and improve already covers most of it. Drop the
-  # leading `# ` on each line of an entry to run it; its brief is committed beside the others.
-  # - name: hygiene
-  #   days: [sun]
-  #   hours_utc: [20]
-  #   brief_file: .dz/schedules/hygiene.md
-  # - name: devops
-  #   days: [sat]
-  #   hours_utc: [8]
-  #   brief_file: .dz/schedules/devops.md
-  # - name: fix-sweep
-  #   days: [thu]
-  #   hours_utc: [2]
-  #   brief_file: .dz/schedules/fix-sweep.md
-  #   mode: devops
+# The platform also offers `hygiene`, `devops` and `fix-sweep`. They stay off: each makes work, and
+# `improve` covers most of it. To turn one on, add its entry with `brief_file: .dz/schedules/<name>.md`;
+# the platform's setup pass writes the current brief when an entry names a file that is missing.
 
 # Inactivity: 60 days for branches, stale issues and PRs, and awaiting-author / unanswered-repro
 # closes (owner, 2026-11-26: 60-day stale rule on the open-source repos). A stale branch is tagged

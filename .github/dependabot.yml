@@ -17,6 +17,7 @@ updates:
       - /integration
       - /integration_mysql
       - /integration_sqlite
+      - /gemfiles/signing
     schedule:
       interval: weekly
       day: monday

@@ -38,18 +38,6 @@ export DB_USERNAME="${DB_USERNAME:-postgres}"
 export DB_PASSWORD="${DB_PASSWORD:-postgres}"
 export DB_NAME="${DB_NAME:-better_structure_sql_development}"
 
-# dev_db_has_schema <url> — true once the database exists and holds a loaded schema.
-dev_db_has_schema() {
-  (cd "$ROOT" && bundle exec ruby -rpg -e '
-    begin
-      conn = PG.connect(ARGV[0], connect_timeout: 3)
-    rescue PG::ConnectionBad
-      exit 1
-    end
-    exit(conn.exec("SELECT to_regclass(\x27public.schema_migrations\x27)").getvalue(0, 0) ? 0 : 1)
-  ' "$1")
-}
-
 if pid="$(dev_server_pid)"; then
   echo "bin/dev is already running (pid $pid). Stop it with bin/stop."
   exit 0
@@ -69,19 +57,10 @@ pg_probe "postgresql://${DB_USERNAME}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/postg
 cd "$ROOT/integration"
 rm -f "$DEV_PID_FILE"
 
-# Not `db:prepare`: Rails would load the SQL schema through `psql`, which the host need not
-# have. The gem's own loader (db:schema:load_better) reads integration/db/schema in pure Ruby.
+# Creates the database, loads integration/db/schema through the gem and seeds it, or runs pending migrations
 step "Preparing database $DB_NAME"
-dev_db_url="postgresql://${DB_USERNAME}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
-if ! dev_db_has_schema "$dev_db_url"; then
-  bin/rails db:create db:schema:load_better db:seed
-  ok "created, schema loaded from integration/db/schema, seeded"
-elif ! bin/rails db:abort_if_pending_migrations >/dev/null 2>&1; then
-  bin/rails db:migrate
-  ok "pending migrations applied"
-else
-  ok "up to date"
-fi
+bin/rails db:prepare
+ok "ready"
 
 step "Starting the integration app on $url"
 echo "  engine UI: $url/better_structure_sql/schema_versions"

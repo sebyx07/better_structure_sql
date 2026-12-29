@@ -9,7 +9,7 @@ Keep this file under 12,000 characters, the loader cuts the rest. Move detail in
 3. **Round trip.** dump -> load into an empty database -> dump is byte-identical and the catalogs match. Oracle: `spec/integration/postgresql_round_trip_spec.rb`, which loads every file of `spec/fixtures/postgresql_round_trip/` and compares every query of `spec/support/postgresql_fingerprint/`. A PostgreSQL feature is done when both directories cover it and the spec is green.
 4. **Structure only.** Never dump or store table data, sequence values or credentials. The one exception is the `schema_migrations` version list.
 5. **Quoted SQL.** Values reach introspection queries through `connection.quote`; generated identifiers go through `Generators::Base#quote_identifier`.
-6. **Adapters.** PostgreSQL is the primary target. SQLite oracle: `spec/integration/sqlite_round_trip_spec.rb` with `spec/fixtures/sqlite_round_trip/`. MySQL and MariaDB (`mysql2`, `trilogy`): `bss:fixture_round_trip` in `integration_mysql/` with `spec/fixtures/mysql_round_trip/`, run by CI. `pg` is a hard gemspec dependency; the MySQL and SQLite drivers are required lazily by `Adapters::Registry`, which raises with install instructions.
+6. **Adapters.** PostgreSQL is the primary target. SQLite oracle: `spec/integration/sqlite_round_trip_spec.rb` with `spec/fixtures/sqlite_round_trip/`. MySQL and MariaDB (`mysql2`, `trilogy`): `bss:fixture_round_trip` in `integration_mysql/` with `spec/fixtures/mysql_round_trip/`, run by CI. No driver is a gemspec dependency: `Adapters::Registry` requires the one the application has, and raises with install instructions.
 
 Floors (Ruby, Rails) live in the gemspec; the dev Ruby is `.ruby-version`. Tested versions live in `.github/workflows/ci.yml`. Never restate them in docs.
 
@@ -23,9 +23,10 @@ Floors (Ruby, Rails) live in the gemspec; the dev Ruby is `.ruby-version`. Teste
 - Mock the database in `spec/integration/` or the round-trip spec.
 - Hardcode version matrices (Ruby, Rails, PostgreSQL, MySQL) in docs, README or comments. Point at `ci.yml`.
 - Decide what a dump contains, or its order, anywhere but `SectionBuilder#build` (see Dump order).
-- Change dump output silently: it is a diff in every user's repository. Say what it contains in `CHANGELOG.md` and `docs/upgrading.md`.
+- Change dump output silently: it is a diff in every user's repository. Say what it contains in `docs/changelog/unreleased.md` and `docs/upgrading.md`.
 - Weaken the gate (rubocop config, `skip`, deleting a failing spec) to get green.
-- Merge a breaking change without the owner's decision.
+- Merge a change that `docs/versioning.md` calls major without the owner's decision.
+- Call a red canary fixed, or "no change needed", without a newer green run: steps in the header of `.github/workflows/canary.yml`.
 
 ## Stack and guidance
 
@@ -38,7 +39,7 @@ Floors (Ruby, Rails) live in the gemspec; the dev Ruby is `.ruby-version`. Teste
 | `.github/`, `RELEASE.md`, `lib/better_structure_sql/version.rb` | [`.github/CLAUDE.md`](.github/CLAUDE.md): CI jobs, canary, release lane |
 | `app/`, `config/routes.rb` | [`app/CLAUDE.md`](app/CLAUDE.md): engine access control, escaping |
 
-`AGENTS.md` links here. User reference: `README.md`, `docs/` (index: `docs/README.md`), `llms.txt`; draft direction: `docs/idea/`.
+`AGENTS.md` links here. User reference: `README.md`, `docs/` (index: `docs/README.md`), `llms.txt`. What is in scope: `docs/idea/direction.md`.
 
 **Finding code:** ask the `ulsp` MCP server before grep: `explore`, `impact`.
 
@@ -65,24 +66,13 @@ Changed `Gemfile`, the gemspec or a lockfile: `bin/setup` before `bin/check`.
 
 ## Architecture
 
-One reason to change per class. Flow: **adapter -> Generator -> SectionBuilder -> Dumper -> FileWriter**. Detail and rules per layer: `lib/CLAUDE.md`.
+One reason to change per class. Flow: **adapter -> generator -> `SectionBuilder` -> `Dumper` -> `FileWriter`**; `SchemaLoader` with `SqlLexer` is the way back. Every layer, its files and its rules: `lib/CLAUDE.md`.
 
-| Layer | Path under `lib/better_structure_sql/` | Owns |
-|---|---|---|
-| Configuration | `configuration.rb` | Settings, `include_*` toggles, `validate!` (raises `ConfigurationError`) |
-| Adapters | `adapters/{base,postgresql,mysql,sqlite}_adapter.rb`, `adapters/{postgresql,mysql,sqlite}/`, `adapters/registry.rb` | All catalog queries of a dump, one module per object type; `dialect`, `supports_*?`. `BaseAdapter` answers empty for what a database lacks |
-| Generators | `generators/` | One class per object type; `generate(hash)` returns SQL. Receive data, never a connection |
-| Sections | `section_builder.rb`, `section.rb` | `SectionBuilder#build`: what a dump contains, in load order, as `Section`s of `Statement`s |
-| Ordering | `creation_order.rb`, `dependency_resolver.rb` | Topological sort of types, functions and views from the adapter's dependencies |
-| Dumper | `dumper.rb` | Renders the sections as one file or a directory, stores a version |
-| Files | `file_writer.rb`, `manifest_generator.rb`, `schema_loader.rb`, `sql_lexer.rb`, `zip_generator.rb` | Numbered directories, file layouts, atomic writes, manifest, pure-Ruby load, bounded ZIP |
-| Tools | `tasks.rb`, `schema_diff.rb`, `schema_history.rb`, `schema_merge.rb`, `doctor.rb`, `schema_map.rb` | The `db:schema:*` tasks; `exe/better_structure_sql`, the git merge driver |
-| Versions | `schema_versions.rb`, `schema_version.rb`, `store_result.rb` | Store with MD5 dedup, retention cleanup only after a real store |
-| Rails | `railtie.rb`, `migration_patch.rb`, `lib/tasks/`, `lib/generators/` | Replaces `db:schema:dump` / `db:schema:load` when configured, directory schemas in `maintain_test_schema!`, installer |
-| Facade | `introspection.rb` | `fetch_*(connection)` for host apps; the dump calls the adapter directly |
-| Engine | `engine.rb`, `app/`, `config/routes.rb` | Web UI. **Fails closed**: outside development and test every request is 403 until the host calls `Engine.authenticate_with` or `Engine.authentication_handled_by_routes!` |
-
-Errors: raise a class from `errors.rb` (`ConfigurationError`, `SchemaVersionError`, ...), with a message that says what to do.
+- Adapters hold all catalog queries of a dump and return hashes. Generators turn a hash into SQL and never see a connection.
+- `introspection.rb` is a facade for host apps; the dump does not use it.
+- `schema_diff.rb` is behind `db:schema:verify`, a CI gate in users' projects; `schema_merge.rb` is a git merge driver that runs without Rails.
+- The engine (`app/`) **fails closed**: outside development and test every request is 403 until the host calls `Engine.authenticate_with` or `Engine.authentication_handled_by_routes!`.
+- Errors: raise a class from `errors.rb` (`ConfigurationError`, `SchemaVersionError`, ...), with a message that says what to do.
 
 ## Dump order (a contract)
 
@@ -90,14 +80,14 @@ Errors: raise a class from `errors.rb` (`ConfigurationError`, `SchemaVersionErro
 
 | Directory | Sections, in order |
 |---|---|
-| `_header.sql` | `SET ...` on PostgreSQL, `PRAGMA` on SQLite; then `SET search_path` on PostgreSQL |
+| `_header.sql` | `SET ...` on PostgreSQL, `PRAGMA` on SQLite, `SET foreign_key_checks = 0` on MySQL; then `SET search_path` on PostgreSQL |
 | `01_extensions` | Extensions (persistent PRAGMAs on SQLite) |
 | `02_types` | Collations, text search, then types that need no function or relation |
 | `03_functions` | Functions that need no relation (defaults, checks and indexes may call them), types that need one of them |
-| `04_sequences` | Sequences |
+| `04_sequences` | Sequences. An ordinary auto-increment key has none, it is `bigserial` in its table |
 | `05_tables` | Tables by name, partitions nested in their parent, inheritance children after their parents. A function, type or view that a table needs comes right before it |
 | `06_indexes` | Indexes, extended statistics, table settings, and a function that an index needs |
-| `07_foreign_keys` | Foreign keys (SQLite: inline in `CREATE TABLE`, no section) |
+| `07_foreign_keys` | Foreign keys. MySQL has these and the indexes inside `CREATE TABLE`, SQLite the foreign keys: no section |
 | `08_views` | Views, materialized views, and functions and types that need a relation, as **one** dependency-sorted sequence |
 | `09_triggers` | Triggers, rules |
 | `10_comments` | Comments |
@@ -113,7 +103,8 @@ Errors: raise a class from `errors.rb` (`ConfigurationError`, `SchemaVersionErro
 
 - Match nearby code. Rubocop is the style authority (`.rubocop.yml`): single quotes, `# frozen_string_literal: true`.
 - Test first: generator specs assert the whole SQL statement, not a substring.
-- User-visible change: `CHANGELOG.md` under `## [Unreleased]`; options, tasks or output changed: `README.md`, `docs/`, `llms.txt`, and `site/src/pages/` when a page exists.
+- User-visible change: `docs/changelog/unreleased.md` (absolute links only: the page becomes the GitHub release). Options, tasks or output changed: `README.md`, `docs/` (the site renders its user pages), `llms.txt`.
+- Which version number a change needs, and what is public API: `docs/versioning.md`.
 - Plans: `docs/plans/<YYYY>/<MM>/<DD>/<1NN>-<slug>/` (`/planx`, skill `plan-slices`). One-file fix: no plan.
 - Before a PR that touches `lib/` or `app/`: agent `dump-reviewer`. Verification tiers: skill `verify-change`.
 
@@ -126,8 +117,8 @@ Errors: raise a class from `errors.rb` (`ConfigurationError`, `SchemaVersionErro
 
 ## Release lane
 
-Merging a PR that changes `BetterStructureSql::VERSION` **is** the release: `.github/workflows/release.yml` runs the full CI, publishes to RubyGems, then creates the tag and the GitHub Release from the `CHANGELOG.md` section. A merge without a bump publishes nothing. Steps: `RELEASE.md`; prepare with `/release`.
+Merging a PR that changes `BetterStructureSql::VERSION` **is** the release: `.github/workflows/release.yml` runs the full CI, publishes to RubyGems, then creates the tag and the GitHub release from `docs/changelog/<version>.md`. A merge without a bump publishes nothing. Steps: `RELEASE.md`; prepare with `/release`.
 
 ## AI-maintained
 
-This repository is run by the developerz.ai maintainer agent; policy in `.dz/` (`.dz/README.md`, `.dz/maintainer/maintainer.yml`, `.dz/maintainer/reviewer.md`, `.dz/schedules/`). It triages issues, reviews every PR and **merges only its own and Dependabot's on green**, so soak and review happen before the push, not after. Outside changes to `.github/`, `bin/`, the gemspec or `VERSION` stay with the owner; breaking changes ask the owner first.
+This repository is run by the developerz.ai maintainer agent; policy in `.dz/` (`.dz/README.md`, `.dz/maintainer/maintainer.yml`, `.dz/maintainer/reviewer.md`, `.dz/schedules/`). It triages issues, reviews every PR and **merges only its own and Dependabot's on green**, so soak and review happen before the push, not after. Outside changes to `.github/`, `bin/`, the gemspec or `VERSION` stay with the owner; a major change waits for the owner's yes, in an issue or on the pull request.

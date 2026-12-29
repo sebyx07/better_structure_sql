@@ -11,30 +11,34 @@
 `better_structure_sql` is a RubyGems gem that dumps a Rails app's database structure to clean,
 deterministic SQL without `pg_dump` / `mysqldump` / the `sqlite3` CLI. Pieces:
 
-- `lib/better_structure_sql/adapters/` — one adapter per database (PostgreSQL, MySQL, SQLite),
-  split into one module per object type, behind `BaseAdapter` and `Registry`; introspection SQL over `pg_catalog`,
-  `information_schema`, `sqlite_master` / `PRAGMA`, plus `supports_*?` capability flags.
-- `lib/better_structure_sql/introspection.rb` — `fetch_*` for host apps, delegating to the adapter;
-  the dump does not go through it.
-- `lib/better_structure_sql/generators/` — one generator per object type, `generate(object)`
-  returns SQL; inherits `Generators::Base`.
-- `section_builder.rb` (what a dump contains, in load order), `dumper.rb` (renders it), `file_writer.rb` + `manifest_generator.rb` (multi-file output in
-  numbered directories), `schema_loader.rb` (loads both modes back), `schema_versions.rb` /
-  `schema_version.rb` / `zip_generator.rb` (stored versions, MD5 dedup, ZIP archives).
-- `app/` + `engine.rb` — a mountable Rails engine browsing stored versions; `railtie.rb` and
-  rake tasks.
-- Specs: RSpec under `spec/` against a real PostgreSQL (`DATABASE_URL`); adapter specs for MySQL
-  and SQLite; `integration*/` are sample apps (RuboCop checks them, except for the documentation cops).
+- `lib/better_structure_sql/adapters/` — one adapter per database (PostgreSQL, MySQL and MariaDB,
+  SQLite), one module per object type, behind `BaseAdapter` and `Registry`: all catalog queries.
+- `generators/` — one generator per object type, `generate(object)` returns SQL. No connection.
+- `section_builder.rb` (what a dump contains, in load order), `creation_order.rb` (order inside a
+  section), `dumper.rb`, `file_writer.rb` (one file, or numbered directories).
+- `schema_loader.rb` with `sql_lexer.rb` (loads a dump), `schema_diff.rb` (`verify`, `diff`,
+  `history`), `schema_merge.rb` with `exe/` (git merge driver), `doctor.rb` with
+  `adapters/*/coverage.rb` (what a dump leaves out).
+- `schema_versions.rb`, `schema_version.rb`, `zip_generator.rb` — stored versions, MD5 dedup, ZIP.
+- `app/` with `engine.rb` — a mountable engine that shows stored versions; `railtie.rb`,
+  `migration_patch.rb` and `lib/tasks/` — the Rails integration.
+- Specs: RSpec under `spec/` on a real PostgreSQL and on SQLite; `integration*/` are sample apps that
+  CI runs on every server.
 
 ## What to reject
 
 **SQL injection in introspection**
-- A table, schema, type or view name, or any value, interpolated into a query without
-  `connection.quote` / `quote_table_name` / `quote_column_name`. Names come from the database,
-  but a hostile name (`a'); DROP …`) is a real input: anyone who can create a table can name it.
-- A new `$1` placeholder replaced by `gsub` with anything but `connection.quote(...)`.
-- Executing SQL taken from config, a stored version, a request param or a file other than the
-  schema being loaded by `SchemaLoader` on the developer's own command.
+- A name or a value interpolated into a catalog query without `connection.quote`, or into generated
+  SQL without `quote_identifier` (`Generators::Base`). Names come from the database, but a hostile
+  name (`a'); DROP …`) is a real input: anyone who can create a table can name it.
+- SQL executed from config, a request param or a stored version. `SchemaLoader` is the one place that
+  runs a schema, on the developer's own command (`db:schema:load`, `db:schema:restore`).
+
+**Silent loss**
+- `rescue => e` or `rescue StandardError` that returns `[]` / `nil` or only logs: the dump then lacks
+  objects and looks fine.
+- Something the dump, the diff or the merge now skips, ignores or treats as equal, that neither an
+  error, a conflict nor `db:schema:doctor` (`adapters/*/coverage.rb`) reports.
 
 **Determinism (the product's core promise)**
 - A new introspection query with no `ORDER BY` (or no Ruby `sort_by` on a stable key) for its
@@ -96,15 +100,15 @@ deterministic SQL without `pg_dump` / `mysqldump` / the `sqlite3` CLI. Pieces:
   (deduplicated) store.
 
 **Public API and packaging**
-- A breaking change to configuration keys, rake task names, `BetterStructureSql::Dumper` /
-  `SchemaVersions` public methods, engine routes or the multi-file directory layout without a
-  CHANGELOG entry and a major (or pre-1.0 minor) bump flagged breaking; it escalates to the owner.
+- A change that `docs/versioning.md` calls major and that the owner has not approved in an issue or on
+  the pull request: request changes, and name the row of its table. Nothing else holds it.
+- A change of the dump, however small, that `docs/changelog/unreleased.md` does not name with the
+  statement, the database and the schemas it concerns. Any other user-visible change without a line
+  there, or a behaviour change that leaves README, `docs/`, `llms.txt` or a `CLAUDE.md` stale.
 - A new runtime dependency in `better_structure_sql.gemspec`, or shelling out to any binary.
 - A release by hand: a `v*` tag, `rake release`, `gem push`. Merging a
-  `lib/better_structure_sql/version.rb` bump to `main` is the release; a release PR changes only
-  the version, `Gemfile.lock`'s own version line and CHANGELOG.
-- A user-visible change with no `## [Unreleased]` CHANGELOG line, or a behaviour change that
-  leaves README / `llms.txt` / CLAUDE.md stale.
+  `lib/better_structure_sql/version.rb` bump to `main` is the release; a release PR contains the bump
+  (`RELEASE.md` § Cutting a release) and nothing else.
 - Syntax newer than RuboCop's `TargetRubyVersion` (the gemspec floor) in `lib/` or `app/`.
 - Backwards-compatibility shims, deprecated aliases, or commented-out code.
 
@@ -114,8 +118,8 @@ deterministic SQL without `pg_dump` / `mysqldump` / the `sqlite3` CLI. Pieces:
   under it must pass; none may `continue-on-error`.
 - Locally `bin/check` runs RuboCop and the suite against PostgreSQL; it exits 75 (could not
   grade) when Postgres is unreachable. A change that has not passed it is not proven.
-- `canary.yml` (monthly: Ruby head, Rails edge, newest PostgreSQL, MySQL and MariaDB) is not gating; the `improve`
-  checkup owns its failures.
+- `canary.yml` (weekly: Ruby head, Rails edge, newest PostgreSQL, MySQL and MariaDB) is not gating. A
+  pull request that claims to fix it links a green run of its branch.
 
 ## Never flag
 
@@ -123,10 +127,11 @@ deterministic SQL without `pg_dump` / `mysqldump` / the `sqlite3` CLI. Pieces:
 - MD5 for `content_hash`: a dedup checksum, not a password or signature.
 - The engine being open in `development` and `test` with nothing configured: by design, see
   `app/CLAUDE.md`.
-- `pg` as a hard gemspec dependency while MySQL/SQLite gems are optional: current packaging.
 - The fixed order of the sections themselves (the numbered directories): by design; only the
   objects inside a section are dependency-sorted.
 - Hardcoded SQL, table names and expected dump text in specs: tests should hardcode expectations.
 - Heredoc SQL strings longer than a method-length cop would like inside adapters.
 - Missing documentation comments in the `integration*/` sample apps: those cops skip them.
-- A red monthly `canary.yml`: not gating.
+- A red `canary.yml` on a pull request that is not about it.
+- One `SHOW CREATE` per object on MySQL: nothing else describes one completely.
+- `db:schema:load` and `db:schema:restore` executing the SQL they are given: that is their purpose.

@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# Print the body of the "## [VERSION]" section of CHANGELOG.md (used by
-# release.yml as the GitHub Release notes). Fails when the section is missing
-# or empty, so a release cannot ship without notes.
-#   .github/scripts/changelog-notes.sh 0.3.0
+# Print docs/changelog/VERSION.md without its title: the body of the GitHub Release (release.yml).
+# Fails when the page is missing, has the title of another version or lists nothing, so a release
+# cannot ship without notes.
+#   .github/scripts/changelog-notes.sh 0.4.0
 set -euo pipefail
 
 version="${1:?usage: $0 VERSION}"
-changelog="${CHANGELOG:-CHANGELOG.md}"
+page="docs/changelog/$version.md"
 
-notes=$(awk -v header="## [$version]" '
-  index($0, "## [") == 1 { if (found) exit; if (index($0, header) == 1) { found = 1; next } }
-  found { print }
-' "$changelog" | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}')
-
-if [ -z "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
-  echo "::error::$changelog has no notes under '## [$version]'. Move the Unreleased entries into a dated '## [$version] - YYYY-MM-DD' section." >&2
+fail() {
+  echo "::error::$1 How to write it: RELEASE.md." >&2
   exit 1
-fi
+}
+
+[ -f "$page" ] || fail "$page is missing."
+title=$(head -n 1 "$page")
+[[ "$title" =~ ^"# $version - "[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ||
+  fail "The first line of $page is '$title', not '# $version - YYYY-MM-DD'."
+notes=$(tail -n +2 "$page" | sed '/./,$!d')
+grep -qvE '^(#.*|[[:space:]]*)$' <<<"$notes" || fail "$page has a title and no notes."
 printf '%s\n' "$notes"
