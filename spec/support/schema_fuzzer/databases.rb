@@ -105,7 +105,10 @@ module SchemaFuzzer
     def schema(seed, **) = SqliteSchema.new(seed, **) { |sql| execute(sql) }
 
     def reset
-      %i[source target].each { |role| establish(role, adapter: 'sqlite3', database: ':memory:') }
+      %i[source target].each do |role|
+        with(role) { ActiveRecord::Base.remove_connection }
+        establish(role, adapter: 'sqlite3', database: ':memory:')
+      end
     end
 
     # No session setting changes how SQLite stores a statement
