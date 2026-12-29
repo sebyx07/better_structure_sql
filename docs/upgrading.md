@@ -13,8 +13,10 @@ Every change is in the [changelog](../CHANGELOG.md), one page per version. This 
 1. Update the gem, and nothing else in the same branch. If your Gemfile limits the version (`bundle add` writes `"~> 0.4.0"`, for example), change that first, otherwise `bundle update` stays below the next release:
 
    ```bash
-   bundle update better_structure_sql
+   bundle update --conservative better_structure_sql
    ```
+
+   Without `--conservative`, an update from 0.4 or older also moves Rails and the gems it needs, because the gem depended on all of `rails`.
 
 2. Read the breaking changes for the version you come from, and adjust the initializer.
 3. Dump and commit the result on its own, so that nobody has to look for a schema change in it:
@@ -112,7 +114,7 @@ A database that was loaded from such a dump lacks them, and one that was built b
 1. Update the gem, in a branch of its own. Check the minimum Ruby and Rails versions in the [gemspec](../better_structure_sql.gemspec). If your Gemfile limits the version of this gem, change that first.
 
    ```bash
-   bundle update better_structure_sql
+   bundle update --conservative better_structure_sql
    ```
 
 2. Read [Upgrading to 0.3.0](changelog/0.3.0.md#upgrading), which covers access to the web UI and `db:schema:restore`, then [Breaking changes](#breaking-changes) and those of [0.4.x](#coming-from-04x).
