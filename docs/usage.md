@@ -104,7 +104,7 @@ Statement: CREATE TABLE IF NOT EXISTS "posts" (
 Refused before anything is executed:
 
 - a database that already has tables of the schema. The error names them
-- a file that ends inside a string or a comment, is not UTF-8, or has `COPY ... FROM stdin`, and a dump that creates one table twice with other contents. The error names the file and the line
+- a file that ends inside a string or a comment, is not UTF-8, or has `COPY ... FROM stdin`, and a dump that creates one table twice in one directory with other contents. The error names the file and the line
 
 MySQL and MariaDB accept some foreign keys during a load that cannot work: to a table that does not exist, and on MariaDB also to a column that is missing, has no index or another type or collation. The load names such keys in a warning with file and line, in the log and on stderr. Until you repair the key, the server refuses rows with values in it. A `NULL` in one of its columns switches the check off.
 

@@ -370,6 +370,16 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       end
     end
 
+    # A dump writes the table of a hand-written file as well, in the words of the server
+    it 'compares files of one directory only' do
+      write('05_tables/000001.sql', "CREATE TABLE IF NOT EXISTS audit (\n  id bigint NOT NULL,\n  PRIMARY KEY (id)\n);\n")
+      write('30_custom/audit.sql', "CREATE TABLE IF NOT EXISTS audit (id bigserial PRIMARY KEY);\n")
+      dialects.each { |dialect| expect(refusal(schema_dir, dialect)).to be_nil }
+
+      write('30_custom/b.sql', "CREATE TABLE IF NOT EXISTS audit (id int);\n")
+      dialects.each { |dialect| expect(refusal(schema_dir, dialect)).to match(%r{30_custom/b\.sql:1: the table audit is created here and in \S+/30_custom/audit\.sql:1, }) }
+    end
+
     it 'takes a table for the same however it is written' do
       [
         "CREATE TABLE IF NOT EXISTS a (\n  x int\n);", 'CREATE TABLE IF NOT EXISTS a (x int /* the x */);', "create table if not exists a (x INT) -- a\n;", 'CREATE TABLE IF NOT EXISTS "a" ("x" int);'
@@ -382,7 +392,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     it 'leaves files alone that move or drop something: only the server knows then what a name means' do
       [
         "SET SCHEMA 'two';", "SELECT pg_catalog.set_config('search_path', 'two', false);", 'SET LOCAL search_path TO two;', 'RESET search_path;', 'DROP SCHEMA one CASCADE;', 'ALTER TABLE a SET SCHEMA two;',
-        'DO $$ BEGIN DROP TABLE a; END $$;', 'CALL drop_all();', 'USE `two`;', 'RENAME TABLE a TO b;'
+        'DO $$ BEGIN DROP TABLE a; END $$;', 'CALL drop_all();', 'USE `two`;', 'RENAME TABLE a TO b;', 'ROLLBACK;'
       ].each do |between|
         write('structure.sql', "CREATE TABLE a (x int);\n#{between}\nCREATE TABLE IF NOT EXISTS a (x int, y int);\n")
         dialects.each { |dialect| expect([between, refusal(schema_dir.join('structure.sql'), dialect)]).to eq([between, nil]) }

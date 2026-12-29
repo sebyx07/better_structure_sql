@@ -211,6 +211,38 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       expect(tables).to eq(%w[a b c old_b])
 
       expect(load_error(write('structure.sql', "DROP TABLE IF EXISTS d;\nCREATE TABLE IF NOT EXISTS c (x int);\n"))&.message).to include('already: c. ')
+      loader.load(write('structure.sql', "DROP TABLE IF EXISTS d,public.c, old_b CASCADE;\nCREATE TABLE IF NOT EXISTS public.c (x int);\nCREATE TABLE IF NOT EXISTS public.c (x int);\n"))
+      expect(connection.select_value("SELECT attname FROM pg_attribute WHERE attrelid = 'c'::regclass AND attnum = 1")).to eq('x')
+    end
+
+    # The server skips the table without an error, and the migrations of the file are recorded as run
+    it 'takes nothing else for a statement that makes room, whatever words it has' do
+      connection.execute('CREATE TABLE users (id int); CREATE SCHEMA tenant')
+      names = %w[users public.users]
+
+      ['DROP TABLE IF EXISTS public.legacy;', 'SELECT count(*) FROM users;', 'DO $$ BEGIN PERFORM count(*) FROM users; END $$;', 'ALTER TABLE users ADD x int;'].each do |before|
+        names.each do |name|
+          file = write('structure.sql', "#{before}\nCREATE TABLE IF NOT EXISTS #{name} (id int, email varchar(9));\n")
+          expect([before, name, load_error(file)&.message]).to match([before, name, /already: (?:public\.)?users\. /])
+        end
+      end
+    end
+
+    it 'lets the server say when a statement that names the table made no room for it' do
+      connection.execute('CREATE TABLE users (id int); CREATE SCHEMA tenant')
+
+      [
+        'DROP TABLE IF EXISTS tenant.users;', 'DROP SCHEMA IF EXISTS users;', 'CREATE TABLE a (id int); ALTER TABLE a RENAME COLUMN id TO users;', 'CREATE TEMPORARY TABLE users (z int); DROP TABLE users;',
+        'ALTER TABLE users RENAME TO users_old; ALTER TABLE users_old RENAME TO users;', "ALTER TABLE users ADD note varchar(30) DEFAULT 'rename to x';", "SET SCHEMA 'tenant'; DROP TABLE IF EXISTS users; SET SCHEMA 'public';",
+        'START TRANSACTION; DROP TABLE users; ROLLBACK;'
+      ].each do |before|
+        file = write('structure.sql', "#{before}\nCREATE TABLE IF NOT EXISTS users (id int, email varchar(9));\nCREATE TABLE IF NOT EXISTS users (id int);\n")
+        expect([before, load_error(file)&.message]).to match([before, /structure\.sql:2: .*relation "users" already exists/m])
+      end
+
+      connection.execute('DROP TABLE users; CREATE SEQUENCE users')
+      loader.load(write('structure.sql', "DROP SEQUENCE public.users;\nCREATE TABLE IF NOT EXISTS users (id int);\n"))
+      expect(tables).to include('users')
     end
 
     it 'loads tables whose names only look like existing ones, and those Rails creates before a load' do
@@ -596,6 +628,26 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       end
     end
 
+    it 'leaves a table alone that the file drops or renames itself, and no other one' do
+      connection.execute('CREATE TABLE a (old int)')
+      ['DROP TABLE IF EXISTS `b`,`a`;', 'RENAME TABLE b TO c, a TO d;'].each do |before|
+        connection.execute('CREATE TABLE b (old int)')
+        loader.load(write('structure.sql', "#{before}\nCREATE TABLE IF NOT EXISTS a (x int);\n"))
+        expect(connection.columns('a').map(&:name)).to eq(['x'])
+      end
+
+      ['DROP INDEX a ON b;', 'RENAME TABLE a TO old_a, b TO a;', 'CREATE TEMPORARY TABLE a (z int); DROP TABLE a;', 'DROP VIEW IF EXISTS a;'].each do |before|
+        connection.execute('DROP TABLE IF EXISTS a, b, old_a')
+        connection.execute('CREATE TABLE a (old int)')
+        connection.execute('CREATE TABLE b (old int, KEY a (old))')
+        expect([before, load_error(write('structure.sql', "#{before}\nCREATE TABLE IF NOT EXISTS a (x int, y int);\n"))&.message]).to match([before, /structure\.sql:2: .*Table 'a' already exists/m])
+      end
+
+      ["DROP TABLE IF EXISTS `#{database}`.`legacy`;", 'SELECT count(*) FROM a;', '/*!40000 ALTER TABLE a DISABLE KEYS */;'].each do |before|
+        expect([before, load_error(write('structure.sql', "#{before}\nCREATE TABLE IF NOT EXISTS `#{database}`.`a` (x int, y int);\n"))&.message]).to match([before, /tables of this schema already: /])
+      end
+    end
+
     it 'names such a key also when the checks are off for the connection, and the file does not say so' do
       connection.execute('SET foreign_key_checks = 0')
       schema = write('structure.sql', "CREATE TABLE a (id int PRIMARY KEY, c_id int, CONSTRAINT to_c FOREIGN KEY (c_id) REFERENCES c (id));\n")
@@ -901,9 +953,12 @@ RSpec.describe BetterStructureSql::SchemaLoader do
         connection.execute('CREATE TABLE posts (id int)')
 
         loader.load(write('structure.sql', "DROP TABLE IF EXISTS posts;\nCREATE TABLE posts (id int, title text);\n"))
-        loader.load(write('structure.sql', "ALTER TABLE posts RENAME TO old_posts;\nCREATE TABLE posts (id int);\n"))
+        loader.load(write('structure.sql', "ALTER TABLE Posts RENAME TO old_posts;\nCREATE TABLE posts (id int);\n"))
+        loader.load(write('structure.sql', "DROP TABLE IF EXISTS 'posts';\nCREATE TABLE posts (id int);\n"))
+        loader.load(write('structure.sql', "DROP TABLE /* old */ IF EXISTS posts;\nCREATE TABLE IF NOT EXISTS posts (id int);\n"))
 
         expect(connection.tables.sort).to eq(%w[old_posts posts])
+        expect(load_error(write('structure.sql', "DROP INDEX IF EXISTS posts;\nCREATE TABLE IF NOT EXISTS posts (id int, x int);\n"))&.message).to match(/structure\.sql:2: .*table "?posts"? already exists/m)
       end
     end
 

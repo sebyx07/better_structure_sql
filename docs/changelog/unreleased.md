@@ -34,7 +34,7 @@
 
 ## Fixed
 - `db:schema:restore` checks a version before it drops the database, also versions that earlier releases stored, and leaves the database as it is when it refuses one. On PostgreSQL and SQLite it loads the version into a temporary database first, so a restore takes about twice as long; a line on stderr says when that is not possible. On MySQL and MariaDB there is no such trial, and some mistakes only the server finds, after the database was dropped
-- When a restore fails or is stopped (Ctrl-C, SIGTERM, a closed terminal, `exit` in a `schema.rb`) after the database was dropped, the message says so, names the command that loads the schema of the application, and says in which file the version is kept
+- When a restore fails or is stopped (Ctrl-C, SIGTERM, a closed terminal, `exit` in a `schema.rb`) after it began to drop the database, the version is kept in a file. The message names the file and the command that loads the schema of the application, and says whether the database is gone or may still be there: a server can finish dropping it after a timeout or a lost connection
 - `db:schema:restore` refuses a SQLite database that is given as a `file:` URI. It left the old tables in place
 - `db:schema:store` could delete the last good version in favour of one that cannot be restored
 - PostgreSQL: a load reported success and created nothing when a file had `COPY ... FROM stdin`, which only psql can run, or the line ends of old Macs. The first is refused with file and line, the second loads
@@ -89,7 +89,7 @@
 - PostgreSQL: a load looks for existing tables in the schema that the file creates them in, not in the `schema_search_path` of the connection. It also refuses when a sequence, an index or a type has the name of a table
 - MySQL, MariaDB and SQLite: a file with the line ends of old Macs is refused. It loaded nothing and reported success
 - MySQL and MariaDB: an error about a foreign key names file, line and statement
-- A load refuses files that create a table twice with different columns. The server skipped the second one without an error
+- A load refuses files of one directory that create a table twice with different columns. The server skipped the second one without an error
 - MySQL and MariaDB: a load names foreign keys to missing tables also when `foreign_key_checks` is off through `database.yml`
 - MySQL and MariaDB: routines with an alias named `end` in a subquery of a `CASE` are no longer cut in two
 - With several databases, the message about existing tables names the one to drop. The command it gave would have dropped all of them

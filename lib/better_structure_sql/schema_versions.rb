@@ -20,15 +20,18 @@ module BetterStructureSql
     }.transform_values { |start| /\A(?:\s|--[^\n]*\n)*(#{start}[^\n]*)/ }.freeze
 
     # Where a restore tries a version out in a temporary database, and what reaches out of that one: to the whole
-    # server, or to another database. The extension pg_cron can only be in the one that the settings of the server name.
-    # MySQL is not here. Any statement can name another database there, and the events
-    # of a temporary one run at once
+    # server, or to another database. The extension pg_cron can only be in the one that the settings of the server name,
+    # and a version that asks for the name of its database expects another one. MySQL is not here: any statement can
+    # name another database there, and the events of a temporary one run at once
     REACHES_OUT = {
       postgresql: /\b(?:(?:CREATE|ALTER|DROP)\s+(?:ROLE|USER|GROUP|DATABASE|TABLESPACE|SUBSCRIPTION|SERVER)|ALTER\s+SYSTEM
-                   |ON\s+(?:DATABASE|ROLE|TABLESPACE)|(?:REASSIGN|DROP)\s+OWNED|dblink\w*(?=\s*\()|pg_cron)\b/ix,
+                   |ON\s+(?:DATABASE|ROLE|TABLESPACE)|(?:REASSIGN|DROP)\s+OWNED|dblink\w*(?=\s*\()|pg_cron|current_(?:database|catalog))\b/ix,
       sqlite: /\b(?:ATTACH|VACUUM\b[^;]*\bINTO)\b/i
     }.freeze
-    private_constant :FOREIGN_START, :REACHES_OUT
+
+    # A server that lets an account into some databases only. Any other failure to connect may be over in a moment
+    KEPT_OUT = /pg_hba|password|authentication/i
+    private_constant :FOREIGN_START, :REACHES_OUT, :KEPT_OUT
 
     class << self
       # Stores the schema on disk, unless it equals the latest stored version
@@ -415,7 +418,8 @@ module BetterStructureSql
 
       # Loads the version into a temporary database, so that what only the server finds is found while nothing is lost
       def rehearse(version, path, db_config, dialect)
-        reach = version.content[REACHES_OUT.fetch(dialect)]
+        itself = /(?<![\w$])"?#{Regexp.escape(db_config.database.to_s)}"?\s*\.\s*[^.\s]+\s*\.\s*[^\s(),;']+/i # shop.public.orders
+        reach = version.content[REACHES_OUT.fetch(dialect)] || version.content[itself]
         return say_untried(version, "it has #{reach.squish}, which reaches out of its database") if reach
 
         temporary = temporary_config(db_config, dialect, File.dirname(path))
@@ -423,8 +427,12 @@ module BetterStructureSql
         ActiveRecord::Base.establish_connection(temporary)
         ActiveRecord::Base.connection.select_value('SELECT 1')
         load_temporary(version, path)
-      rescue ActiveRecord::NoDatabaseError => e # Created, but a pg_hba.conf or a pooler lists the databases by name
-        say_untried(version, (e.cause || e).message.strip)
+      # Created, but a pg_hba.conf or a pooler lists the databases by name, or wants another password for this one
+      rescue ActiveRecord::NoDatabaseError, ActiveRecord::ConnectionNotEstablished => e
+        reason = (e.cause || e).message.strip
+        raise SchemaVersionError, untried_message(version, "#{reason}\nThe database was not changed") unless e.is_a?(ActiveRecord::NoDatabaseError) || reason.match?(KEPT_OUT)
+
+        say_untried(version, reason)
       ensure
         uninterrupted { drop_temporary(temporary) } if temporary && dialect == :postgresql
       end
@@ -469,41 +477,41 @@ module BetterStructureSql
       end
 
       # The database may hold the only copy of the version. So it is in a file before the purge, which stays unless the
-      # load ends well or nothing was dropped
+      # load ends well: a server can go on with a purge after the error, and drop a database that is still there
       def replace_schema(version, path, db_config)
-        state = :untouched
         kept = File.join(Dir.mktmpdir("schema_version_#{version.id}_"), File.basename(path))
         FileUtils.mv(path, kept)
-        state = :purging
+        fate = :unknown
         ActiveRecord::Tasks::DatabaseTasks.purge(db_config)
-        state = :purged
+        fate = :dropped
         ActiveRecord::Base.establish_connection(db_config)
         SchemaLoader.new.load_and_record(kept)
-        state = :loaded
+        fate = nil
+        FileUtils.rm_rf(File.dirname(kept))
       rescue StandardError, ScriptError => e # A Ruby schema can raise anything
-        state = :untouched if state == :purging && !dropped?(db_config)
-        raise if state == :untouched
+        raise unless fate
 
-        state = :told
-        raise e, "#{e.message}\n#{lost_database_message(version, db_config, kept)}"
+        fate = :dropped if fate == :unknown && gone?(db_config)
+        message = lost_database_message(version, db_config, kept, fate)
+        fate = nil
+        raise e, "#{e.message}\n#{message}"
       ensure
-        # Ctrl-C, SIGTERM, an exit in a schema.rb. The server may still be at the purge, so there is no asking it
-        say lost_database_message(version, db_config, kept, was: 'was being dropped') if state == :purging
-        say lost_database_message(version, db_config, kept) if state == :purged
-        FileUtils.rm_rf(File.dirname(kept)) if kept && %i[untouched loaded].include?(state)
+        say lost_database_message(version, db_config, kept, fate) if fate # Ctrl-C, SIGTERM, an exit in a schema.rb
       end
 
-      # Whether a purge that failed had dropped the database before. SQLite has an empty one then
-      def dropped?(db_config)
-        ActiveRecord::Tasks::DatabaseTasks.with_temporary_connection(db_config) do |connection|
-          connection.select_value('SELECT 1') && dialect_of(connection.adapter_name) == :sqlite && connection.data_sources.empty?
-        end
+      def gone?(db_config)
+        ActiveRecord::Tasks::DatabaseTasks.with_temporary_connection(db_config) { |connection| connection.select_value('SELECT 1') }
+        false
       rescue ActiveRecord::NoDatabaseError
         true
+      rescue ActiveRecord::ActiveRecordError
+        false # Nobody knows: the server does not answer
       end
 
-      def say_untried(version, reason)
-        say "Schema version #{version.id} could not be tried out in a temporary database first: #{reason}"
+      def say_untried(version, reason) = say(untried_message(version, reason))
+
+      def untried_message(version, reason)
+        "Schema version #{version.id} could not be tried out in a temporary database first: #{reason}"
       end
 
       def say(message)
@@ -518,10 +526,12 @@ module BetterStructureSql
           'correct it, and load it into an empty database'
       end
 
-      def lost_database_message(version, db_config, kept, was: 'was dropped before that')
-        load_command = SchemaLoader.rails_command(db_config, 'db:drop', 'db:create', 'db:schema:load')
-        "Database #{db_config.database} #{was}, with all that was in it, stored schema versions too. " \
-          "To load the schema of the application: #{load_command}. Version #{version.id} is kept in #{kept}: " \
+      def lost_database_message(version, db_config, kept, fate)
+        known = if fate == :dropped then 'was dropped before that, with everything in it. To'
+                else 'may still be there. After a timeout or a lost connection a server can drop it later. If it is gone or empty,'
+                end
+        "Database #{db_config.database} #{known} load the schema of the application: " \
+          "#{SchemaLoader.rails_command(db_config, 'db:drop', 'db:create', 'db:schema:load')}. Version #{version.id} is kept in #{kept}: " \
           "BetterStructureSql::SchemaLoader.new.load_and_record('#{kept}') loads it into an empty database"
       end
 

@@ -67,7 +67,7 @@ Paths are under `lib/better_structure_sql/`.
 - `SchemaVersions.store_current`: read the dump from disk -> hash -> **skip** when the latest version has the same hash and could be restored -> else store, then retention `cleanup!`. Cleanup runs only after a real store, never on a skip. Returns `StoreResult`.
 - Multi-file: content is the concatenation in load order, plus a ZIP of the directory. Storing never changes the files on disk.
 - `Dumper#dump(store_version: nil)`: `nil` follows `config.enable_schema_versions`; storing failures propagate. Rake and the Rails dump hook pass `store_version: false`.
-- `SchemaVersions.restore(version, db_config:)` (task `db:schema:restore`, needs `CONFIRM=1`) checks, then purges. Stored versions in the purged database are lost. PostgreSQL and SQLite load it into a temporary database first, unless it matches `REACHES_OUT`. **Never on MySQL**: a statement there can name the real database. A refused restore must leave the real database as it was. The version is in a file before the purge; a failure or signal after it must say the database is gone, and name the file.
+- `SchemaVersions.restore(version, db_config:)` (`db:schema:restore`, `CONFIRM=1`) checks, then purges, stored versions included. PostgreSQL and SQLite load it into a temporary database first, unless it matches `REACHES_OUT`. **Never on MySQL**: a statement there can name the real database. A refused restore must leave the real database as it was. The version is in a file before the purge and stays there after any error or signal. "Dropped" only when that is known: a server can finish a purge alone.
 - Changing what is hashed, or when cleanup runs, needs a spec (`spec/integration/schema_version_deduplication_spec.rb`).
 
 ## Rails integration

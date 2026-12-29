@@ -70,7 +70,7 @@ module BetterStructureSql
     # Table names shown in the error about a database that is not empty
     MAX_NAMED_TABLES = 5
 
-    IDENTIFIER = /"(?:[^"]|"")+"|`(?:[^`]|``)+`|\[[^\]]+\]|[^\s"`\[\].(;]+/
+    IDENTIFIER = /"(?:[^"]|"")+"|`(?:[^`]|``)+`|\[[^\]]+\]|[^\s"`\[\].(;,]+/
     CREATE_TABLE = /\ACREATE\s+(?:(?:UNLOGGED|VIRTUAL)\s+)?TABLE\s+(?<guard>IF\s+NOT\s+EXISTS\s+)?(?<name>#{IDENTIFIER}(?:\s*\.\s*#{IDENTIFIER})?)/i
     private_constant :MAX_NAMED_TABLES, :IDENTIFIER, :CREATE_TABLE
 
@@ -78,9 +78,13 @@ module BetterStructureSql
     SEARCH_PATH = /\ASET\s+(?:SESSION\s+)?search_path\b/i
     private_constant :SEARCH_PATH
 
-    # What moves or drops something, so that a name may mean another table after it. No dump of this gem has one
-    MAKES_ROOM = %r{\A(?:DROP|RENAME|RESET|USE|DO|SELECT|CALL|SET\s+(?:LOCAL|SCHEMA))\b|\A/\*!|\AALTER\b.*\b(?:RENAME|SET\s+SCHEMA)\b}im
+    # What a hand-written file does to take something out of the way of a table
+    MAKES_ROOM = /\A(?:DROP|RENAME|ALTER\b.*\b(?:RENAME|SET\s+SCHEMA))\b/im
     private_constant :MAKES_ROOM
+
+    # After which a name may mean another table, or a table may be gone. No dump of this gem has one
+    MOVES = %r{\A(?:DROP|RENAME|RESET|ROLLBACK|USE|DO|SELECT|CALL|SET\s+(?:LOCAL|SCHEMA))\b|\A/\*!|\AALTER\b.*\b(?:RENAME|SET\s+SCHEMA)\b}im
+    private_constant :MOVES
 
     # What may differ in two texts that create the same table
     NOTATION = %r{/\*(?!!).*?\*/|(?:--|\#)[^\n]*|\bIF\s+NOT\s+EXISTS\b|["`;\s]}im
@@ -227,7 +231,9 @@ module BetterStructureSql
       dialect = dialect_of(connection)
       statements = read_statements(files, dialect)
       event.update(file_count: files.size, statement_count: statements.size)
-      refuse_existing_tables(connection, dialect, statements)
+      own_room = in_own_room(statements, dialect)
+      refuse_existing_tables(connection, dialect, statements - own_room)
+      statements = without_guard(statements, own_room, dialect)
       statements = keep_rails_tables(statements) if dialect == :sqlite
       execute(connection, dialect, statements)
     end
@@ -238,7 +244,7 @@ module BetterStructureSql
     # SQLite does not store IF NOT EXISTS, so its dumps have none: there a table that exists stops the load anyway,
     # and this tells why.
     def refuse_existing_tables(connection, dialect, statements)
-      guarded = creating_statements(statements, dialect).select { |statement| dialect == :sqlite || statement.text[CREATE_TABLE, :guard] || statement.text.match?(SEARCH_PATH) }
+      guarded = statements.select { |statement| dialect == :sqlite || statement.text[CREATE_TABLE, :guard] || statement.text.match?(SEARCH_PATH) }
       existing =
         if dialect == :postgresql
           existing_relations(connection, guarded)
@@ -253,31 +259,37 @@ module BetterStructureSql
                        "To update this one, run #{self.class.rails_command(db_config, 'db:migrate')}"
     end
 
-    # The statements that create a table for which the file does not make room itself before, and on PostgreSQL those
-    # that tell in which schema
-    def creating_statements(statements, dialect)
+    # The statements that create a table after another one that may have made room for it: it has the name of the table in it
+    def in_own_room(statements, dialect)
       room = Set.new
       statements.select do |statement|
-        room.merge(statement.text.scan(IDENTIFIER).map { |name| unquote(name.delete_suffix(','), dialect) }) if statement.text.match?(MAKES_ROOM)
-        names = created_table(statement, dialect)
-        names ? names.none? { |name| room.include?(name) } : dialect == :postgresql && statement.text.match?(SEARCH_PATH)
+        room.merge(statement.text.scan(IDENTIFIER).map { |name| table_key(name.delete("'"), dialect).last }) if statement.text.match?(MAKES_ROOM)
+        name = statement.text[CREATE_TABLE, :name]
+        name && room.include?(table_key(name, dialect).last)
       end
     end
 
+    # Whether there is room only the server knows. It says so when the first of them has no IF NOT EXISTS
+    def without_guard(statements, own_room, dialect)
+      first = own_room.uniq { |statement| table_key(statement.text[CREATE_TABLE, :name], dialect) }
+      statements.map { |statement| first.include?(statement) ? statement.with(text: statement.text.sub(/\bIF\s+NOT\s+EXISTS\s+/i, '')) : statement }
+    end
+
     # The server skips the second CREATE TABLE IF NOT EXISTS of a table without a word, with the columns that only that one
-    # has: what two branches leave when they put a table into different files, and the merge is resolved by hand
+    # has: what two branches leave when they put a table into different files, and the merge is resolved by hand. Those are
+    # in one directory. The table of a hand-written file is also in the dump, in the words of the server.
     def refuse_tables_created_twice(statements, dialect)
-      return if statements.any? { |statement| statement.text.match?(MAKES_ROOM) }
+      return if statements.any? { |statement| statement.text.match?(MOVES) }
 
       statements.each_with_object({}) do |statement, created|
         next created.clear if statement.text.match?(SEARCH_PATH)
-        next unless (names = created_table(statement, dialect))
+        next unless (name = statement.text[CREATE_TABLE, :name])
 
-        first = created[dialect == :sqlite ? names.map { |name| name&.downcase(:ascii) } : names] ||= statement
+        first = created[[File.dirname(statement.path), table_key(name, dialect)]] ||= statement
         # Without IF NOT EXISTS the server refuses it itself. The same table once more changes nothing
         next if !statement.text[CREATE_TABLE, :guard] || [first, statement].map { |source| source.text.gsub(NOTATION, '').downcase }.uniq.one?
 
-        raise LoadError, "#{position(statement)}: the table #{names.compact.join('.')} is created here and in #{position(first)}, with other contents. " \
+        raise LoadError, "#{position(statement)}: the table #{created_table(statement, dialect).compact.join('.')} is created here and in #{position(first)}, with other contents. " \
                          'The server would keep the first one and skip this one without an error. Leave one of them, as a new dump does'
       end
     end
@@ -303,11 +315,19 @@ module BetterStructureSql
     # @return [Array(String, String), nil] Schema, nil for the current one, and name of the table the statement creates
     def created_table(statement, dialect)
       name = statement.text[CREATE_TABLE, :name]
-      return unless name
+      names_in(name, dialect) if name
+    end
 
+    # @return [Array(String, String)] Schema, nil for the current one, and name of the table
+    def names_in(name, dialect)
       schema, table = name.scan(IDENTIFIER).map { |identifier| unquote(identifier, dialect) }
       # "main" is the database file itself
       table && !(dialect == :sqlite && schema.casecmp?('main')) ? [schema, table] : [nil, table || schema]
+    end
+
+    # What two names of one table have in common. SQLite takes "Users" for users
+    def table_key(name, dialect)
+      names_in(dialect == :sqlite ? name.downcase(:ascii) : name, dialect)
     end
 
     def unquote(identifier, dialect)

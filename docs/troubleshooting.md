@@ -54,7 +54,7 @@ The error names the file, the line and the statement. When an object is missing,
 
 ### The table is created here and in another place, with other contents
 
-The dump has two `CREATE TABLE` for one table, usually because a merge conflict was resolved by hand. The server would keep the first one and skip the second without an error, so nothing is loaded. Let your database [write the dump again](guides/large-schemas.md#resolve-it).
+Two files of one directory, or one file, have a `CREATE TABLE` for the same table, usually because a merge conflict was resolved by hand. The server would keep the first one and skip the second without an error, so nothing is loaded. Let your database [write the dump again](guides/large-schemas.md#resolve-it).
 
 ### Syntax error near a trigger or function on MySQL
 
@@ -87,8 +87,8 @@ The task stores what is on disk. Run `rails db:schema:dump_better` first.
 
 On PostgreSQL and SQLite, `db:schema:restore` loads a version into a temporary database before it drops yours. Here it did not, and the restore [went on without the trial](schema_versions.md#restoring). The line says why:
 
-- "it has CREATE ROLE, which reaches out of its database": such a statement would change more than the temporary database. Nothing to do.
-- An error of the server: `pg_hba.conf`, or a pooler in front of it, lists databases by name. Let the role reach others too, or restore over a connection that can.
+- "it has CREATE ROLE, which reaches out of its database": such a statement would change more than the temporary database, or, like `current_database()` and `shop.public.orders`, only works in the real one. Nothing to do.
+- An error of the server: `pg_hba.conf`, or a pooler in front of it, has a rule for your database only, or wants another password for the others. Let the role reach others too, or restore over a connection that can.
 
 ### The web UI answers 403 Forbidden
 

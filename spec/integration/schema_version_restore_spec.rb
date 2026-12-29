@@ -162,7 +162,7 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
         expect_refusal(store_unchecked("DROP TABLE IF EXISTS #{table};\nCREATE TABLE #{table} (title text);\nCREATE TABEL b (x text);\n"), /schema\.sql:3: .*TABEL/m)
       end
       # A session of PostgreSQL has one database
-      expect_refusal(store_unchecked("DROP TABLE IF EXISTS #{connection.current_database}.public.bss_restore_posts;\n"), /schema\.sql:1: .*cross-database references are not implemented/m)
+      expect_refusal(store_unchecked("DROP TABLE IF EXISTS postgres.public.bss_restore_posts;\n"), /schema\.sql:1: .*cross-database references are not implemented/m)
     end
 
     it 'is refused when it is Ruby that does not parse' do
@@ -546,11 +546,55 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
         end
       end
 
+      it 'keeps the version when the client stops waiting for the purge, which the server ends later' do
+        waiting = Class.new(ActiveRecord::Base) { self.abstract_class = true }
+        stub_const('WaitingRecord', waiting)
+        waiting.establish_connection(mysql)
+        waiting.connection.execute('START TRANSACTION')
+        waiting.connection.select_values('SELECT id FROM people') # A DROP DATABASE has to wait for this one
+        version = store_unchecked("CREATE TABLE `a` (`id` int);\n")
+
+        expect { BetterStructureSql::SchemaVersions.restore(version, db_config: with_settings(mysql, read_timeout: 1)) }.to raise_error(ActiveRecord::ActiveRecordError) { |error|
+          expect(error.message).to match(/time.*Database #{name} may still be there\. After a timeout or a lost connection a server can drop it later/mi)
+          expect(File.read(error.message[/kept in (\S+):/, 1])).to eq(version.content)
+        }
+      ensure
+        waiting&.remove_connection
+      end
+
       it 'restores a version that names its database' do
         BetterStructureSql::SchemaVersions.restore(store_unchecked("CREATE TABLE `old` (`id` int);\nCREATE VIEW `v` AS SELECT `id` FROM `#{name}`.`old`;\n"), db_config: mysql)
 
         expect(with_temporary_connection(mysql, &:data_sources)).to match_array(%w[old v ar_internal_metadata])
       end
+    end
+
+    it 'goes on in the same way when the server wants another password for a second database' do
+      # As with a rule in pg_hba.conf for this database, and another one for the others
+      allow(ActiveRecord::Base).to receive(:establish_connection).and_wrap_original do |original, *arguments|
+        temporary = arguments.first.respond_to?(:database) && arguments.first.database.to_s.match?(/_restore_\h{16}\z/)
+        original.call(*(temporary ? [with_settings(arguments.first, username: 'bss_nobody')] : arguments))
+      end
+      version = store_unchecked("CREATE TABLE a (x text);\n")
+
+      expect { BetterStructureSql::SchemaVersions.restore(version, db_config: other_db_config) }
+        .to output(/\ASchema version #{version.id} could not be tried out in a temporary database first: .*bss_nobody.*\n\z/).to_stderr
+      expect(tables_of_other_database).to include('a')
+      expect(connection.select_values("SELECT datname FROM pg_database WHERE datname LIKE '#{other_db_config.database[0, 38]}\\_restore\\_%'")).to eq([])
+    end
+
+    it 'stops when it cannot connect to the second database for another reason, which may be over when it comes to the purge' do
+      connection.create_database(other_db_config.database)
+      allow(ActiveRecord::Base).to receive(:establish_connection).and_wrap_original do |original, *arguments|
+        temporary = arguments.first.respond_to?(:database) && arguments.first.database.to_s.match?(/_restore_\h{16}\z/)
+        original.call(*(temporary ? [with_settings(arguments.first, port: 1)] : arguments))
+      end
+      version = store_unchecked("CREATE TABLE a (x text);\n")
+      allow(ActiveRecord::Tasks::DatabaseTasks).to receive(:purge)
+
+      expect { BetterStructureSql::SchemaVersions.restore(version, db_config: other_db_config) }
+        .to raise_error(BetterStructureSql::SchemaVersionError, /\ASchema version #{version.id} could not be tried out.*refused.*The database was not changed\z/m)
+      expect(ActiveRecord::Tasks::DatabaseTasks).not_to have_received(:purge)
     end
 
     it 'takes a number for the name of a database, as in database.yml without quotes' do
@@ -597,7 +641,8 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
       ActiveSupport::Notifications.unsubscribe(subscriber)
     end
 
-    it 'does so when the purge fails, which Rails runs from a maintenance database' do
+    # Also when the database is there after the error: a server can go on with a DROP DATABASE whose client is gone
+    it 'does so when the purge fails, which Rails runs from a maintenance database, and keeps the version in a file' do
       version = dump_and_store('db/structure.sql')
       application = connection_db_config
       template = connection.quote_table_name(other_db_config.database)
@@ -607,8 +652,8 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
 
       expect { BetterStructureSql::SchemaVersions.restore(version, db_config: other_db_config) }
         .to raise_error(ActiveRecord::StatementInvalid) { |error|
-          expect(error.message).to include('cannot drop a template database')
-          expect(error.message).not_to include('was dropped before that')
+          expect(error.message).to match(/cannot drop a template database.*Database #{other_db_config.database} may still be there.*If it is gone or empty, load the schema/m)
+          expect(File.read(error.message[/kept in (\S+):/, 1])).to eq(version.content)
         }
       expect(connection.current_database).to eq(application.database)
       expect(BetterStructureSql::SchemaVersion.exists?(version.id)).to be true
@@ -628,11 +673,15 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
       'CREATE ROLE' => 'CREATE ROLE %<role>s;', 'create user' => 'create user %<role>s;', 'CREATE GROUP' => 'DO $$ BEGIN CREATE GROUP %<role>s; END $$;',
       'ALTER DATABASE' => "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN EXECUTE 'ALTER DATABASE %<name>s CONNECTION LIMIT 9'; END $$;\nSELECT f();",
       'ON DATABASE' => "COMMENT ON DATABASE %<name>s IS 'x';", 'DROP OWNED' => "CREATE ROLE %<role>s;\nDROP OWNED BY %<role>s;",
+      # True in the real database only
+      'current_database' => "DO $$ BEGIN IF current_database() <> '%<name>s' THEN RAISE EXCEPTION 'wrong database'; END IF; END $$;",
+      '%<name>s.public.a' => 'CREATE INDEX i ON %<name>s.public.a (x);', '%<name>s.public.s' => "CREATE SEQUENCE s;\nCREATE TABLE b (x bigint DEFAULT nextval('%<name>s.public.s'));",
+      '"%<name>s"."public"."a"' => 'CREATE VIEW v AS SELECT * FROM "%<name>s"."public"."a";',
       # These connect to another database, which can be the real one
       'dblink_exec' => "CREATE EXTENSION dblink;\nSELECT dblink_exec('dbname=%<name>s', 'DELETE FROM a') WHERE false;",
       'CREATE SERVER' => "CREATE EXTENSION postgres_fdw;\nCREATE SERVER s FOREIGN DATA WRAPPER postgres_fdw OPTIONS (dbname '%<name>s');",
-      # What the script of this extension does. The settings of the server name the only database that can have it
-      'pg_cron' => "DO $$ BEGIN IF current_database() <> '%<name>s' THEN RAISE 'pg_cron: can only create extension in database %<name>s'; END IF; END $$;"
+      # The settings of the server name the only database that can have this extension, and not every server offers it
+      'pg_cron' => "DO $$ BEGIN PERFORM 'CREATE EXTENSION pg_cron'; END $$;"
     }.each do |name, sql|
       it "is restored without a trial, and says so before the purge: #{name}" do
         version = store_unchecked("CREATE TABLE a (x text);\n#{format(sql, role:, name: connection.current_database)}\n")
@@ -640,7 +689,7 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
         subscriber = ActiveSupport::Notifications.subscribe('sql.active_record') { |event| created << event.payload[:sql][/\ACREATE DATABASE.*_restore_\h{16}/] }
 
         expect { BetterStructureSql::SchemaVersions.restore(version) }
-          .to output(/\ASchema version #{version.id} could not be tried out in a temporary database first: .*#{name == 'DROP OWNED' ? 'CREATE ROLE' : name}.*\n\z/).to_stderr
+          .to output(/\ASchema version #{version.id} could not be tried out in a temporary database first: it has #{Regexp.escape(name == 'DROP OWNED' ? 'CREATE ROLE' : format(name, name: connection.current_database))},.*\n\z/).to_stderr
         expect(connection.tables).to include('a')
         expect(created.compact).to eq([])
       ensure
@@ -654,6 +703,8 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
         CREATE TABLE a (id bigserial, "database" text, "user" text);
         CREATE SEQUENCE b OWNED BY a.id;
         CREATE VIEW v AS SELECT a.id FROM a JOIN a "role" ON "role".id = a.id;
+        CREATE TABLE #{connection.current_database} (x text); -- As with a table "shop" in the database "shop"
+        CREATE VIEW w AS SELECT #{connection.current_database}.x FROM public.#{connection.current_database};
       SQL
 
       expect { BetterStructureSql::SchemaVersions.restore(version) }.not_to output.to_stderr
@@ -692,7 +743,7 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
 
       expect do
         expect { BetterStructureSql::SchemaVersions.restore(version, db_config:) }.to raise_error(BetterStructureSql::SchemaLoader::LoadError) { |error|
-          expect(error.message).to match(/THIS IS NOT SQL.*Database #{connection.current_database} was dropped before that.*rails db:drop db:create db:schema:load\./m)
+          expect(error.message).to match(/THIS IS NOT SQL.*Database #{connection.current_database} was dropped before that, with everything in it\. To load.*rails db:drop db:create db:schema:load\./m)
           expect(error.message).not_to include('temporary database')
           kept = error.message[/kept in (\S+):/, 1]
           expect(error.message).to start_with("#{kept}:3: ")
