@@ -12,7 +12,7 @@ Install: `bundle add better_structure_sql`, `rails generate better_structure_sql
 4. To check that dump and database agree, run `rails db:schema:verify`. Exit 0 same, 1 drift, 2 could not compare. It writes nothing.
 5. Merge conflict in the dump: do not resolve it line by line. Run `rails db:migrate`, which writes the dump over it, then `git add -A db/` and commit.
 6. `db:schema:load` and `db:schema:load_better` do not drop objects: load into an empty database. On MySQL and MariaDB load only through the gem (`replace_default_load = true`, or `load_better`).
-7. `db:schema:restore` is destructive: it purges the database (all data, and the stored versions), then loads the version. It refuses a version that cannot be loaded, but some mistakes only the server finds, after the purge. It needs `CONFIRM=1`. Never run it unless the user asked for exactly that.
+7. `db:schema:restore` is destructive: it purges the database (all data, and the stored versions), then loads the version. It refuses a version that cannot be loaded; PostgreSQL and SQLite try it out in a temporary database first, unless a line on stderr says otherwise. On MySQL and MariaDB some mistakes are only found after the purge. It needs `CONFIRM=1`. Never run it unless the user asked for exactly that.
 8. The web UI answers `403 Forbidden` outside development and test until access control is declared (see Web UI).
 9. Do not claim support the gem lacks: see Not dumped. `rails db:schema:doctor` lists what a dump of the current database leaves out.
 
@@ -74,7 +74,7 @@ end
 | `db:schema:diff[FROM,TO]` | Compare two versions; without arguments the two latest SQL ones; `current` is the database. Marks changes `destructive` or `security` |
 | `db:schema:history[OBJECT,TYPE]` | Versions in which an object changed; TYPE is optional |
 | `db:schema:cleanup` | Delete versions beyond `schema_versions_limit` |
-| `db:schema:restore[ID]` | Purge the database, then load a stored version; needs `CONFIRM=1` |
+| `db:schema:restore[ID]` | Check a stored version (PostgreSQL and SQLite: in a temporary database), then purge the database and load it; needs `CONFIRM=1` |
 
 Exit status: 0 done or nothing to do, 1 could not do it. `verify`, `diff`: 0 same, 1 different, 2 could not compare. `doctor`: 0 no errors, 1 an error found, 2 could not check. `history`: 0 found, 2 not found or no database. Quote brackets in a shell: `rails "db:schema:diff[3,5]"`.
 
@@ -120,7 +120,7 @@ diff.changes.each { |change| [change.action, change.object_type, change.name, ch
 result = BetterStructureSql::SchemaVersions.store_current   # StoreResult: stored?, skipped?, version, version_id, hash, total_count
 BetterStructureSql::SchemaVersions.latest                   # SchemaVersion or nil
 BetterStructureSql::SchemaVersions.find(id)                 # SchemaVersion or nil
-BetterStructureSql::SchemaVersions.restore(version)         # destructive: purges the database first
+BetterStructureSql::SchemaVersions.restore(version)         # destructive: purges the database
 ```
 
 Events (`ActiveSupport::Notifications`): `dump.better_structure_sql`, `load.better_structure_sql`, `store.better_structure_sql`. Errors inherit from `BetterStructureSql::Error`.

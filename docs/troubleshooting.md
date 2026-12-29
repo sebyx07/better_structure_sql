@@ -52,6 +52,10 @@ To update the database you have, run `rails db:migrate` instead.
 
 The error names the file, the line and the statement. When an object is missing, the doctor tells whether the dump leaves something out that the statement needs, such as a function in another schema. A policy on PostgreSQL fails when its role does not exist: [create the role first](features/multi-database.md#row-level-security-and-roles). What a failed load leaves behind: [When a load fails](usage.md#when-a-load-fails).
 
+### The table is created here and in another place, with other contents
+
+The dump has two `CREATE TABLE` for one table, usually because a merge conflict was resolved by hand. The server would keep the first one and skip the second without an error, so nothing is loaded. Let your database [write the dump again](guides/large-schemas.md#resolve-it).
+
 ### Syntax error near a trigger or function on MySQL
 
 The file was loaded with the `mysql` client. [Load it through the gem](features/multi-database.md#loading-a-mysql-dump).
@@ -78,6 +82,13 @@ rails db:migrate
 ### No schema found, from db:schema:store
 
 The task stores what is on disk. Run `rails db:schema:dump_better` first.
+
+### A schema version could not be tried out in a temporary database first
+
+On PostgreSQL and SQLite, `db:schema:restore` loads a version into a temporary database before it drops yours. Here it did not, and the restore [went on without the trial](schema_versions.md#restoring). The line says why:
+
+- "it has CREATE ROLE, which reaches out of its database": such a statement would change more than the temporary database. Nothing to do.
+- An error of the server: `pg_hba.conf`, or a pooler in front of it, lists databases by name. Let the role reach others too, or restore over a connection that can.
 
 ### The web UI answers 403 Forbidden
 

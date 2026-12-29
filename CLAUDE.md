@@ -84,7 +84,7 @@ One reason to change per class. Flow: **adapter -> generator -> `SectionBuilder`
 | `01_extensions` | Extensions (persistent PRAGMAs on SQLite) |
 | `02_types` | Collations, text search, then types that need no function or relation |
 | `03_functions` | Functions that need no relation (defaults, checks and indexes may call them), types that need one of them |
-| `04_sequences` | Sequences. An ordinary auto-increment key has none, it is `bigserial` in its table |
+| `04_sequences` | Sequences. An ordinary auto-increment key has none, it is `bigserial` in its table, unless the table needs something that uses it |
 | `05_tables` | Tables by name, partitions nested in their parent, inheritance children after their parents. A function, type or view that a table needs comes right before it |
 | `06_indexes` | Indexes, extended statistics, table settings, and a function that an index needs |
 | `07_foreign_keys` | Foreign keys. MySQL has these and the indexes inside `CREATE TABLE`, SQLite the foreign keys: no section |

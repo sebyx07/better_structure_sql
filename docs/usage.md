@@ -16,7 +16,7 @@ What each rake task does and how it exits, and how to call the gem from Ruby. A 
 | `db:schema:diff[FROM,TO]` | Compare two stored versions, or one with the database: [comparing versions](schema_versions.md#comparing-versions) |
 | `db:schema:history[OBJECT,TYPE]` | List the stored versions in which an object changed. `TYPE` (`table`, `view`, `migration`, ...) is optional |
 | `db:schema:cleanup` | Delete versions beyond `schema_versions_limit` |
-| `db:schema:restore[ID]` | **Purge the database**, then load a stored version. Needs `CONFIRM=1` |
+| `db:schema:restore[ID]` | Check a stored version (PostgreSQL and SQLite: in a temporary database), then **purge the database** and load it. Needs `CONFIRM=1` |
 
 `dump_better` and `load_better` are not needed when Rails' own tasks use the gem, which the install generator [sets up](installation.md#install).
 
@@ -104,7 +104,7 @@ Statement: CREATE TABLE IF NOT EXISTS "posts" (
 Refused before anything is executed:
 
 - a database that already has tables of the schema. The error names them
-- a file that ends inside a string or a comment, is not UTF-8, or has `COPY ... FROM stdin`. The error names the file and the line
+- a file that ends inside a string or a comment, is not UTF-8, or has `COPY ... FROM stdin`, and a dump that creates one table twice with other contents. The error names the file and the line
 
 MySQL and MariaDB accept some foreign keys during a load that cannot work: to a table that does not exist, and on MariaDB also to a column that is missing, has no index or another type or collation. The load names such keys in a warning with file and line, in the log and on stderr. Until you repair the key, the server refuses rows with values in it. A `NULL` in one of its columns switches the check off.
 

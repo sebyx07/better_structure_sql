@@ -54,7 +54,7 @@ The dump of step 3 changes:
 | Database | What changes in the dump |
 |---|---|
 | All, in a directory | The versions in `20_migrations` stand in one `INSERT` in one file, however many there are. With `:per_object` that file is `schema_migrations.sql`. It was `000001.sql` |
-| PostgreSQL | An [ordinary auto-increment key](features/multi-database.md#auto-increment-keys) is written as `"id" bigserial` inside `CREATE TABLE`, without `CREATE SEQUENCE`, `nextval` and `OWNED BY`. It creates the same database. A real application's schema with 96 such keys went from 837 to 645 statements, and from 3,188 to 2,611 lines. With `uuid` keys the dump hardly changes. Your keys did not become `bigserial`? [They may have lost their sequences](#keys-that-lost-their-sequences) |
+| PostgreSQL | An [ordinary auto-increment key](features/multi-database.md#auto-increment-keys) is written as `"id" bigserial` inside `CREATE TABLE`, without `CREATE SEQUENCE`, `nextval` and `OWNED BY`. It creates the same database. A real application's schema with 96 such keys went from 837 to 645 statements, and from 3,188 to 2,611 lines. With `uuid` keys the dump hardly changes. What uses the sequence of such a key, for example a copy made with `LIKE ... INCLUDING ALL`, stands after its table now, so it can move once. Your keys did not become `bigserial`? [They may have lost their sequences](#keys-that-lost-their-sequences) |
 | SQLite | Indexes and views lose the comment that Rails' query log tags leave behind them, `/*application='Blog'*/`. A new Rails application has the tags in development only, so its dumps differed between environments |
 | MySQL, MariaDB | Indexes and foreign keys move into `CREATE TABLE`, and the dump starts with `SET foreign_key_checks = 0`. The directories `06_indexes` and `07_foreign_keys` go away. A load is about six times as fast: 100 tables with 3 indexes and 2 foreign keys each took 1.0 seconds instead of 5.9 on MySQL, and 0.18 instead of 1.07 on MariaDB |
 | MySQL, MariaDB | Routines, triggers and events lose the same comment as on SQLite |
@@ -64,6 +64,7 @@ The dump of step 3 changes:
 | MySQL, MariaDB, corrected, rare | A column created as `AUTO_INCREMENT NULL` keeps its `NULL`. Before, it was `NOT NULL` after a load, so a database loaded from an older dump has it that way: compare it with production |
 | PostgreSQL, corrected, rare | A table that got an `INHERITS` parent after it was created: its columns, their comments and the columns of its extended statistics have the order they have after a load |
 | PostgreSQL, corrected, rare | An identity sequence that is logged while its table is `UNLOGGED`, or the other way round, gets an `ALTER SEQUENCE ... SET LOGGED` or `SET UNLOGGED` |
+| PostgreSQL, corrected, rare | With `include_sequences = false` there is no `ALTER SEQUENCE ... OWNED BY` any more for the sequences that this leaves out |
 | PostgreSQL, corrected, rare | A `NATURAL` join without a common column is written with `ON (true)`, as after a load |
 | PostgreSQL, corrected, rare | The index of an `EXCLUDE` constraint with a statistics target gets an `ALTER INDEX ... SET STATISTICS` |
 | PostgreSQL, corrected, rare | A domain without a default, over a domain that has one, gets an `ALTER DOMAIN ... DROP DEFAULT`. Before, it had that default after a load, so compare a database loaded from an older dump with production |

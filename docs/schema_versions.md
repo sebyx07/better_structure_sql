@@ -113,7 +113,11 @@ Restore **replaces** the schema of the current database with the stored version:
 
 1. Check the stored text against its hash and, for a multi-file version, its ZIP against the text. If either is damaged, or a multi-file version has no ZIP, it stops here, and nothing was changed. The same goes for a multi-file version of 0.3.1 or earlier in which a file does not end its last statement with `;`: its text does not tell where that file ended, so nothing can confirm the ZIP. The message says how to use the text instead.
 
-   It also stops here, with nothing changed, when the version cannot be loaded: it is cut off, has `COPY ... FROM stdin`, conflict markers or no statement, is a dump of another kind of database, needs an extension the server does not have, or the server would not create the database again.
+   It also stops here, with nothing changed, when the version cannot be loaded: it is cut off, has `COPY ... FROM stdin`, conflict markers, a table created twice with other contents or no statement, is a dump of another kind of database, or the server would not create the database again.
+
+   On PostgreSQL and SQLite the version is then loaded into a temporary database, `<name>_restore_<random>` (on SQLite a temporary file), which is dropped again, also after Ctrl-C. A version that does not load is refused with the server's error, and nothing was changed. **There is no trial**, and a line on stderr says so, when the version has a statement that reaches out of its database (roles, databases, tablespaces, subscriptions, foreign servers, `dblink`, `pg_cron`, `ALTER SYSTEM`; on SQLite `ATTACH` and `VACUUM INTO`), or when a `pg_hba.conf` or a pooler does not let the role reach a second database. [What to do then](troubleshooting.md#a-schema-version-could-not-be-tried-out-in-a-temporary-database-first).
+
+   On MySQL and MariaDB there is never a trial: a statement can name any database there, and events run at once, so it could change the real one. What only the server finds, such as a missing privilege, it finds after the purge.
 
    `SchemaVersions.restore` also refuses to run in an open transaction: it reconnects, which would roll that back.
 2. Purge the database (on PostgreSQL the role needs `CREATEDB`, on MySQL and MariaDB the account needs `CREATE`; both are checked first): every table and all data are dropped, the `better_structure_sql_schema_versions` table and its stored versions included.
@@ -125,7 +129,9 @@ Safeguards:
 - Without `CONFIRM=1` the task aborts with a message naming the database and changes nothing.
 - Rails' protected-environment check runs first (`db:check_protected_environments`): a production database is refused unless `DISABLE_DATABASE_ENVIRONMENT_CHECK=1` is set.
 
-There is no rollback: some mistakes only the server finds, after the purge. The message then names the command that loads the application's schema, and where in the temporary directory the version is kept, as a file or a directory, with the call that loads it once you have corrected it. Copy it before a container is removed. Back up data you need, and download the versions you want to keep (web UI or `SchemaVersion#content`) before restoring. The schema file or directory on disk is not touched; dump afterwards if it should match.
+There is no rollback once the database is dropped. A load can still fail then when the version was not tried out: always on MySQL and MariaDB, elsewhere when the line on stderr said so. The message then names the command that loads the application's schema, and where in the temporary directory the version is kept, as a file or a directory, with the call that loads it once you have corrected it. The same message comes when you stop the restore with Ctrl-C or by closing the terminal after the purge; it is in the Rails log too. Copy the version before a container is removed.
+
+Back up data you need, and download the versions you want to keep (web UI or `SchemaVersion#content`) before restoring. The schema file or directory on disk is not touched; dump afterwards if it should match.
 
 It works for `sql` and `rb` versions on every supported database.
 
@@ -148,7 +154,7 @@ It works for `sql` and `rb` versions on every supported database.
 | `hash_exists?(hash)` | Boolean |
 | `find_by_hash(hash)` | Newest `SchemaVersion` with that hash, or `nil` |
 | `cleanup!(config: BetterStructureSql.configuration)` | Number of versions deleted |
-| `restore(version, db_config: ActiveRecord::Base.connection_db_config)` | Nothing. Purges the database, loads the version, records the environment and `schema_sha1`. No confirmation and no protected-environment check: those belong to the rake task |
+| `restore(version, db_config: ActiveRecord::Base.connection_db_config)` | Nothing. Checks the version (on PostgreSQL and SQLite in a temporary database), purges the database, loads the version, records the environment and `schema_sha1`. No confirmation and no protected-environment check: those belong to the rake task |
 
 Query methods return `nil`, `[]`, `0` or `false` when the table does not exist; `store` and `store_current` raise. For a table that 0.1.0 created, which has no `content_hash`, all of them raise `SchemaVersionError` with the migration to run.
 

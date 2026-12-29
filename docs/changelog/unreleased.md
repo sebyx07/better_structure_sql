@@ -8,7 +8,7 @@
 - `db:schema:doctor` reports an error when the account may not read `schema_migrations`, and names the `GRANT`. A dump with such an account fails
 
 ## Changed
-- **BREAKING**: PostgreSQL, once: an ordinary auto-increment key is written as `"id" bigserial` inside `CREATE TABLE`, without `CREATE SEQUENCE`, `nextval` and `OWNED BY`. It creates the same database. `Introspection.fetch_sequences` no longer lists these sequences, and their columns in `fetch_tables` have `:serial`
+- **BREAKING**: PostgreSQL, once: an ordinary auto-increment key is written as `"id" bigserial` inside `CREATE TABLE`, without `CREATE SEQUENCE`, `nextval` and `OWNED BY`. It creates the same database. What else uses the sequence is created after the table. `Introspection.fetch_sequences` no longer lists these sequences, and their columns in `fetch_tables` have `:serial`
 - **BREAKING**: a directory in `:chunked` has all versions of `schema_migrations` in one `INSERT` in one file. They were split by `max_lines_per_file`. In `:per_object` that file is `20_migrations/schema_migrations.sql`, it was `000001.sql`
 - **BREAKING**: MySQL and MariaDB, once: indexes and foreign keys stand inside `CREATE TABLE`, and every dump starts with `SET foreign_key_checks = 0`. Loads are faster, because the server no longer rebuilds a table for each key. The directories `06_indexes` and `07_foreign_keys` go away
 - MySQL and MariaDB: a foreign key to a table that does not exist, or that does not fit its table, no longer stops a load where the server accepts it, as with files of `mysqldump`. The load names such keys with file and line, in the log and on stderr
@@ -33,8 +33,9 @@
 - PostgreSQL: a dump right after a load is faster in large schemas, about 6 instead of 9 seconds with 3,000 tables
 
 ## Fixed
-- `db:schema:restore` dropped the database before it found that the version could not be loaded. It checks first now, also versions that earlier releases stored, and leaves the database as it is. It also checks for missing extensions, and that the server would create the database again, on MySQL and MariaDB too
-- When a restore fails after the database was dropped, the message says so and names the command that loads the schema of the application, and the version is kept in a file
+- `db:schema:restore` checks a version before it drops the database, also versions that earlier releases stored, and leaves the database as it is when it refuses one. On PostgreSQL and SQLite it loads the version into a temporary database first, so a restore takes about twice as long; a line on stderr says when that is not possible. On MySQL and MariaDB there is no such trial, and some mistakes only the server finds, after the database was dropped
+- When a restore fails or is stopped (Ctrl-C, SIGTERM, a closed terminal, `exit` in a `schema.rb`) after the database was dropped, the message says so, names the command that loads the schema of the application, and says in which file the version is kept
+- `db:schema:restore` refuses a SQLite database that is given as a `file:` URI. It left the old tables in place
 - `db:schema:store` could delete the last good version in favour of one that cannot be restored
 - PostgreSQL: a load reported success and created nothing when a file had `COPY ... FROM stdin`, which only psql can run, or the line ends of old Macs. The first is refused with file and line, the second loads
 - PostgreSQL: files with a byte order mark, with the `\restrict` lines of newer `pg_dump` versions, or with an `E'...'` string continued on the next line load
@@ -42,6 +43,7 @@
 - MySQL and MariaDB: a file with routines, triggers or events was split in the wrong place, and did not load, when a body had a `REPEAT` block that starts with a parenthesis, `SUBSTRING(... FOR n) IN (...)`, a column named `begin`, `end` or `handler`, a name such as `endémique`, `END # comment`, or was written in JavaScript
 - SQLite, MySQL and MariaDB: dumps no longer contain the comments that Rails' query log tags leave in stored statements, such as `/*application='Blog'*/`. A new Rails application has the tags in development only, so its dump differed from one made in CI. Existing dumps lose them once
 - Merge driver, PostgreSQL: two branches that each add a unique key over the same columns under another name are a conflict. They merged before, and a load of the result kept only one of the keys
+- Merge driver, PostgreSQL: a merge could put a table before the one whose `IDENTITY` column owns the sequence it uses, and the result did not load. This is a conflict now
 - Web UI: SQL with invisible characters that reorder a line (bidirectional controls) carries a warning, and a name with them no longer reorders the text after it
 - Web UI: ages and numbers are in English like the rest of the page, whatever the locale of the application
 - Web UI: a link under "Check these first" opens the change it leads to
@@ -87,8 +89,12 @@
 - PostgreSQL: a load looks for existing tables in the schema that the file creates them in, not in the `schema_search_path` of the connection. It also refuses when a sequence, an index or a type has the name of a table
 - MySQL, MariaDB and SQLite: a file with the line ends of old Macs is refused. It loaded nothing and reported success
 - MySQL and MariaDB: an error about a foreign key names file, line and statement
+- A load refuses files that create a table twice with different columns. The server skipped the second one without an error
+- MySQL and MariaDB: a load names foreign keys to missing tables also when `foreign_key_checks` is off through `database.yml`
+- MySQL and MariaDB: routines with an alias named `end` in a subquery of a `CASE` are no longer cut in two
 - With several databases, the message about existing tables names the one to drop. The command it gave would have dropped all of them
 - PostgreSQL: a dump no longer changes with objects it does not contain. A temporary table, a foreign table or a table of another schema that inherits from a dumped one moved its `NOT VALID` constraints, and a foreign partition could change the order of tables and functions
+- PostgreSQL: with `include_sequences = false` a dump no longer has `ALTER SEQUENCE ... OWNED BY` for sequences it leaves out
 - PostgreSQL: a dump no longer fails with `cache lookup failed for relation` when another session drops a temporary table while it runs
 - PostgreSQL: the statistics targets of the index of an `EXCLUDE` constraint are dumped
 - PostgreSQL: a domain without a default no longer gets, after a load, the default that its base domain got later

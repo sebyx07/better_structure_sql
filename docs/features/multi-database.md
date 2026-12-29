@@ -59,7 +59,9 @@ A key is written as `bigserial`, `serial` or `smallserial` when its sequence is 
 - the sequence has another name, also after `ALTER TABLE ... RENAME` in plain SQL. `rename_table` of Rails renames the sequence too
 - it has another start, increment, limit, cache or type than PostgreSQL gives it, or `CYCLE`
 - the column does not own it, or allows `NULL`
-- something else in the dump uses it and could be created before the table, such as the default of another column, a check, a view or a function. Policies, triggers, rules and indexes do not count, nor do defaults in partitions and inheritance children of the table, nor anything a dump does not contain: temporary tables, other schemas, foreign tables
+- the table needs something that uses the sequence: a default calling a function that reads it, a column with the row type of a view on it, or two tables that use each other's sequences
+
+Anything else that uses the sequence, such as a view or the default of another table, is created after the table with the key.
 
 ### Row level security and roles
 
