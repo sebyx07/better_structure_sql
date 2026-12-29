@@ -85,9 +85,22 @@ RSpec.describe BetterStructureSql::SchemaMerge do
     end
   end
 
-  # Both branches dropped one object: no database runs the second DROP
+  # Both branches dropped one object, under whatever name: no database runs the second DROP
   def dropped_by_both?(ours, theirs)
-    [ours, theirs].map { |branch| branch.changes.grep(/\bDROP\b/).flat_map { |sql| sql.scan(/"[^"]+"|\w+/) - %w[DROP TABLE ALTER INDEX COLUMN CASCADE] } }.reduce(:&).any?
+    [ours, theirs].map { |branch| dropped_names(branch.changes) }.reduce(:&).any?
+  end
+
+  # The names that what a branch dropped had before the branch
+  def dropped_names(changes)
+    first_names = Hash.new { |_, name| name }
+    changes.flat_map do |sql|
+      names = sql.scan(/"[^"]+"|\w+/).map { |name| name.delete('"') }
+      if sql.match?(/\bRENAME (?:(?:COLUMN|CONSTRAINT) \S+ )?TO\b/)
+        # ALTER TABLE a RENAME COLUMN b TO c, ALTER TRIGGER a ON b RENAME TO c
+        first_names[names.last] = first_names[names[sql.include?(' RENAME TO ') ? 2 : -3]]
+      end
+      sql.match?(/\bDROP\b/) ? (names - %w[DROP TABLE ALTER INDEX COLUMN CASCADE]).map { |name| first_names[name] } : []
+    end
   end
 
   def wrong_merge(base, ours, theirs)
