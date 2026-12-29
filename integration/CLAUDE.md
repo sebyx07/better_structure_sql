@@ -25,6 +25,6 @@ A minimal Rails app that uses the gem from the checkout (`gem 'better_structure_
   `DB_TEST_NAME`. Gem options from env in `config/initializers/better_structure_sql.rb`
   (`MULTI_FILE_SCHEMA`, `SCHEMA_OUTPUT_PATH`, `INCLUDE_*`, `REPLACE_DEFAULT_*`). An exported `DATABASE_URL`
   replaces the development database, also for `db:drop`: unset it before running a task here.
-- `db/schema/` is gem output, committed as an example: regenerate it with a dump, never edit it by hand.
+- `db/schema/` is gem output, committed as an example of `file_layout = :per_object`: regenerate it with a dump, never edit it by hand.
 - A schema feature added here also belongs in the root round-trip fixture directory
   (`spec/fixtures/postgresql_round_trip/`).

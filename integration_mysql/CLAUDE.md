@@ -24,5 +24,5 @@ and load a MySQL or MariaDB schema through `mysql2` or `trilogy` (`DB_ADAPTER`).
 ## Rules
 
 - View, routine, trigger and event definitions come from `SHOW CREATE ...`; the object list from
-  `information_schema`. Foreign keys are a separate section, as on PostgreSQL.
+  `information_schema`. Keys and foreign keys stand inside `CREATE TABLE`.
 - `db/schema/` is gem output, never edited by hand.
