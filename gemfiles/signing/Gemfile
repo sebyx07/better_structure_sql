@@ -1,0 +1,6 @@
+# frozen_string_literal: true
+
+# What signs a release (release.yml, job `sign`), locked with checksums
+source 'https://rubygems.org'
+
+gem 'sigstore-cli'

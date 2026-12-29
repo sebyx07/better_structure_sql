@@ -2,8 +2,9 @@ PATH
   remote: ..
   specs:
     better_structure_sql (0.4.0)
-      pg (>= 1.0)
-      rails (>= 7.1)
+      actionpack (>= 7.1)
+      activerecord (>= 7.1)
+      railties (>= 7.1)
       rubyzip (>= 2.1.0)
 
 GEM

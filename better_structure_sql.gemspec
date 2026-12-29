@@ -8,12 +8,12 @@ Gem::Specification.new do |spec|
   spec.authors = ['sebyx07']
   spec.email = ['sebyx07.pro@gmail.com']
 
-  spec.summary = 'Clean database schema dumps for Rails (PostgreSQL, MySQL, SQLite) without external tool dependencies'
+  spec.summary = 'Deterministic structure.sql dumps for Rails on PostgreSQL, MySQL, MariaDB and SQLite, in pure Ruby'
   spec.description = <<~DESC
-    Pure Ruby database schema dumper for Rails applications supporting PostgreSQL, MySQL, and SQLite.
-    Generates clean, deterministic structure.sql files without pg_dump/mysqldump/sqlite3 CLI dependencies.
-    Supports both single-file and multi-file output for massive schemas with tens of thousands
-    of database objects. Includes schema versioning with ZIP storage and web UI for browsing versions.
+    Dumps and loads the database schema of a Rails application over the connection it already has,
+    without pg_dump, mysqldump or sqlite3. The same schema gives the same bytes on every machine.
+    Writes one file, or a directory with a file per object. Can store versions of the schema in the
+    database and show them in a web UI.
   DESC
   spec.homepage = 'https://sebyx07.github.io/better_structure_sql/'
   spec.license = 'MIT'
@@ -21,21 +21,24 @@ Gem::Specification.new do |spec|
 
   spec.metadata['homepage_uri'] = spec.homepage
   spec.metadata['source_code_uri'] = 'https://github.com/sebyx07/better_structure_sql'
-  spec.metadata['documentation_uri'] = 'https://rubydoc.info/gems/better_structure_sql'
+  spec.metadata['documentation_uri'] = "#{spec.homepage}getting-started/"
   spec.metadata['changelog_uri'] = 'https://github.com/sebyx07/better_structure_sql/blob/main/CHANGELOG.md'
   spec.metadata['bug_tracker_uri'] = 'https://github.com/sebyx07/better_structure_sql/issues'
   spec.metadata['rubygems_mfa_required'] = 'true'
 
   # config/database.yml is the spec suite's and CLAUDE.md files are for the repository's agents
-  shipped = ['lib/**/*', 'app/**/*', 'exe/*', 'config/routes.rb', 'LICENSE', 'README.md', 'CHANGELOG.md']
+  shipped = ['lib/**/*', 'app/**/*', 'exe/*', 'config/routes.rb', 'LICENSE', 'README.md', 'CHANGELOG.md', 'docs/changelog/*.md']
+  internal = %w[CLAUDE.md unreleased.md]
   spec.files = Dir[*shipped, base: __dir__].reject do |file|
-    File.directory?(File.join(__dir__, file)) || File.basename(file) == 'CLAUDE.md'
+    File.directory?(File.join(__dir__, file)) || internal.include?(File.basename(file))
   end
   spec.bindir = 'exe'
   spec.executables = ['better_structure_sql']
   spec.require_paths = ['lib']
 
-  spec.add_dependency 'pg', '>= 1.0'
-  spec.add_dependency 'rails', '>= 7.1'
+  # The parts of Rails the gem uses. The database driver is the application's: see Adapters::Registry
+  spec.add_dependency 'actionpack', '>= 7.1'
+  spec.add_dependency 'activerecord', '>= 7.1'
+  spec.add_dependency 'railties', '>= 7.1'
   spec.add_dependency 'rubyzip', '>= 2.1.0'
 end
