@@ -10,7 +10,7 @@ argument-hint: <what you want built or fixed, or a docs/plans/… dir>
 ## Request
 $ARGUMENTS
 
-**Read autonomy from the prompt.** "Just ship it" → run start to finish, decide everything, surface decisions in the PR body. A tentative ask → clarify what is genuinely ambiguous and stop before merge. Always stop for a real blocker: a breaking change to dump output or the public API, anything touching published releases.
+**Read autonomy from the prompt.** "Just ship it" → run start to finish, decide everything, surface decisions in the PR body. A tentative ask → clarify what is genuinely ambiguous and stop before merge. Always stop for a real blocker: a change that `docs/versioning.md` calls major, anything touching published releases.
 
 ## Steps
 
@@ -26,7 +26,7 @@ $ARGUMENTS
    - exit 75 → the environment is missing, not the change: `bin/setup`, then rerun
    - red is not a pull request: fix the cause, never silence a cop or skip a spec.
    Then a fresh-context pass over `git diff main...`: delete debug output, specs of framework behaviour, checks for impossible cases; rerun the gate.
-7. **Changelog.** User-visible change → one line under `## [Unreleased]` in `CHANGELOG.md`. Never bump `lib/better_structure_sql/version.rb` here.
+7. **Changelog.** User-visible change → one line in `docs/changelog/unreleased.md`. Never bump `lib/better_structure_sql/version.rb` here.
 8. **One PR in flight.** `git add <named paths>` (never `-A`), read `git status --short`, commit, `git push -u origin HEAD`, `gh pr create`. Watch it: `gh pr checks --watch`. Red CI → `gh run view --log-failed`, fix, push. Merge with `gh pr merge --squash --delete-branch`, then `git checkout main && git pull` and confirm `gh run list --branch main --limit 1` is green before starting anything else.
 9. **Close.** Re-check the original symptom on `main`. Update the plan's `status.yml` (`evidence`, `works`, `status`), close issues the PR did not auto-close.
 
@@ -45,7 +45,7 @@ Restate these to every agent you spawn:
 - **Evidence first, diagnosis second.** A hypothesis in a brief is labelled unverified; the agent may drop any premise the code contradicts and must say so.
 - **Never "ask me".** A subagent cannot reach the user: decide and flag the assumption, or stop and report with evidence.
 
-The coordinator runs the repo-wide `bin/check` once, at the end, and dispatches every slice it names. Shared files (`lib/better_structure_sql.rb`, `section_builder.rb`, `section.rb`, `base_adapter.rb`, `configuration.rb`, `CHANGELOG.md`, `README.md`) are a choke point: one owner, or edited last by the coordinator.
+The coordinator runs the repo-wide `bin/check` once, at the end, and dispatches every slice it names. Shared files (`lib/better_structure_sql.rb`, `section_builder.rb`, `section.rb`, `base_adapter.rb`, `configuration.rb`, `docs/changelog/unreleased.md`, `README.md`) are a choke point: one owner, or edited last by the coordinator.
 
 **Cap a PR at ~110 changed files.** Past that, split along the slice boundaries even if one PR was asked for, and say why. Merge queue depth is 1 in every mode.
 

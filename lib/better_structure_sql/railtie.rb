@@ -63,12 +63,12 @@ module BetterStructureSql
     module DatabaseTasksPathExtension
       # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database configuration
       # @param format [Symbol, String, nil] Schema format (:sql or :ruby), nil for the database's default
-      # @return [Pathname, String, nil] output_path for the primary database's SQL schema, else the path Rails derives
+      # @return [String, nil] output_path for the primary database's SQL schema, else the path Rails derives
       def schema_dump_path(db_config, format = nil)
         format = requested_schema_format(db_config, format)
         path = super
         return path if path.nil? || format != :sql || ENV['SCHEMA']
-        return Rails.root.join(BetterStructureSql.configuration.output_path) if db_config.primary?
+        return Rails.root.join(BetterStructureSql.configuration.output_path).to_s if db_config.primary?
         return path if ENV['SCHEMA_FORMAT'] || db_config.configuration_hash.key?(:schema_format) || File.exist?(path)
 
         ruby_path = super(db_config, :ruby)

@@ -38,6 +38,20 @@ RSpec.describe BetterStructureSql::SqlLexer do
         expect(split("SELECT 1;\n/* a; b\n", dialect)).to eq(['SELECT 1;', '/* a; b'])
       end
 
+      it 'tells what the text ends inside of: the file may be cut off' do
+        texts = ['SELECT 1; /* a', "SELECT 1; SELECT 'it''s;", 'SELECT 1 AS "a', "SELECT 1 /* a; 'b' */ + /* c", "SELECT 'a'; -- it's", 'SELECT 1;', '']
+        lexers = texts.map { |sql| described_class.new(sql, dialect:).tap(&:statements) }
+
+        expect(lexers.map(&:unclosed)).to eq(['/*', "'", '"', '/*', nil, nil, nil])
+      end
+
+      it 'skips a byte order mark' do
+        lexer = described_class.new("\uFEFFSELECT 1;\n\uFEFF-- a file joined to it\nSELECT 2;", dialect:)
+
+        expect(lexer.statements.map(&:to_h)).to eq([{ text: 'SELECT 1;', line: 1 }, { text: 'SELECT 2;', line: 3 }])
+        expect(lexer.fragments.map(&:first)).to eq(["\uFEFF", "\n\uFEFF-- a file joined to it\n", ''])
+      end
+
       it 'keeps a last statement that has no ";"' do
         expect(split("SELECT 1;\nSELECT 2 \n\n", dialect)).to eq(['SELECT 1;', 'SELECT 2'])
         expect(split("SELECT 1; SELECT 'open; \n", dialect)).to eq(['SELECT 1;', "SELECT 'open;"])
@@ -67,7 +81,7 @@ RSpec.describe BetterStructureSql::SqlLexer do
     path = File.expand_path('../../lib/better_structure_sql/sql_lexer.rb', __dir__)
     script = <<~RUBY
       %i[postgresql mysql sqlite].each do |dialect|
-        sql = %q(SET sql_mode = 'ANSI_QUOTES'; /* a */ CREATE TRIGGER t BEGIN SELECT "b;", 'c;'; END; SELECT 1)
+        sql = %q(SET sql_mode = 'ANSI_QUOTES'; /* a */ CREATE TRIGGER t AFTER INSERT ON a FOR EACH ROW BEGIN SELECT "b;", 'c;'; END; SELECT 1)
         print BetterStructureSql::SqlLexer.new(sql, dialect: dialect).statements.size
       end
     RUBY
@@ -117,6 +131,33 @@ RSpec.describe BetterStructureSql::SqlLexer do
       )
     end
 
+    it 'reads an E string on after a line break, which still has backslash escapes there' do
+      expect_whole(
+        :postgresql,
+        "SELECT E'a'\n'it\\'s;', 1;",
+        "SELECT E'a' -- it's\r\n -- one string;\n \t'it\\'s;'\n'\\';', 1;",
+        "SELECT 'a'\n'\\', 'x;';",
+        "SELECT E'a\\\\' '\\', 'x;';"
+      )
+    end
+
+    it 'ends a line comment at a carriage return, as the server does: the statement after it would be lost' do
+      sql = "-- Tables\rCREATE TABLE a (id int -- it's\r);\r-- f\rCREATE -- b\rFUNCTION f() RETURNS int LANGUAGE sql BEGIN -- c;\r ATOMIC SELECT 1; END;\r"
+
+      expect(split(sql, :postgresql)).to eq(
+        ["CREATE TABLE a (id int -- it's\r);", "CREATE -- b\rFUNCTION f() RETURNS int LANGUAGE sql BEGIN -- c;\r ATOMIC SELECT 1; END;"]
+      )
+      expect(%i[mysql sqlite].map { |dialect| split("-- a\rSELECT 1;\nSELECT 2;", dialect) }).to eq([['SELECT 2;'], ['SELECT 2;']])
+    end
+
+    it 'skips the lines with which pg_dump protects psql, and no other command of psql' do
+      sql = "--\n-- PostgreSQL database dump\n--\n\n\\restrict a;'b\n\nSELECT 1;\n\n\\unrestrict a;'b\n\n"
+
+      expect(split(sql, :postgresql)).to eq(['SELECT 1;'])
+      expect(split("\\restricted a\nSELECT 1;", :postgresql)).to eq(["\\restricted a\nSELECT 1;"])
+      expect(split("\\restrict a\nSELECT 1;", :sqlite)).to eq(["\\restrict a\nSELECT 1;"])
+    end
+
     it 'nests block comments' do
       expect_whole(:postgresql, 'SELECT /* a /* b; */ c; */ 1;')
     end
@@ -160,6 +201,29 @@ RSpec.describe BetterStructureSql::SqlLexer do
     end
   end
 
+  it 'does not find a keyword in a name with characters outside ASCII' do
+    case_expression = 'CASE WHEN endémique = 1 THEN écase ELSE débegin END'
+
+    expect_whole(:sqlite, "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT #{case_expression}; SELECT 2; END;")
+    expect_whole(:mysql, "CREATE TRIGGER t AFTER INSERT ON a FOR EACH ROW BEGIN SET @a = #{case_expression}; SET @b = 1; END;")
+    expect_whole(:postgresql, "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT #{case_expression} FROM a; SELECT 2; END;")
+  end
+
+  it 'tells where strings, quoted names, comments and dollar-quoted bodies stand' do
+    quoted = ->(sql, dialect) { described_class.new(sql, dialect:).quoted.map { |range| sql.b[range].force_encoding('UTF-8') } }
+
+    expect(quoted.call(%(SELECT 'é;', "b", 1 -- c\n, E'\\'' /* d */;\n/* e */ DO $x$ 'f' $x$;), :postgresql)).to eq(["'é;'", '"b"', '-- c', "'\\''", '/* d */', '/* e */', "$x$ 'f' $x$"])
+    expect(quoted.call("CREATE PROCEDURE p() BEGIN SELECT 'a', `p` # b\n; END; SELECT 'cut", :mysql)).to eq(["'a'", '`p`', '# b', "'cut"])
+    expect(quoted.call('SELECT [a], 1', :sqlite)).to eq(['[a]'])
+  end
+
+  it 'tells which quote of one dialect only is left open' do
+    texts = { postgresql: ['SELECT $a$ $$ $b$', 'SELECT /* a /* b */ c'], mysql: ['SELECT `a', '/*!50003 SELECT 1', "/*!50003 SELECT '*/"], sqlite: ['SELECT [a', 'SELECT `a``'] }
+    unclosed = texts.to_h { |dialect, sqls| [dialect, sqls.map { |sql| described_class.new(sql, dialect:).tap(&:statements).unclosed }] }
+
+    expect(unclosed).to eq(postgresql: ['$a$', '/*'], mysql: ['`', '/*', '/*'], sqlite: ['[', '`'])
+  end
+
   describe 'MySQL' do
     it 'applies backslash escapes in both kinds of strings, not in backticks' do
       expect_whole(:mysql, "SELECT 'it\\'s;', \"a\\\";\", 'x\\\\';", 'SELECT `a\\` AS `b``;`;')
@@ -197,7 +261,8 @@ RSpec.describe BetterStructureSql::SqlLexer do
         SQL
         "CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN SET NEW.a = 'x;'; END;",
         'CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO BEGIN DELETE FROM a; DELETE FROM b; END;',
-        'CREATE PROCEDURE q() BEGIN WHILE x DO SET x = 0; END /* of the loop */ WHILE; SELECT 1; END;'
+        'CREATE PROCEDURE q() BEGIN WHILE x DO SET x = 0; END /* of the loop */ WHILE; SELECT 1; END;',
+        "CREATE # a;\nPROCEDURE q() BEGIN IF x THEN SELECT 1; END # it's\n IF; SELECT 1; END;"
       )
     end
 
@@ -221,6 +286,52 @@ RSpec.describe BetterStructureSql::SqlLexer do
       end
     end
 
+    it 'takes REPEAT with a parenthesis for the block where a statement starts' do
+      block = 'REPEAT (SELECT 1); SET a = 0; UNTIL a = 0 END REPEAT'
+
+      expect_whole(
+        :mysql,
+        "CREATE PROCEDURE p(a int) #{block};",
+        "CREATE PROCEDURE p(a int) l: #{block} l;",
+        "CREATE PROCEDURE p(a int) BEGIN #{block}; l: #{block} l; SELECT 2; END;",
+        "CREATE PROCEDURE `repeat`(a int)\n    READS SQL DATA\n    SQL SECURITY INVOKER\n    COMMENT 'SET ; it''s'\n-- why;\n#{block};",
+        'CREATE PROCEDURE p() REPEAT/* ; */((SELECT 1) UNION (SELECT 2)); UNTIL 1 END REPEAT;',
+        "CREATE PROCEDURE p(a int) IF a THEN #{block}; ELSE #{block}; END IF;",
+        "CREATE PROCEDURE p(a int) CASE a WHEN 1 THEN #{block}; ELSE #{block}; END CASE;",
+        "CREATE PROCEDURE p(a int) WHILE a DO #{block}; END WHILE;",
+        "CREATE PROCEDURE p(a int) REPEAT #{block}; UNTIL 1 END REPEAT;",
+        "CREATE PROCEDURE p(a int) BEGIN DECLARE EXIT HANDLER FOR SQLSTATE VALUE '23000', NOT FOUND, 1051 #{block}; SELECT 1; END;",
+        "CREATE TRIGGER t BEFORE INSERT ON b FOR EACH ROW FOLLOWS `t 0` #{block};",
+        "CREATE EVENT e ON SCHEDULE EVERY 1 DAY COMMENT 'DO' DO #{block};",
+        "CREATE FUNCTION f(a int) RETURNS set('a','b') CHARACTER SET utf8mb4 DETERMINISTIC REPEAT (SELECT 1 INTO @a); RETURN 'a'; UNTIL 1 END REPEAT;"
+      )
+    end
+
+    it 'takes it for the function elsewhere' do
+      choice = "CASE WHEN a THEN REPEAT('a', 2) ELSE REPEAT('b', 2) END"
+      [
+        "SELECT REPEAT('a', 2), REPEAT ('b', 2)", "SET @a = REPEAT('a', 2)", "CALL q(REPEAT(REPEAT('a', 2), 2))", 'SET @a = REPEAT((SELECT 1), 2)',
+        "DO REPEAT('a', 2)", "WHILE a DO DO REPEAT('a', 2); END WHILE", "SELECT #{choice}", "SET @a = #{choice}", "EXECUTE IMMEDIATE REPEAT(' SELECT 1', 1)",
+        "UPDATE b SET c = 1 WHERE a AND REPEAT('a', 1) = 'a'", "CASE WHEN REPEAT('a', 1) = 'a' THEN SELECT REPEAT('a', 1); END CASE",
+        "REPEAT SELECT 1; UNTIL REPEAT('a', 1) = 'a' END REPEAT"
+      ].each do |body|
+        expect_whole(:mysql, "CREATE PROCEDURE p(a int) #{body};", "CREATE PROCEDURE p(a int) BEGIN #{body}; SELECT 1; END;")
+      end
+      expect_whole(:mysql, "CREATE FUNCTION f(a int) RETURNS text RETURN #{choice};", "CREATE TRIGGER t BEFORE INSERT ON b FOR EACH ROW SET NEW.c = REPEAT('a', 3);")
+    end
+
+    it 'takes FOR ... IN for a loop only where a statement starts' do
+      expect_whole(
+        :mysql,
+        "CREATE PROCEDURE p(a int) SELECT SUBSTRING('abc' FROM 1 FOR 2) IN ('a', 'b');",
+        "CREATE PROCEDURE p(a int) BEGIN IF SUBSTRING('abc' FROM 1 FOR a) IN ('a', 'b') THEN SELECT 1; END IF; SELECT 2; END;",
+        'CREATE PROCEDURE p() BEGIN IF NEXT VALUE FOR s IN (1, 2) THEN SELECT 1; END IF; SELECT 2; END;',
+        'CREATE PROCEDURE p() FOR i /* ; */ IN 1..3 DO SELECT i; SELECT 2; END FOR;',
+        'CREATE PROCEDURE p() BEGIN FOR `my i` IN REVERSE 1..3 DO SELECT 1; SELECT 2; END FOR; SELECT 3; END;',
+        'CREATE PROCEDURE p() l: FOR r IN (SELECT 1 AS a) DO REPEAT (SELECT r.a); UNTIL 1 END REPEAT; END FOR l;'
+      )
+    end
+
     it 'ends a single-statement body at its ";"' do
       expect_whole(
         :mysql,
@@ -241,12 +352,33 @@ RSpec.describe BetterStructureSql::SqlLexer do
             SELECT s.begin, s.end, @end FROM shifts s ORDER BY end;
           END;
         SQL
+        'CREATE PROCEDURE p() BEGIN CASE WHEN x > CASE WHEN y THEN 1 END THEN SELECT start, end FROM shifts; END CASE; SELECT 1; END;',
+        'CREATE PROCEDURE p() BEGIN SELECT CASE WHEN x THEN CASE y WHEN 1 THEN 2 END ELSE CASE WHEN z THEN 3 END END, end FROM shifts; SELECT 1; END;',
         'CREATE PROCEDURE p() SELECT begin FROM shifts;',
         'CREATE FUNCTION f(begin int) RETURNS int DETERMINISTIC RETURN begin + 1;',
         'CREATE FUNCTION f(begin int) RETURNS int DETERMINISTIC RETURN 1 + begin IS NULL;',
         'CREATE PROCEDURE p() SELECT begin - 1 FROM shifts;',
         'CREATE PROCEDURE p(a int DEFAULT (SELECT 1)) BEGIN SELECT a; END;',
         'CREATE FUNCTION f(begin int) RETURNS int BEGIN DECLARE EXIT HANDLER FOR NOT FOUND RETURN begin + 1; RETURN begin + 2; END;'
+      )
+    end
+
+    it 'does not take them, or one named handler, for keywords where the body is a single statement or a CASE decides' do
+      expect_whole(
+        :mysql,
+        'CREATE PROCEDURE begin(begin int) SET @x = begin + 1;',
+        'CREATE PROCEDURE p() DELETE FROM shifts WHERE begin IS NULL ORDER BY begin DESC LIMIT 1;',
+        'CREATE PROCEDURE p(a int) IF a THEN DELETE FROM shifts WHERE begin IS NULL; END IF;',
+        'CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO DELETE FROM shifts WHERE begin BETWEEN 1 AND 2;',
+        'CREATE TRIGGER t BEFORE INSERT ON begin FOR EACH ROW UPDATE shifts SET a = 1 WHERE begin AND a;',
+        'CREATE PROCEDURE p() BEGIN DECLARE EXIT HANDLER FOR NOT FOUND DELETE FROM shifts WHERE begin IS NULL; SELECT 1; END;',
+        'CREATE PROCEDURE p() BEGIN SELECT a FROM shifts ORDER BY end FOR UPDATE; SELECT 1; END;',
+        'CREATE PROCEDURE p() BEGIN SELECT CASE WHEN end THEN end ELSE end END FROM shifts; SELECT 1; END;',
+        'CREATE PROCEDURE p() BEGIN SELECT handler, begin FROM shifts; SELECT 1; END;',
+        'CREATE PROCEDURE p(end int) CASE (SELECT CASE 1 WHEN 1 THEN end WHEN 3 THEN 2 END) WHEN 1 THEN BEGIN SELECT 1; END; END CASE;',
+        'CREATE PROCEDURE p(a int) CASE CASE a WHEN 1 THEN (SELECT 1 AS end LIMIT 1) WHEN (SELECT 2 end) THEN 3 END WHEN 1 THEN BEGIN SELECT 1; END; END CASE;',
+        'CREATE PROCEDURE p(end int) CASE CASE 1 WHEN end - end THEN 1 + end WHEN 3 THEN 2 ELSE end END WHEN 1 THEN BEGIN SELECT 1; END; END CASE;',
+        "CREATE PROCEDURE p(a int) CASE CASE a WHEN 1 THEN 2 /* > */ END WHEN 1 THEN BEGIN SELECT 1; -- >\nEND; END CASE;"
       )
     end
 
@@ -350,6 +482,24 @@ RSpec.describe BetterStructureSql::SqlLexer do
       expect_whole(:mysql, 'BEGIN NOT ATOMIC SELECT 1; SELECT 2; END;', 'BEGIN;', 'COMMIT;')
     end
 
+    it 'keeps the dollar-quoted body of a JavaScript routine whole, and takes $ for a part of a name elsewhere' do
+      expect_whole(
+        :mysql,
+        "CREATE FUNCTION `f`(a int) RETURNS int\n    LANGUAGE JAVASCRIPT\nAS $$return a; it's; BEGIN$$;",
+        <<~SQL.strip,
+          CREATE DEFINER=`root`@`%` PROCEDURE `p`(a int)
+              NO SQL
+              LANGUAGE JAVASCRIPT
+              COMMENT 'x;''y'
+          AS $JAVASCRIPT$ let s = "it's; $$ `x"; // end
+           return s.length; $JAVASCRIPT$;
+        SQL
+        'CREATE LIBRARY IF NOT EXISTS l LANGUAGE JAVASCRIPT AS /* c */ $js$ export function f() { return 1; } $js$;',
+        'CREATE PROCEDURE q() SELECT 1 AS $$;', 'CREATE PROCEDURE r() BEGIN SELECT a$$b AS $$ FROM $$; SELECT 2; END;', 'SELECT 1 AS $$;', 'SELECT a$$b, 2;'
+      )
+      expect(described_class.new('CREATE FUNCTION f() RETURNS int LANGUAGE JAVASCRIPT AS $$ return 1; ', dialect: :mysql).tap(&:statements).unclosed).to eq('$$')
+    end
+
     it 'obeys DELIMITER lines and ends the statements with ";"' do
       sql = <<~SQL
         SELECT 1;
@@ -402,6 +552,14 @@ RSpec.describe BetterStructureSql::SqlLexer do
       )
     end
 
+    it 'does not take a table named begin for the start of the body' do
+      expect_whole(
+        :sqlite,
+        'CREATE TRIGGER t AFTER INSERT ON begin BEGIN SELECT 1; SELECT 2; END;',
+        'CREATE TRIGGER t AFTER UPDATE OF begin, end ON begin BEGIN SELECT begin, end FROM begin; SELECT 2; END;'
+      )
+    end
+
     it 'knows [bracketed] and `backticked` identifiers' do
       expect_whole(:sqlite, "CREATE TABLE [a;'b] (`c;\"` int);")
     end
@@ -409,18 +567,27 @@ RSpec.describe BetterStructureSql::SqlLexer do
 
   # 16 times the text takes 16 times as long, or 256 times with a quadratic step (rescanning, copying the
   # rest of the text). The fastest of three runs: on a shared machine one run can take several times longer
-  it 'is linear in the size of the text' do
+  def expect_linear(dialect)
     seconds = [1, 16].map do |factor|
-      table = "CREATE TABLE \"a\" (\n  \"name\" varchar DEFAULT 'it''s' NOT NULL\n);\n\n"
-      function = "CREATE FUNCTION f() RETURNS int LANGUAGE sql\nBEGIN ATOMIC\n SELECT CASE WHEN 1 THEN 2 END;\nEND;\n\n"
-      sql = (table * 9 * 200 * factor) + (function * 200 * factor)
+      sql, count = yield factor
       Array.new(3) do
         started = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
-        expect(described_class.new(sql).statements.size).to eq(2000 * factor)
+        expect(described_class.new(sql, dialect:).statements.size).to eq(count)
         Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - started
       end.min
     end
 
     expect(seconds.last).to be < seconds.first * 100
+  end
+
+  it 'is linear in the size of the text' do
+    table = "CREATE TABLE \"a\" (\n  \"name\" varchar DEFAULT 'it''s' NOT NULL\n);\n\n"
+    function = "CREATE FUNCTION f() RETURNS int LANGUAGE sql\nBEGIN ATOMIC\n SELECT CASE WHEN 1 THEN 2 END;\nEND;\n\n"
+
+    expect_linear(:postgresql) { |factor| [(table * 9 * 200 * factor) + (function * 200 * factor), 2000 * factor] }
+  end
+
+  it 'is linear in Oracle mode, also when no later statement restores the sql_mode' do
+    expect_linear(:mysql) { |factor| ["SET sql_mode = 'ORACLE';\n#{"CREATE VIEW v AS SELECT 'a view' AS a;\n" * 400 * factor}", (400 * factor) + 1] }
   end
 end

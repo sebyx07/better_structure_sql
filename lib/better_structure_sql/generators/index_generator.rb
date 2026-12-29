@@ -27,8 +27,6 @@ module BetterStructureSql
 
       def create_statement(index)
         definition = index.fetch(:definition)
-        # MySQL has no COMMENT ON: the comment is part of the statement
-        definition = adapter.without_comments(definition) if dialect == :mysql && !config.include_comments
         definition.end_with?(';') ? definition : "#{definition};"
       end
     end

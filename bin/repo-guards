@@ -12,6 +12,8 @@
 #      ANTHROPIC_BASE_URL nor enableAllProjectMcpServers.
 #   3. Size: the root CLAUDE.md stays under 12,000 characters (the developerz.ai loader cuts
 #      the rest). Move detail into a nested CLAUDE.md; never raise the cap.
+#   4. Changelog: the pages of docs/changelog/ and the index in CHANGELOG.md name the same versions and
+#      dates, the version in version.rb has a page, and the pages work as a GitHub release too.
 #
 # Exit: 0 clean · 1 a guard failed (each failure names the file and the fix).
 set -uo pipefail
@@ -43,8 +45,9 @@ uncommented "$ci" | matches '(^|[[:space:]])bin/repo-guards[[:space:]]*$' ||
 uncommented bin/check | matches '(^|[[:space:]])bin/repo-guards[[:space:]]*$' ||
   fail "bin/check no longer runs bin/repo-guards" "Restore the 'start_step guards bin/repo-guards' lines."
 
-# Every page of the documentation that a file of spec/ names
+# Every page of the documentation that a file of spec/ names. Not a file that a spec writes elsewhere
 while read -r path; do
+  [ -f "$path" ] || continue
   [ "$(uncommented "$ci" | grep 'def in_specs:' | grep -cF "\"$path\"")" -gt 0 ] ||
     fail "a spec reads $path, and $ci skips the specs when only that changes" "Add it to in_specs in the 'changes' job."
 done < <(grep -rhoE --include='*.rb' '\b(docs|site)/[A-Za-z0-9_./-]+\.md|\bllms\.txt' spec | sort -u)
@@ -77,6 +80,32 @@ if [ -f CLAUDE.md ]; then
   [ "$chars" -lt "$CLAUDE_MD_MAX_CHARS" ] ||
     fail "CLAUDE.md is $chars characters; the limit is under $CLAUDE_MD_MAX_CHARS" "Move detail into lib/, spec/, app/ or .github/CLAUDE.md."
 fi
+
+# 4. Changelog.
+index=CHANGELOG.md
+version=$(sed -nE "s/^ *VERSION = '([^']+)'.*/\1/p" lib/better_structure_sql/version.rb)
+[ -f "docs/changelog/$version.md" ] ||
+  fail "docs/changelog/$version.md is missing, the page of the version in version.rb" "RELEASE.md says how to write it."
+for page in docs/changelog/*.md; do
+  name=$(basename "$page" .md)
+  title=$(head -n 1 "$page")
+  if [ "$name" = unreleased ]; then
+    [ "$title" = '# Unreleased' ] || fail "the first line of $page is not '# Unreleased'"
+    row="| [Unreleased]($page) | |"
+  else
+    date=${title#"# $name - "}
+    [[ "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || fail "the first line of $page is not '# $name - YYYY-MM-DD'"
+    row="| [$name]($page) | $date |"
+  fi
+  [ "$(grep -cF -- "$row" "$index")" -eq 1 ] || fail "$index needs one row for $page, with its date" "$row ... |"
+done
+[ -f docs/changelog/unreleased.md ] || fail "docs/changelog/unreleased.md is missing" "New entries go there: '# Unreleased', then ## Added, ## Changed, ## Fixed."
+while read -r page; do
+  [ -f "$page" ] || fail "$index has a row for $page, which does not exist"
+done < <(grep -oE '^\| *\[[^]]*\]\([^)]*\)' "$index" | sed -E 's/.*\((.*)\)$/\1/')
+# The text is a GitHub release as well, where a path of the repository leads nowhere
+hits=$(grep -nP '\]\((?!https?://|#)|^\[[^]]+\]:\s*(?!https?://|#)' docs/changelog/*.md | cut -c1-160)
+[ -z "$hits" ] || fail "relative link in the changelog (write https://github.com/sebyx07/better_structure_sql/blob/main/...)" "$hits"
 
 if [ "$failures" -gt 0 ]; then
   printf '\nbin/repo-guards: FAILED (%s)\n' "$failures"

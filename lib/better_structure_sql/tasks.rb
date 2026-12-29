@@ -7,10 +7,13 @@ module BetterStructureSql
   #
   # One rule for every task. Exit 0: done, or nothing to do (schema versioning is off:
   # a deploy script may run db:schema:store in every environment). Exit 1: the task
-  # could not do what was asked, and says why and what to do next on stderr. Any other
-  # error is left to rake, which prints it with its backtrace and exits 1 as well.
+  # could not do what was asked, and says why and what to do next on stderr. Where 1 is
+  # an answer (a difference, an error the doctor found), that is exit 2, and so is any
+  # other error: {attempt}. The other tasks leave those to rake, which prints the backtrace
+  # and exits 1 as well.
   module Tasks
-    # What db:schema:versions reads: everything but the stored schema itself, which can be large
+    # What db:schema:versions reads: everything but the stored schema itself, which can be large. Also the keys of
+    # FORMAT=json, in this order
     VERSION_COLUMNS = %i[id format_type output_mode file_count pg_version content_hash created_at content_size].freeze
 
     SIZE_UNITS = %w[B KB MB GB].freeze
@@ -21,7 +24,25 @@ module BetterStructureSql
       '  config.enable_schema_versions = true'
     ].freeze
 
+    NO_VERSIONS_TABLE = [
+      'this database has no table for schema versions. Create it with:',
+      '  rails generate better_structure_sql:migration',
+      '  rails db:migrate'
+    ].freeze
+
     class << self
+      # Runs the block, or says why it could not and exits 2: for tasks whose exit status 1 is an answer, and nothing else
+      #
+      # @param action [String] What could not be done, for the message
+      def attempt(action)
+        yield
+      rescue Error, ActiveRecord::ActiveRecordError => e
+        could_not(action, e.message)
+      rescue StandardError => e
+        # A bug. Rake would print the same, and exit 1
+        could_not(action, e.full_message(highlight: false))
+      end
+
       # The databases that get a task of their own: as in Rails, none when there is only one.
       # Read once for all rake files, because reading config/database.yml runs its ERB.
       #
@@ -127,8 +148,8 @@ module BetterStructureSql
         end
 
         versions = stored_versions
-        return [JSON.pretty_generate(versions.as_json)] if json
-        return ['No schema versions stored yet. Store one with: rails db:schema:store'] if versions.empty?
+        return [JSON.pretty_generate(versions.map { |version| version.as_json.slice(*VERSION_COLUMNS.map(&:to_s)) })] if json
+        return no_versions if versions.empty?
 
         ['', "Schema Versions (#{versions.size} total)", '', *versions_table(versions)]
       rescue Error => e
@@ -157,6 +178,8 @@ module BetterStructureSql
         # ActiveRecord reads "1abc" as 1: only a whole number may choose what replaces the database
         abort "Usage: CONFIRM=1 rails db:schema:restore[VERSION_ID]. #{version_id_hint}" unless version_id.to_s.match?(/\A\d+\z/)
 
+        abort "Version #{version_id} not found: #{NO_VERSIONS_TABLE.join("\n")}" unless SchemaVersion.table_exists?
+
         version = SchemaVersions.find(version_id)
         abort "Version #{version_id} not found. #{version_id_hint}" unless version
 
@@ -170,6 +193,11 @@ module BetterStructureSql
       end
 
       private
+
+      def could_not(action, reason)
+        $stderr.puts "Could not #{action}: #{reason}" # rubocop:disable Style/StderrPuts -- warn is silent under ruby -W0
+        exit 2
+      end
 
       # The configuration describes the primary database. Another one keeps the schema path Rails
       # gives it (schema_dump in config/database.yml overrides it) and may run on another server.
@@ -239,9 +267,17 @@ module BetterStructureSql
       end
 
       def stored_versions
-        return [] unless SchemaVersion.table_exists?
+        # The first one raises when there is no database, the second one for a table of version 0.1.0
+        return [] unless SchemaVersion.table_exists? && SchemaVersions.table_exists?
 
         SchemaVersion.select(*VERSION_COLUMNS).order(created_at: :desc, id: :desc).to_a
+      end
+
+      def no_versions
+        return ['No schema versions stored yet. Store one with: rails db:schema:store'] if SchemaVersion.table_exists?
+
+        hint, *commands = NO_VERSIONS_TABLE
+        ["No schema versions stored yet: #{hint}", *commands]
       end
 
       def versions_table(versions)

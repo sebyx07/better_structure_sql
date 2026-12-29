@@ -5,40 +5,66 @@ module BetterStructureSql
     module Mysql
       # Foreign keys
       module ForeignKeys
-        # Part of a key: the first characters of a column
-        PREFIX = /`\(\d+\)/
-        private_constant :PREFIX
-
         # Fetch all foreign keys from the current database
+        #
+        # A dump has them in CREATE TABLE, see {Tables#fetch_tables}.
         #
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
         # @return [Array<Hash>] Array of foreign key hashes with :table, :name, :columns, :foreign_schema (nil for
-        #   the current database), :foreign_table, :foreign_columns, :on_update, :on_delete, :definition and
-        #   :settings (session variables the statement needs)
+        #   the current database), :foreign_table, :foreign_columns, :on_update, :on_delete and :definition
         def fetch_foreign_keys(connection)
-          tables = table_definitions(connection)
-          unique_keys = unique_keys(connection, tables)
-
-          tables.flat_map do |table|
-            foreign_keys = table[:definition].foreign_keys.sort_by { |foreign_key| name_order(foreign_key[:name]) }
-            foreign_keys.map do |foreign_key|
-              foreign_key = with_default_actions(foreign_key)
-              settings = { **key_settings(foreign_key, unique_keys), **table[:settings] }
-              { table: table[:name], **foreign_key, definition: foreign_key_definition(foreign_key), settings: }
-            end
-          end
+          foreign_keys_of(table_definitions(connection))
         end
 
         private
 
-        # MySQL 8.4 refuses a foreign key to columns that are not all of a primary or unique key, unless told
-        # otherwise. A database upgraded from an earlier version can have one.
+        # A table can refer to one that comes later in the dump, to itself, or to one that was dropped with the checks off
+        #
+        # @return [Array<String>] SQL statements in front of the tables
+        def foreign_key_settings(connection)
+          tables = table_definitions(connection)
+          settings = ['SET foreign_key_checks = 0;']
+          settings << 'SET restrict_fk_on_non_standard_key = OFF;' if non_standard_keys?(foreign_keys_of(tables), unique_keys(connection, tables))
+          settings
+        end
+
+        # @param tables [Array<Hash>] Tables from #table_definitions
+        # @return [Array<Hash>] See #fetch_foreign_keys
+        def foreign_keys_of(tables)
+          columns = tables.to_h { |table| [table[:name].downcase, table[:definition].columns.pluck(:name)] }
+          tables.flat_map do |table|
+            table[:definition].foreign_keys.sort_by { |foreign_key| foreign_key[:name] }.map do |foreign_key|
+              foreign_key = with_default_actions(with_existing_columns(foreign_key, columns))
+              { table: table[:name], **foreign_key, definition: foreign_key_definition(foreign_key) }
+            end
+          end
+        end
+
+        # A foreign key created before the table it refers to keeps the names as they were typed. The server compares
+        # them without case, and prints those of the table once the key is created again.
+        #
+        # @param columns [Hash<String, Array<String>>] Table name in lower case => its columns
+        def with_existing_columns(foreign_key, columns)
+          return foreign_key if foreign_key[:foreign_schema]
+
+          existing = columns.fetch(foreign_key[:foreign_table].downcase, [])
+          foreign_key.merge(foreign_columns: foreign_key[:foreign_columns].map { |name| existing.find { |column| column.casecmp?(name) } || name })
+        end
+
+        # MySQL 8.4 refuses a foreign key to columns that are not all of a primary or unique key, and one of columns that
+        # refer to themselves, unless told otherwise. A database upgraded from an earlier version can have one.
         #
         # @param unique_keys [Hash] See #unique_keys
-        # @return [Hash<Symbol, String>] Session variables for ALTER TABLE
-        def key_settings(foreign_key, unique_keys)
-          keys = unique_keys[foreign_key.values_at(:foreign_schema, :foreign_table)]
-          keys.nil? || keys.include?(foreign_key[:foreign_columns]) ? {} : { restrict_fk_on_non_standard_key: 'OFF' }
+        # @return [Boolean] Whether any of the foreign keys is of that kind
+        def non_standard_keys?(foreign_keys, unique_keys)
+          foreign_keys.any? do |foreign_key|
+            keys = unique_keys[foreign_key.values_at(:foreign_schema, :foreign_table)]
+            keys && (keys.exclude?(foreign_key[:foreign_columns]) || refers_to_itself?(foreign_key))
+          end
+        end
+
+        def refers_to_itself?(foreign_key)
+          foreign_key.values_at(:foreign_schema, :foreign_table, :foreign_columns) == [nil, *foreign_key.values_at(:table, :columns)]
         end
 
         # Primary and unique keys of every table, empty for a server that does not care
@@ -50,8 +76,8 @@ module BetterStructureSql
 
           tables.to_h do |table|
             definition = table[:definition]
-            keys = definition.keys.select { |key| key[:kind] == 'UNIQUE' }.map { |key| key[:columns].zip(key[:parts]).map { |column, part| column unless part.match?(PREFIX) } }
-            [[nil, table[:name]], [(definition.primary_key unless definition.primary_key_definition&.match?(PREFIX)), *keys].compact]
+            keys = definition.keys.select { |key| key[:kind] == 'UNIQUE' }.map { |key| key[:columns].zip(key[:parts]).map { |column, part| column unless part.match?(TableDefinition::PREFIX) } }
+            [[nil, table[:name]], [(definition.primary_key unless definition.primary_key_definition&.match?(TableDefinition::PREFIX)), *keys].compact]
           end.merge(foreign_unique_keys(connection, tables))
         end
 
@@ -75,6 +101,11 @@ module BetterStructureSql
         def with_default_actions(foreign_key)
           default = mariadb? ? 'RESTRICT' : 'NO ACTION'
           foreign_key.merge(on_delete: foreign_key[:on_delete] || default, on_update: foreign_key[:on_update] || default)
+        end
+
+        # @return [String] Foreign key as an entry of the CREATE TABLE list
+        def foreign_key_item(foreign_key)
+          "CONSTRAINT #{quote_identifier(foreign_key[:name])} #{foreign_key[:definition]}"
         end
 
         # @return [String] FOREIGN KEY clause; NO ACTION is only written for MariaDB, which assumes RESTRICT

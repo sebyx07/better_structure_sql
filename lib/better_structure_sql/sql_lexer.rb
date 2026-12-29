@@ -33,32 +33,79 @@ module BetterStructureSql
     }.freeze
     private_constant :QUOTED_TEXT, :PLAIN_TEXT
 
-    # What may stand between two keywords
-    BLANK = %r{(?>(?:\s|--[^\n]*|/\*(?m:.*?)\*/)+)}
-    private_constant :BLANK
+    LINE_COMMENT = { postgresql: /--/, mysql: /#|--(?=\s|\z)/, sqlite: /--/ }.freeze
 
-    # Keywords that open or close a block of statements, or tell where the next statement starts.
-    # BEGIN and END are valid column names in MySQL and SQLite, hence the position checks in #skip_body_keyword.
+    # For PostgreSQL a carriage return ends the line as well
+    REST_OF_LINE = { postgresql: /[^\r\n]*/, mysql: /.*/, sqlite: /.*/ }.freeze
+
+    # What may stand between two keywords
+    BLANK = LINE_COMMENT.to_h { |dialect, sign| [dialect, %r{(?>(?:\s|#{sign}#{REST_OF_LINE.fetch(dialect)}|/\*(?m:.*?)\*/)+)}] }.freeze
+    private_constant :LINE_COMMENT, :REST_OF_LINE, :BLANK
+
+    gap = BLANK.fetch(:mysql)
+
+    # An END right after an operator, or a word that wants a value, is a name
+    AFTER_VALUE = /(?<![-+*%=<>(,]|[-+*%=<>(,]\x20|(?:CASE|WHEN|THEN|ELSE)\x20)/i
+    private_constant :AFTER_VALUE
+
+    # Keywords that open or close a block of statements, or tell where the next statement starts. Some are valid
+    # names as well (BEGIN, END), or have another meaning in an expression (REPEAT(), FOR): see #skip_body_keyword
     BODY_KEYWORDS = {
-      postgresql: /BEGIN#{BLANK}ATOMIC|CASE|END/,
+      postgresql: /BEGIN#{BLANK[:postgresql]}ATOMIC|CASE|END/,
       mysql: /
-        BEGIN(?!\s*[,;=<>]) | RETURN | SELECT | END(?:#{BLANK}(?:IF|CASE|LOOP|WHILE|REPEAT|FOR))? | CASE | WHEN | ELSEIF | THEN |
-        ELSE | DO | LOOP | WHILE | REPEAT(?!\s*\() | FOR\s+\S+\s+IN | HANDLER
+        BEGIN(?:#{gap}NOT#{gap}ATOMIC)? | #{AFTER_VALUE}END(?:#{gap}(?:IF|CASE|LOOP|WHILE|REPEAT|FOR))? |
+        CASE | WHEN | ELSEIF | THEN | ELSE | DO | LOOP | WHILE | REPEAT | FOR | HANDLER#{gap}FOR
       /x,
       sqlite: /BEGIN|CASE|END/
     }.freeze
 
-    BODY_TOKENS = BODY_KEYWORDS.to_h do |dialect, keywords|
-      [dialect, /#{TOKENS.fetch(dialect)}|[()]|:(?!=)|(?<![\w.@$])(?:#{keywords.source})(?![\w$])/inx]
-    end.freeze
+    # A name as MySQL reads it
+    NAME = /(?:`[^`]*`|"[^"]*")+|[\w$\x80-\xFF]+/n
+
+    # What a handler is for, up to its statement
+    HANDLER_CONDITIONS = /
+      (?<condition>#{gap}?(?:SQLSTATE#{gap}?(?:VALUE#{gap}?)?(?:'[^']*'|"[^"]*")|NOT#{gap}FOUND|#{NAME}))
+      (?:#{gap}?,\g<condition>)*
+    /inx
+
+    # The name of a new object, after its kind
+    OBJECT_NAME = /
+      #{gap}(?:IF#{gap}NOT#{gap}EXISTS#{gap})?#{NAME}(?:#{gap}?\.#{gap}?#{NAME})?
+    /inx
+
+    # What a MySQL body follows: the header of a trigger or an event, or what it starts with: a statement. Statements
+    # missing here do no harm, unless a name like "begin" follows. A type may be a SET('a') CHARACTER SET utf8mb4
+    BODY_START = {
+      'TRIGGER' => /FOR#{gap}EACH#{gap}ROW(?:#{gap}(?:FOLLOWS|PRECEDES)#{gap}#{NAME})?/,
+      'EVENT' => /DO/,
+      'ORACLE' => /BEGIN/,
+      'ROUTINE' => /
+        AS(?=#{gap}\$[^$\s]*\$) | CHAR(?:ACTER)?#{gap}SET | SET(?!#{gap}?\() |
+        BEGIN | CASE | IF | LOOP | WHILE | REPEAT | FOR | ALTER | CALL | CREATE | DELETE | DESC(?:RIBE)? | DO | DROP | EXECUTE | EXPLAIN |
+        GRANT | INSERT | KILL | PREPARE | RENAME | REPLACE | RETURN | REVOKE | SELECT | SHOW | SIGNAL | TABLE | TRUNCATE | UPDATE |
+        VALUES | WITH | XA
+      /x
+    }.freeze
+
+    # @return [Regexp] The tokens of the dialect, parentheses, the ":" after a label and the keywords
+    def self.body_tokens(dialect, keywords)
+      /#{TOKENS.fetch(dialect)}|[()]|:(?!=)|(?<![\w.@$\x80-\xFF])(?:#{keywords.source})(?![\w$\x80-\xFF])/inx
+    end
+    private_class_method :body_tokens
+
+    BODY_TOKENS = BODY_KEYWORDS.to_h { |dialect, keywords| [dialect, body_tokens(dialect, keywords)] }.freeze
+    HEADER_TOKENS = BODY_START.transform_values { |keywords| body_tokens(:mysql, keywords) }.freeze
+    private_constant :NAME, :HANDLER_CONDITIONS, :OBJECT_NAME, :BODY_START, :HEADER_TOKENS
 
     # Statements that can hold a body (a RULE holds its statements in parentheses)
-    BODY_STATEMENT = /
-      (?:CREATE|ALTER)
-      (?:#{BLANK}(?:OR\s+REPLACE|TEMP|TEMPORARY|AGGREGATE|DEFINER\s*=\s*(?:`[^`]*`|'[^']*'|[^\s`'])+))*
-      #{BLANK}(?:PROCEDURE|FUNCTION|TRIGGER|EVENT|RULE)\b
-      | BEGIN\s+NOT\s+ATOMIC\b
-    /imx
+    BODY_STATEMENT = BLANK.transform_values do |blank|
+      /
+        (?:CREATE|ALTER)
+        (?:#{blank}(?:OR\s+REPLACE|TEMP|TEMPORARY|AGGREGATE|DEFINER\s*=\s*(?:`[^`]*`|'[^']*'|[^\s`'])+))*
+        #{blank}(?:PROCEDURE|FUNCTION|TRIGGER|EVENT|RULE|LIBRARY)\b
+        | BEGIN\s+NOT\s+ATOMIC\b
+      /imx
+    end.freeze
 
     # The rest of a string with backslash escapes, by its quote
     ESCAPED_STRINGS = {
@@ -81,8 +128,22 @@ module BetterStructureSql
     # Position right after the opening quote of a PostgreSQL E'...' string
     AFTER_ESCAPE_PREFIX = /(?<=[eE]')(?<![\w$\x80-\xFF][eE]')/n
 
+    # Between two parts of one PostgreSQL string, up to the quote that opens the second: 'a' <line break> 'b'
+    STRING_CONTINUATION = /(?>(?:[ \t\f\v]|--[^\r\n]*)*)[\r\n](?>(?:\s|--[^\r\n]*[\r\n])*)'/n
+    private_constant :STRING_CONTINUATION
+
+    # Lines pg_dump writes around a dump, for psql only
+    RESTRICT = /\\(?:un)?restrict[ \t].*/n
+    private_constant :RESTRICT
+
+    BYTE_ORDER_MARK = /\xEF\xBB\xBF/n
+    private_constant :BYTE_ORDER_MARK
+
     # @return [String] The sql_mode the text leaves behind, for the text that comes after it
     attr_reader :sql_mode
+
+    # @return [String, nil] The sign that opens the string, quoted name or comment the text ends inside of
+    attr_reader :unclosed
 
     # @param sql [String] SQL text
     # @param dialect [Symbol] :postgresql, :mysql or :sqlite
@@ -112,6 +173,8 @@ module BetterStructureSql
       @sql_mode = @initial_sql_mode
       @saved_sql_modes = {}
       @line = 1
+      @unclosed = nil
+      @no_mode_restored = @dialect != :mysql
       result = []
 
       loop do
@@ -123,6 +186,16 @@ module BetterStructureSql
         track_sql_mode(text) if @dialect == :mysql
         result << [gap, Statement.new(text: with_semicolon(text), line:)]
       end
+    end
+
+    # @return [Array<Range>] Where strings, quoted names (but the one of a MySQL routine), comments and dollar-quoted
+    #   bodies stand, in bytes
+    def quoted
+      @quoted = []
+      fragments
+      @quoted
+    ensure
+      @quoted = nil
     end
 
     private
@@ -148,7 +221,7 @@ module BetterStructureSql
 
     # Moves right after the next token that needs a closer look
     def skip_plain_text
-      @scanner.skip(PLAIN_TEXT.fetch(@dialect))
+      @scanner.skip(PLAIN_TEXT.fetch(@dialect)) unless @quoted
       skip_to(@tokens)
     end
 
@@ -162,11 +235,11 @@ module BetterStructureSql
       nil
     end
 
-    # Whitespace, comments, empty statements and the mysql client's DELIMITER lines
+    # Whitespace, comments, empty statements and lines for the client: DELIMITER of mysql, \restrict of psql
     def skip_gap
       loop do
         skip_blank
-        next if @scanner.skip(/;+/)
+        next if @scanner.skip(/;+/) || @scanner.skip(BYTE_ORDER_MARK) || (@dialect == :postgresql && @scanner.skip(RESTRICT))
         break unless @dialect == :mysql && @scanner.skip(/DELIMITER[ \t]+(\S+).*/i)
 
         @delimiter = @scanner[1]
@@ -183,7 +256,7 @@ module BetterStructureSql
       return if @dialect == :mysql && @scanner.match?(%r{/\*M?!})
 
       start = @scanner.pos
-      token = @scanner.scan(@dialect == :mysql ? %r{#|--(?=\s|\z)|/\*} : %r{--|/\*})
+      token = @scanner.scan(LINE_COMMENT.fetch(@dialect)) || @scanner.scan(%r{/\*})
       return token if token.nil? || skip_quoted(token)
 
       @scanner.pos = start
@@ -193,9 +266,9 @@ module BetterStructureSql
     def skip_statement
       if @delimiter != ';'
         skip_delimited_statement
-      elsif (oracle? || @scanner.match?(PACKAGE)) && @scanner.skip(ORACLE_OBJECT)
+      elsif skip_oracle_object
         nil # moved past the whole object
-      elsif @scanner.match?(BODY_STATEMENT)
+      elsif @scanner.match?(BODY_STATEMENT.fetch(@dialect))
         skip_statement_with_body
       else
         while (token = skip_plain_text) && token != ';'
@@ -207,6 +280,15 @@ module BetterStructureSql
 
     def oracle?
       @sql_mode.include?('ORACLE')
+    end
+
+    # Each search reads on to the next statement that restores the sql_mode. When there is none, it is the last one
+    def skip_oracle_object
+      return if @no_mode_restored || !(@scanner.match?(PACKAGE) || (oracle? && @scanner.match?(/CREATE\b/i)))
+
+      length = @scanner.skip(ORACLE_OBJECT)
+      @no_mode_restored = length.nil?
+      length
     end
 
     # After a DELIMITER line only that delimiter ends a statement, whatever the body holds
@@ -228,23 +310,29 @@ module BetterStructureSql
       "#{text.delete_suffix(@delimiter).rstrip.delete_suffix(';')};"
     end
 
+    # @return [Boolean] Whether it ends before the text does
     def skip_quoted(opener)
-      case opener
-      when "'", '"' then skip_string(opener)
-      when '`' then skip_to(/`/)
-      when '[' then skip_to(/\]/)
-      when '--', '#' then @scanner.skip(/.*/)
-      when '/*' then skip_block_comment
-      else skip_dollar_quoted(opener)
-      end
+      start = @scanner.pos - opener.bytesize
+      closed =
+        case opener
+        when "'", '"' then skip_string(opener)
+        when '`' then skip_to(/`/)
+        when '[' then skip_to(/\]/)
+        when '--', '#' then @scanner.skip(REST_OF_LINE.fetch(@dialect))
+        when '/*' then skip_block_comment
+        else skip_dollar_quoted(opener)
+        end
+      @unclosed = opener unless closed
+      @quoted&.push(start...@scanner.pos)
+      !closed.nil?
     end
 
     def skip_string(quote)
-      if backslash_escapes?(quote)
-        skip_to(ESCAPED_STRINGS.fetch(quote))
-      else
-        skip_to(quote == "'" ? /'/ : /"/)
-      end
+      return skip_to(quote == "'" ? /'/ : /"/) unless backslash_escapes?(quote)
+
+      closed = skip_to(ESCAPED_STRINGS.fetch(quote))
+      closed = skip_to(ESCAPED_STRINGS.fetch(quote)) while closed && @dialect == :postgresql && @scanner.skip(STRING_CONTINUATION)
+      closed
     end
 
     # "..." is a string in MySQL, unless the sql_mode says otherwise, and an identifier elsewhere
@@ -257,7 +345,10 @@ module BetterStructureSql
 
     def skip_dollar_quoted(tag)
       closing = @scanner.string.byteindex(tag, @scanner.pos)
-      closing ? @scanner.pos = closing + tag.bytesize : @scanner.terminate
+      return @scanner.pos = closing + tag.bytesize if closing
+
+      @scanner.terminate
+      nil
     end
 
     def skip_block_comment
@@ -269,7 +360,7 @@ module BetterStructureSql
       while depth.positive? && (token = skip_to(%r{/\*|\*/}))
         depth += token == '/*' ? 1 : -1
       end
-      depth.zero?
+      token
     end
 
     # The code inside may hold strings and comments with a "*/" of their own
@@ -277,6 +368,7 @@ module BetterStructureSql
       while (token = skip_to(%r{\*/|#{TOKENS[:mysql]}}o)) && token != '*/'
         skip_quoted(token) unless token == ';'
       end
+      token
     end
 
     # A ";" ends the statement only outside parentheses and blocks
@@ -285,29 +377,55 @@ module BetterStructureSql
       @parentheses = 0
       # Position where a statement of the body starts
       @statement_start = nil
-      # Whether the routine's (or a handler's) BEGIN is still to come
-      @expects_begin = true
+      skip_header if @dialect == :mysql
 
-      while (token = skip_to(BODY_TOKENS.fetch(@dialect)))
+      while (token = next_body_token(BODY_TOKENS.fetch(@dialect)))
         case token
         when ';'
           break if @blocks.empty? && @parentheses.zero?
 
-          end_body_statement
+          mark_statement_start
+        when ':' then mark_statement_start
+        else skip_body_keyword(token.upcase, @scanner.pos - token.bytesize)
+        end
+      end
+    end
+
+    # Moves right after the next keyword, ";" or ":", past quoted text, and counts the parentheses on the way
+    def next_body_token(tokens)
+      while (token = skip_to(tokens))
+        case token
         when '(' then @parentheses += 1
         when ')' then @parentheses -= 1
-        when ':' then mark_statement_start
-        when /\A[a-z]/i then skip_body_keyword(token.upcase, @scanner.pos - token.bytesize)
+        when /\A[a-z:;]/i then return token
         else skip_quoted(token)
         end
       end
     end
 
-    def end_body_statement
-      # A CASE with statements inside is a block: from here only an END in statement position closes it
-      @blocks[-1] = :block if @blocks.last == :case
-      @expects_begin = false
-      mark_statement_start
+    # Moves to the first statement of a MySQL body, or to the ";" of a statement without a body
+    def skip_header
+      return mark_statement_start if @scanner.match?(/BEGIN/i) # NOT ATOMIC
+
+      @scanner.skip(BODY_STATEMENT.fetch(:mysql))
+      kind = @scanner.matched[/\w+\z/].upcase
+      routine = !BODY_START.key?(kind)
+      kind = oracle? ? 'ORACLE' : 'ROUTINE' if routine
+      @scanner.skip(OBJECT_NAME)
+
+      while (token = next_body_token(HEADER_TOKENS.fetch(kind)))
+        next if @parentheses.positive? || token.match?(/\A(?::|CHAR)/i)
+        next skip_foreign_body if token.match?(/\AAS/i)
+
+        @scanner.pos -= token.bytesize if routine || token == ';'
+        return mark_statement_start
+      end
+    end
+
+    # The body of a MySQL routine in another language: AS $$ ... $$. Elsewhere $$ is a name
+    def skip_foreign_body
+      skip_blank
+      skip_quoted(@scanner.scan(/\$[^$]*\$/))
     end
 
     def mark_statement_start
@@ -315,39 +433,51 @@ module BetterStructureSql
       @statement_start = @scanner.pos
     end
 
-    # Only THEN tells an IF statement from the IF() function and IF EXISTS: it opens the block
-    # unless a WHEN or ELSEIF is waiting for it
+    # A word that may also be a name or a part of an expression counts where a statement starts, which no name or
+    # expression does. An expression has a CASE with WHEN, THEN, ELSE and END as well: a value follows them, not a
+    # statement. Its place in @blocks is the depth of parentheses it stands in: in deeper ones its END cannot be
     def skip_body_keyword(keyword, position)
+      starts_statement = position == @statement_start
+
       case keyword
-      when /\ABEGIN/ then open_begin_block(position)
-      when /\AEND/ then close_block(position, keyword)
-      when 'CASE' then @blocks << :case
-      when 'WHEN', 'ELSEIF' then @blocks << :condition
-      when 'THEN'
-        @blocks.last == :condition ? @blocks.pop : @blocks << :block
+      when /\ABEGIN/ then open_block if @dialect == :mysql ? starts_statement : @blocks.empty? && @parentheses.zero?
+      when /\AEND/ then @blocks.pop if starts_statement || @blocks.last == @parentheses || keyword.end_with?('REPEAT')
+      when 'CASE' then @blocks << (starts_statement ? :case_statement : @parentheses)
+      when 'WHEN' then skip_when(starts_statement)
+      when 'ELSEIF' then @blocks << :condition
+      when 'THEN' then skip_then
+      when 'ELSE' then mark_statement_start if starts_statement
+      when 'DO' then mark_statement_start unless starts_statement
+      when 'WHILE' then @blocks << :block # its DO is still to come
+      when 'LOOP' then open_block
+      when /\AHANDLER/
+        @scanner.skip(HANDLER_CONDITIONS)
         mark_statement_start
-      when 'ELSE', 'DO' then mark_statement_start
-      when 'HANDLER' then @expects_begin = true
-      when 'RETURN', 'SELECT'
-        # The body is this one statement, unless Oracle mode says "FUNCTION f RETURN int AS BEGIN"
-        @expects_begin &&= oracle? || @parentheses.positive?
-      else # LOOP, WHILE, REPEAT, FOR ... IN
-        @blocks << :block
-        mark_statement_start
+      else open_block if starts_statement # REPEAT, FOR
       end
     end
 
-    def open_begin_block(position)
-      return unless @parentheses.zero? && (@expects_begin || position == @statement_start)
-
+    def open_block
       @blocks << :block
-      @expects_begin = false
       mark_statement_start
     end
 
-    # "END" closes a CASE expression anywhere and a block only in statement position; "END IF" and friends always close
-    def close_block(position, keyword)
-      @blocks.pop if @blocks.last == :case || position == @statement_start || keyword != 'END'
+    # In a CASE statement the first WHEN comes after what it compares, the others where a statement starts
+    def skip_when(starts_statement)
+      first = @blocks.last == :case_statement
+      @blocks[-1] = :block if first
+      @blocks << (first || starts_statement ? :condition : :value_condition)
+    end
+
+    # A THEN that no WHEN or ELSEIF waits for makes an IF statement, unlike the IF() function and IF EXISTS
+    def skip_then
+      case @blocks.last
+      when :value_condition then @blocks.pop
+      when :condition
+        @blocks.pop
+        mark_statement_start
+      else open_block
+      end
     end
   end
 end

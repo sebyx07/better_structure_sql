@@ -35,10 +35,14 @@ it('reads the defaults of the gem', () => {
   expect(defaults.size).toBeGreaterThan(20);
 });
 
+// config.active_record... and config.to_prepare belong to the application
+const RAILS_SETTINGS = ['active_record', 'to_prepare'];
+
 describe.each(pages)('%s', (path, text) => {
   it('mentions only options that exist', () => {
     const mentioned = [...text.matchAll(/\bconfig\.(\w+)/g)].map((match) => match[1]);
-    expect(mentioned.filter((option) => !defaults.has(option))).toEqual([]);
+    const unknown = mentioned.filter((option) => !defaults.has(option));
+    expect(unknown.filter((option) => !RAILS_SETTINGS.includes(option))).toEqual([]);
   });
 
   it('mentions only toggles that exist', () => {
@@ -48,8 +52,8 @@ describe.each(pages)('%s', (path, text) => {
     );
   });
 
-  // Tested versions live in ci.yml
-  it('names no database version', () => {
+  // Tested versions live in ci.yml. Known limits is about what differs between versions
+  it.skipIf(path === 'known-limits/index.html')('names no database version', () => {
     expect(text.match(/\b(PostgreSQL|MySQL|MariaDB|SQLite) \d+/g)).toBeNull();
   });
 });
@@ -71,9 +75,11 @@ it('mentions only rake tasks that exist', () => {
 });
 
 it('uses only constants and methods of the gem that exist', () => {
-  const source = [readAllRuby(LIB), readFileSync('../lib/better_structure_sql.rb', 'utf8')].join(
-    '\n',
-  );
+  const source = [
+    readAllRuby(LIB),
+    readAllRuby('../app/controllers'),
+    readFileSync('../lib/better_structure_sql.rb', 'utf8'),
+  ].join('\n');
   const names = [...allText.matchAll(/\bBetterStructureSql((?:::[A-Z]\w+)+)(?:\.(\w+[!?]?))?/g)];
   const unknown = names.filter(([, constants, method]) => {
     const constant = constants.split('::').at(-1);
@@ -82,7 +88,9 @@ it('uses only constants and methods of the gem that exist', () => {
     );
     // Methods of ActiveRecord::Base and Class are not in the source
     const methodExists =
-      !method || method === 'new' || new RegExp(`def (self\\.)?${escape(method)}`).test(source);
+      !method ||
+      ['new', 'class_eval'].includes(method) ||
+      new RegExp(`def (self\\.)?${escape(method)}`).test(source);
     return !constantExists || !methodExists;
   });
   expect(unknown.map(([name]) => name)).toEqual([]);

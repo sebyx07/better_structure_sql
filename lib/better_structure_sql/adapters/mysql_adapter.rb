@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative 'query_log_tags'
 require_relative 'mysql/catalog'
 require_relative 'mysql/session'
 require_relative 'mysql/table_definition'
@@ -46,6 +47,17 @@ module BetterStructureSql
 
       # @return [String]
       def identifier_quote = '`'
+
+      # @return [Boolean]
+      def inline_indexes? = true
+
+      # @return [Boolean]
+      def inline_foreign_keys? = true
+
+      # @return [String] SET statements the rest of the dump counts on
+      def dump_header
+        [*stored_code_settings(connection), *foreign_key_settings(connection)].join("\n")
+      end
 
       # @return [Boolean]
       def supports_functions? = true

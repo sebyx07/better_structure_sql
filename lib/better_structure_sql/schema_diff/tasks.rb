@@ -13,22 +13,13 @@ module BetterStructureSql
       # Names the database itself where a stored version is expected
       CURRENT = 'current'
 
-      # The database gave no answer: it does not exist, refuses or drops the connection, cancels the query, or a
-      # lock is in the way. Any other ActiveRecord error is a bug, which rake reports with its backtrace.
-      NO_ANSWER = [
-        ActiveRecord::NoDatabaseError,
-        ActiveRecord::ConnectionNotEstablished,
-        ActiveRecord::QueryAborted,
-        ActiveRecord::LockWaitTimeout
-      ].freeze
-
       class << self
         # Compares the schema on disk with the database, writing neither
         #
         # @param name [String, nil] Database of an application that has several; nil: the primary one
         # @return [Array(Array<String>, Integer)] Lines and exit status
         def verify(name = nil)
-          attempt('verify the schema') do
+          BetterStructureSql::Tasks.attempt('verify the schema') do
             next compare_with_dump(BetterStructureSql.configuration, BetterStructureSql.connection, 'db:schema:dump_better') unless name
 
             BetterStructureSql::Tasks.with_database(name) do |config, connection|
@@ -43,7 +34,7 @@ module BetterStructureSql
         # @param to [String, nil] Version ID or "current"; nil: the database
         # @return [Array(Array<String>, Integer)] Lines and exit status
         def diff(from = nil, to = nil)
-          attempt('compare schemas') do
+          BetterStructureSql::Tasks.attempt('compare schemas') do
             raise SchemaVersionError, "Name the version to compare from too: rails \"db:schema:diff[FROM,#{to}]\"" if from.blank? && to.present?
 
             from, to = latest_two if from.blank?
@@ -59,7 +50,7 @@ module BetterStructureSql
         # @param object_type [String, nil] "table", "view", ...; nil: whatever has that name
         # @return [Array(Array<String>, Integer)] Lines, and 0
         def history(name, object_type = nil)
-          attempt('read the schema history') do
+          BetterStructureSql::Tasks.attempt('read the schema history') do
             raise SchemaVersionError, 'Name an object: rails "db:schema:history[users]"' if name.blank?
 
             check_versions_table
@@ -76,21 +67,26 @@ module BetterStructureSql
 
         private
 
-        # Runs the block, or says why it could not and exits 2
-        def attempt(action)
-          yield
-        rescue Error, *NO_ANSWER => e
-          $stderr.puts "Could not #{action}: #{e.message}" # rubocop:disable Style/StderrPuts -- warn is silent under ruby -W0
-          exit 2
-        end
-
         def compare_with_dump(config, connection, dump_task)
           path = display(config.output_path)
           raise ConfigurationError, "#{path} is a Ruby schema; only SQL schemas can be verified" if path.end_with?('.rb')
 
           diff = SchemaDiff.new(SchemaDiff.read(path), SchemaDiff.dump(connection, config:), dialect: dialect(connection, config))
           lines, status = report(diff, path, 'the database')
-          [diff.empty? ? lines : lines + remedy(path, dump_task), status]
+          [[*lines, *other_layout(path, config, dump_task), *not_compared(path), *(remedy(path, dump_task) unless diff.empty?)], status]
+        end
+
+        def other_layout(path, config, dump_task)
+          return [] unless SchemaDiff.other_layout?(path, config.file_layout)
+
+          ['', "#{path} was not written with config.file_layout = #{config.file_layout.inspect}. Dump again, which renames its files: rails #{dump_task}"]
+        end
+
+        def not_compared(path)
+          files = SchemaDiff.hand_written_files(path)
+          return [] if files.empty?
+
+          ['', 'Not compared, because no dump wrote them (rails db:schema:load runs them all the same):', *files.map { |file| "  #{File.join(path, file)}" }]
         end
 
         # The same text on every machine, for a path below the application's root
@@ -140,7 +136,8 @@ module BetterStructureSql
         end
 
         def check_versions_table
-          return if SchemaVersion.table_exists?
+          # The first one raises when there is no database, the second one for a table of version 0.1.0
+          return if SchemaVersion.table_exists? && SchemaVersions.table_exists?
 
           raise SchemaVersionError, "This database has no schema versions table. Create it with:\n  " \
                                     "rails generate better_structure_sql:migration\n  rails db:migrate"

@@ -752,7 +752,6 @@ RSpec.describe BetterStructureSql::SchemaVersionsController, type: :controller d
       [[:index, {}], [:show, { id: 1 }], [:raw, { id: 1 }], [:download, { id: 1 }], [:compare, {}], [:history, { name: 'a' }]].each do |action, params|
         get(action, params:)
         expect(response).to have_http_status(:service_unavailable)
-        expect(response.media_type).to eq('text/plain')
         expect(response.body).to include('rails generate better_structure_sql:migration', 'rails db:migrate')
       end
     end

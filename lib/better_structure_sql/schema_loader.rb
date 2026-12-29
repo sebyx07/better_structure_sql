@@ -41,6 +41,10 @@ module BetterStructureSql
     STRINGS_CHANGED = /\bstandard_conforming_strings\b(?! = on;)/i
     private_constant :REPEATABLE_STATEMENT, :STRINGS_CHANGED
 
+    # psql sends the rows that follow. Without them the server waits, and the COMMIT of the load becomes a rollback
+    COPY_ROWS = /\ACOPY\b.*\bFROM\s+STDIN\b/im
+    private_constant :COPY_ROWS
+
     # SQLite PRAGMAs of the connection. The others are stored in the database file, or answer a question
     CONNECTION_PRAGMAS = %w[
       cache_size foreign_keys ignore_check_constraints legacy_alter_table locking_mode recursive_triggers synchronous
@@ -49,13 +53,16 @@ module BetterStructureSql
     private_constant :CONNECTION_PRAGMAS
 
     # What a load sets on a MySQL connection, or SET NAMES does (collation_connection includes character_set_connection)
-    MYSQL_SESSION_VARIABLES = %w[sql_mode character_set_client character_set_results collation_connection].freeze
+    MYSQL_SESSION_VARIABLES = %w[sql_mode character_set_client character_set_results collation_connection innodb_strict_mode].freeze
+
+    # The server's code for an account that lacks the privilege a statement needs
+    MYSQL_ACCESS_DENIED = 1227
 
     # The variables a script sets for its session: SET time_zone = ..., SESSION sql_safe_updates = 0. Putting
     # "timestamp" back would stop the clock of the session.
     MYSQL_SET = %r{\A(?:/\*!\d*\s*)?SET\b}i
     MYSQL_ASSIGNMENT = /(?:\bSET|,)\s*(?:(?:SESSION|LOCAL)\s+|@@(?:(?:SESSION|LOCAL)\.)?)?(?!timestamp\b)(\w+)\s*:?=/i
-    private_constant :MYSQL_SESSION_VARIABLES, :MYSQL_SET, :MYSQL_ASSIGNMENT
+    private_constant :MYSQL_SESSION_VARIABLES, :MYSQL_ACCESS_DENIED, :MYSQL_SET, :MYSQL_ASSIGNMENT
 
     # Longest part of a failing statement's first line shown in the error
     MAX_EXCERPT_LENGTH = 200
@@ -63,9 +70,29 @@ module BetterStructureSql
     # Table names shown in the error about a database that is not empty
     MAX_NAMED_TABLES = 5
 
-    IDENTIFIER = /"(?:[^"]|"")+"|`(?:[^`]|``)+`|\[[^\]]+\]|[^\s"`\[\].(;]+/
-    CREATE_TABLE = /\ACREATE\s+(?:(?:UNLOGGED|VIRTUAL)\s+)?TABLE\s+IF\s+NOT\s+EXISTS\s+(?<name>#{IDENTIFIER}(?:\s*\.\s*#{IDENTIFIER})?)/i
+    IDENTIFIER = /"(?:[^"]|"")+"|`(?:[^`]|``)+`|\[[^\]]+\]|[^\s"`\[\].(;,]+/
+    CREATE_TABLE = /\ACREATE\s+(?:(?:UNLOGGED|VIRTUAL)\s+)?TABLE\s+(?<guard>IF\s+NOT\s+EXISTS\s+)?(?<name>#{IDENTIFIER}(?:\s*\.\s*#{IDENTIFIER})?)/i
     private_constant :MAX_NAMED_TABLES, :IDENTIFIER, :CREATE_TABLE
+
+    # Decides which schema of PostgreSQL a name without one means, for the statements after it
+    SEARCH_PATH = /\ASET\s+(?:SESSION\s+)?search_path\b/i
+    private_constant :SEARCH_PATH
+
+    # What a hand-written file does to take something out of the way of a table
+    MAKES_ROOM = /\A(?:DROP|RENAME|ALTER\b.*\b(?:RENAME|SET\s+SCHEMA))\b/im
+    private_constant :MAKES_ROOM
+
+    # After which a name may mean another table, or a table may be gone. No dump of this gem has one
+    MOVES = %r{\A(?:DROP|RENAME|RESET|ROLLBACK|USE|DO|SELECT|CALL|SET\s+(?:LOCAL|SCHEMA))\b|\A/\*!|\AALTER\b.*\b(?:RENAME|SET\s+SCHEMA)\b}im
+    private_constant :MOVES
+
+    # What may differ in two texts that create the same table
+    NOTATION = %r{/\*(?!!).*?\*/|(?:--|\#)[^\n]*|\bIF\s+NOT\s+EXISTS\b|["`;\s]}im
+    private_constant :NOTATION
+
+    # A line end of old Macs
+    CARRIAGE_RETURN = /\r(?!\n)/n
+    private_constant :CARRIAGE_RETURN
 
     # The files of a schema directory that a load reads
     SQL_FILES = ['_header.sql', '[0-9]*_*/*.sql'].freeze
@@ -80,7 +107,7 @@ module BetterStructureSql
     # @param path [String] Schema file or directory
     # @return [String] SHA1 of the file, or of every SQL file of the directory in path order
     def self.schema_sha1(path)
-      files = File.directory?(path) ? Dir.glob(File.join(path, '**', '*.sql')) : [path]
+      files = File.directory?(path) ? Dir.glob('**/*.sql', base: path).map { |file| File.join(path, file) } : [path]
       OpenSSL::Digest::SHA1.hexdigest(files.map { |file| File.read(file) }.join("\n"))
     end
 
@@ -111,6 +138,27 @@ module BetterStructureSql
       in_load_order(files.keys).map { |name| terminated(files.fetch(name)) }.join("\n\n")
     end
 
+    # Reads a schema as a load does, without a connection
+    #
+    # @api private
+    # @param path [Pathname, String] Schema file or directory
+    # @param dialect [Symbol] :postgresql, :mysql or :sqlite
+    # @return [Integer] Number of statements a load would run
+    # @raise [LoadError] If a load would refuse the files before it runs anything
+    def self.check(path, dialect:)
+      new.instance_eval { read_statements(sql_files(Rails.root.join(path)), dialect).size }
+    end
+
+    # A command for one database. Without a name, db:drop drops every database of the environment
+    #
+    # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig]
+    # @param tasks [Array<String>] For example "db:drop", "db:create", "db:schema:load"
+    # @return [String] "rails db:drop db:create", or "rails db:drop:animals db:create:animals" next to other databases
+    def self.rails_command(db_config, *tasks)
+      only_one = ActiveRecord::Base.configurations.configs_for(env_name: db_config.env_name).map(&:database) == [db_config.database]
+      "rails #{tasks.map { |task| only_one ? task : "#{task}:#{db_config.name}" }.join(' ')}"
+    end
+
     # A hand-written file may lack the last ";". The first statement of the next file would then belong to it.
     # Whether a ";" behind a comment sign ends anything is not worth finding out: another one never hurts.
     def self.terminated(sql)
@@ -121,8 +169,11 @@ module BetterStructureSql
 
     attr_reader :config
 
-    def initialize(config = BetterStructureSql.configuration)
+    # @param config [Configuration]
+    # @param rehearsal [Boolean] Whether the same load is still to come: then this one sends no event and warns of nothing
+    def initialize(config = BetterStructureSql.configuration, rehearsal: false)
       @config = config
+      @rehearsal = rehearsal
     end
 
     # Loads a schema file or directory into the current database
@@ -137,7 +188,7 @@ module BetterStructureSql
       full_path = Rails.root.join(path || config.output_path)
       format ||= full_path.file? && full_path.extname == '.rb' ? :ruby : :sql
 
-      Instrumentation.instrument(:load, path: full_path.to_s) do |event|
+      instrument(full_path) do |event|
         if format == :ruby
           # Not load_schema_current: that one loads the file into every database of the environment
           ActiveRecord::Tasks::DatabaseTasks.load_schema(ActiveRecord::Base.connection_db_config, :ruby, full_path.to_s)
@@ -165,6 +216,10 @@ module BetterStructureSql
 
     private
 
+    def instrument(path, &)
+      @rehearsal ? yield({}) : Instrumentation.instrument(:load, path: path.to_s, &)
+    end
+
     # Rails 7.2 moved internal_metadata from the connection to the pool
     def internal_metadata
       pool = ActiveRecord::Base.connection_pool
@@ -176,30 +231,103 @@ module BetterStructureSql
       dialect = dialect_of(connection)
       statements = read_statements(files, dialect)
       event.update(file_count: files.size, statement_count: statements.size)
-      refuse_existing_tables(connection, dialect, statements)
+      own_room = in_own_room(statements, dialect)
+      refuse_existing_tables(connection, dialect, statements - own_room)
+      statements = without_guard(statements, own_room, dialect)
+      statements = keep_rails_tables(statements) if dialect == :sqlite
       execute(connection, dialect, statements)
     end
 
     # A dump says CREATE TABLE IF NOT EXISTS. A table that exists would stay as it is, and the versions of the
     # migrations that change it would be recorded as run. Rails creates its own two tables before some loads.
+    #
+    # SQLite does not store IF NOT EXISTS, so its dumps have none: there a table that exists stops the load anyway,
+    # and this tells why.
     def refuse_existing_tables(connection, dialect, statements)
-      rails_tables = [ActiveRecord::Base.schema_migrations_table_name, ActiveRecord::Base.internal_metadata_table_name].map { |name| name.split('.').last }
-      created = statements.filter_map { |statement| created_table(statement, dialect) }.reject { |_, table| rails_tables.include?(table) }
-      existing = existing_tables(connection, dialect, created).map { |names| names.compact.join('.') }
+      guarded = statements.select { |statement| dialect == :sqlite || statement.text[CREATE_TABLE, :guard] || statement.text.match?(SEARCH_PATH) }
+      existing =
+        if dialect == :postgresql
+          existing_relations(connection, guarded)
+        else
+          existing_tables(connection, dialect, created_tables(guarded, dialect)).map { |names| names.compact.join('.') }
+        end
       return if existing.empty?
 
+      db_config = connection.pool.db_config
       raise LoadError, "The database has tables of this schema already: #{existing.first(MAX_NAMED_TABLES).join(', ')}#{' ...' if existing.size > MAX_NAMED_TABLES}. " \
-                       'A schema loads into an empty database (rails db:drop db:create db:schema:load). To update this one, run rails db:migrate'
+                       "A schema loads into an empty database (#{self.class.rails_command(db_config, 'db:drop', 'db:create', 'db:schema:load')}). " \
+                       "To update this one, run #{self.class.rails_command(db_config, 'db:migrate')}"
+    end
+
+    # The statements that create a table after another one that may have made room for it: it has the name of the table in it
+    def in_own_room(statements, dialect)
+      room = Set.new
+      statements.select do |statement|
+        room.merge(statement.text.scan(IDENTIFIER).map { |name| table_key(name.delete("'"), dialect).last }) if statement.text.match?(MAKES_ROOM)
+        name = statement.text[CREATE_TABLE, :name]
+        name && room.include?(table_key(name, dialect).last)
+      end
+    end
+
+    # Whether there is room only the server knows. It says so when the first of them has no IF NOT EXISTS
+    def without_guard(statements, own_room, dialect)
+      first = own_room.uniq { |statement| table_key(statement.text[CREATE_TABLE, :name], dialect) }
+      statements.map { |statement| first.include?(statement) ? statement.with(text: statement.text.sub(/\bIF\s+NOT\s+EXISTS\s+/i, '')) : statement }
+    end
+
+    # The server skips the second CREATE TABLE IF NOT EXISTS of a table without a word, with the columns that only that one
+    # has: what two branches leave when they put a table into different files, and the merge is resolved by hand. Those are
+    # in one directory. The table of a hand-written file is also in the dump, in the words of the server.
+    def refuse_tables_created_twice(statements, dialect)
+      return if statements.any? { |statement| statement.text.match?(MOVES) }
+
+      statements.each_with_object({}) do |statement, created|
+        next created.clear if statement.text.match?(SEARCH_PATH)
+        next unless (name = statement.text[CREATE_TABLE, :name])
+
+        first = created[[File.dirname(statement.path), table_key(name, dialect)]] ||= statement
+        # Without IF NOT EXISTS the server refuses it itself. The same table once more changes nothing
+        next if !statement.text[CREATE_TABLE, :guard] || [first, statement].map { |source| source.text.gsub(NOTATION, '').downcase }.uniq.one?
+
+        raise LoadError, "#{position(statement)}: the table #{created_table(statement, dialect).compact.join('.')} is created here and in #{position(first)}, with other contents. " \
+                         'The server would keep the first one and skip this one without an error. Leave one of them, as a new dump does'
+      end
+    end
+
+    # The IF NOT EXISTS that the dumps of the other databases have, for the tables Rails may have created before
+    def keep_rails_tables(statements)
+      statements.map do |statement|
+        next statement unless rails_tables.include?(created_table(statement, :sqlite)&.last)
+
+        statement.with(text: statement.text.sub(/\ACREATE\s+TABLE\s+(?!IF\s)/i, 'CREATE TABLE IF NOT EXISTS '))
+      end
+    end
+
+    def rails_tables
+      [ActiveRecord::Base.schema_migrations_table_name, ActiveRecord::Base.internal_metadata_table_name].map { |name| name.split('.').last }
+    end
+
+    # @return [Array<Array(String, String)>] Schema, nil for the current one, and name of each table, without those of Rails
+    def created_tables(statements, dialect)
+      statements.filter_map { |statement| created_table(statement, dialect) }.reject { |_, table| rails_tables.include?(table) }
     end
 
     # @return [Array(String, String), nil] Schema, nil for the current one, and name of the table the statement creates
     def created_table(statement, dialect)
       name = statement.text[CREATE_TABLE, :name]
-      return unless name
+      names_in(name, dialect) if name
+    end
 
+    # @return [Array(String, String)] Schema, nil for the current one, and name of the table
+    def names_in(name, dialect)
       schema, table = name.scan(IDENTIFIER).map { |identifier| unquote(identifier, dialect) }
       # "main" is the database file itself
       table && !(dialect == :sqlite && schema.casecmp?('main')) ? [schema, table] : [nil, table || schema]
+    end
+
+    # What two names of one table have in common. SQLite takes "Users" for users
+    def table_key(name, dialect)
+      names_in(dialect == :sqlite ? name.downcase(:ascii) : name, dialect)
     end
 
     def unquote(identifier, dialect)
@@ -209,10 +337,61 @@ module BetterStructureSql
       identifier[1...-1].gsub(quote * 2, quote)
     end
 
-    # The tables, and views of the same name, that the server would take for the ones to create
+    # PostgreSQL skips a table when anything else in its schema has the name: a view, a sequence, an index, a type
+    #
+    # @return [Array<String>] Names as the file or the connection would write them
+    def existing_relations(connection, statements)
+      return [] if created_tables(statements, :postgresql).empty?
+
+      created = tables_with_schema(connection, statements)
+      return [] if created.empty?
+
+      schemas = created.keys.map(&:first).uniq
+      present = connection.select_rows(<<~SQL.squish)
+        SELECT n.nspname, c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname IN (#{schemas.map { |schema| connection.quote(schema) }.join(', ')})
+      SQL
+      created.values_at(*(created.keys & present))
+    end
+
+    # @return [Hash<Array(String, String), String>] Name to show for each table, by its schema and name
+    def tables_with_schema(connection, statements)
+      current = connection.select_value('SELECT current_schema()')
+      # See #with_postgresql_session
+      start = statements.any? { |statement| statement.text.match?(SEARCH_PATH) } ? 'public' : current
+
+      statements.slice_before { |statement| statement.text.match?(SEARCH_PATH) }.each_with_object({}) do |part, names|
+        tables = created_tables(part, :postgresql)
+        next if tables.empty?
+
+        default = part.first.text.match?(SEARCH_PATH) ? schema_for(connection, part.first) : start
+        tables.each do |schema, table|
+          target = schema || default
+          # Without a target the file creates the schema itself, so it is empty
+          names[[target, table]] = schema || target != current ? "#{target}.#{table}" : table if target
+        end
+      end
+    end
+
+    # The schema that new tables go to after a SET search_path. Only the server knows: "$user", schemas that do not exist
+    def schema_for(connection, path)
+      schema = nil
+      connection.transaction(requires_new: true) do
+        connection.execute(path.text)
+        schema = connection.select_value('SELECT current_schema()')
+        raise ActiveRecord::Rollback
+      end
+      schema
+    rescue ActiveRecord::StatementInvalid => e
+      raise LoadError, failure_message(path, e)
+    end
+
+    # The tables, and views of the same name, that MySQL or SQLite would take for the ones to create
     def existing_tables(connection, dialect, tables)
       schemas = dialect == :sqlite ? [] : tables.filter_map(&:first).uniq
-      present = connection.data_sources.map { |name| [nil, name] }
+      # Rails leaves out virtual tables
+      names = dialect == :sqlite ? connection.select_values("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')") : connection.data_sources
+      present = names.map { |name| [nil, name] }
       present += connection.select_rows(<<~SQL.squish) if schemas.any?
         SELECT table_schema, table_name FROM information_schema.tables
         WHERE table_schema IN (#{schemas.map { |schema| connection.quote(schema) }.join(', ')})
@@ -250,15 +429,53 @@ module BetterStructureSql
     # A sql_mode that one file sets decides what a backslash means in the next ones as well
     def read_statements(files, dialect)
       sql_mode = ''
-      files.flat_map do |file|
-        lexer = SqlLexer.new(File.read(file), dialect:, sql_mode:)
-        statements = lexer.statements.map { |statement| SourceStatement.new(path: file, line: statement.line, text: statement.text) }
+      statements = files.flat_map do |file|
+        text = File.read(file)
+        lexer = SqlLexer.new(text, dialect:, sql_mode:)
+        found = source_statements(file, lexer)
+        refuse_hidden_statements(found, file, SqlLexer.new(text.b.gsub(CARRIAGE_RETURN, "\n"), dialect:, sql_mode:)) if dialect != :postgresql && text.b.match?(CARRIAGE_RETURN)
+        refuse_misread(found, dialect, lexer.unclosed)
         sql_mode = lexer.sql_mode
-        cut_off = statements.last if statements.last&.text&.match?(%r{\A/\*(?!M?!)})
-        raise LoadError, "#{position(cut_off)}: the file ends within a comment, it may be cut off" if cut_off
-
-        statements
+        found
       end
+      refuse_tables_created_twice(statements, dialect)
+      statements
+    end
+
+    def source_statements(file, lexer)
+      lexer.statements.map { |statement| SourceStatement.new(path: file, line: statement.line, text: statement.text) }
+    end
+
+    # Only a line feed ends a comment for MySQL and SQLite. In a file with the line ends of old Macs the first comment
+    # takes all that follows with it, and the load would create nothing without an error
+    #
+    # @param lexer [SqlLexer] Of the same text with line feeds
+    def refuse_hidden_statements(seen, file, lexer)
+      meant = source_statements(file, lexer)
+      return if meant.size <= seen.size
+
+      seen = seen.map { |statement| statement.text.b.gsub(CARRIAGE_RETURN, "\n") }
+      hidden, = meant.zip(seen).find { |statement, text| statement.text.b != text }
+      raise LoadError, "#{position(hidden)}: a carriage return ends no line for this database, so a comment before the end of this statement hides what follows it. " \
+                       "Save the file with line feeds as line ends\nStatement: #{excerpt(hidden)}"
+    end
+
+    # Statements that a server would take for something else than the file says, or report without telling where they are
+    def refuse_misread(statements, dialect, unclosed)
+      foreign = statements.find { |statement| !statement.text.valid_encoding? }
+      raise LoadError, "#{position(foreign)}: the statement is not UTF-8 text" if foreign
+
+      # In MySQL a string may have one
+      cut = statements.find { |statement| statement.text.include?("\0") } unless dialect == :mysql
+      raise LoadError, "#{position(cut)}: the statement has a NUL character, and the server would read only what stands before it" if cut
+
+      # Before the end of the file, which the quotes in the rows may have moved
+      copy = statements.find { |statement| statement.text.match?(COPY_ROWS) } if dialect == :postgresql
+      raise LoadError, "#{position(copy)}: COPY ... FROM stdin reads rows that only psql can send. Write them as INSERT" if copy
+      return unless unclosed
+
+      inside = unclosed == '/*' ? 'a comment' : "a string or name after #{unclosed}"
+      raise LoadError, "#{position(statements.last)}: the file ends within #{inside}, it may be cut off"
     end
 
     def execute(connection, dialect, statements)
@@ -273,6 +490,7 @@ module BetterStructureSql
           with_sqlite_session(connection) { execute_after_pragmas(connection, statements) }
         else
           with_mysql_session(connection, statements) { |binary| execute_each(connection, statements, binary:) }
+          warn_of_unusable_keys(connection, statements)
         end
       end
     end
@@ -325,7 +543,7 @@ module BetterStructureSql
         before = postgresql_settings(connection, custom)
         connection.execute(POSTGRESQL_LOAD_SETTINGS)
         # A single file sets its path after the extensions, and those are of public. One that sets none means the connection's
-        connection.execute('SET search_path TO public') if statements.any? { |statement| statement.text.start_with?('SET search_path') }
+        connection.execute('SET search_path TO public') if statements.any? { |statement| statement.text.match?(SEARCH_PATH) }
         yield
       ensure
         changed = before.to_a - postgresql_settings(connection, custom)
@@ -373,11 +591,67 @@ module BetterStructureSql
       connection.execute("SET #{saved.join(', ')}, SESSION sql_mode = ''")
       begin
         connection.execute("SET SESSION sql_mode = #{connection.quote(sql_mode)}")
+        accept_innodb_warnings(connection)
         yield read_statements_as_utf8(connection)
       ensure
         changed = before - mysql_session_variables(connection, statements)
         connection.execute("SET #{changed.map { |name, _| "SESSION #{name} = @load_#{name}" }.join(', ')}") if changed.any?
       end
+    end
+
+    # The strict mode of InnoDB refuses tables that exist: those created before it was the default, or without it, such as
+    # a wide one with ROW_FORMAT=COMPACT. Not every account of MySQL may switch it off, and few schemas need that.
+    def accept_innodb_warnings(connection)
+      connection.execute('SET SESSION innodb_strict_mode = OFF')
+    rescue ActiveRecord::StatementInvalid => e
+      raise unless [e.cause.try(:error_number), e.cause.try(:error_code)].include?(MYSQL_ACCESS_DENIED) # mysql2, trilogy
+    end
+
+    # With foreign_key_checks off, by the file or for the connection, a key may refer to a table that comes later, and
+    # to one that never comes or that it does not fit. The dumped database may be like that, so it has to load. But a
+    # wrong merge of two branches looks the same, so whoever runs the task has to see it.
+    def warn_of_unusable_keys(connection, statements)
+      missing, unfit = unusable_keys(connection).partition(&:last)
+      places = statements.filter_map { |statement| [created_table(statement, :mysql)&.last, position(statement)] }.to_h
+      name = ->((table, key, referenced)) { "#{table}.#{key} to #{referenced}#{" (#{places[table]})" if places[table]}" }
+
+      warn_everywhere("Foreign keys refer to tables that do not exist: #{missing.map(&name).join(', ')}. The server refuses rows with values in such a key") if missing.any?
+      return if unfit.empty?
+
+      warn_everywhere("Foreign keys do not fit the table they refer to: #{unfit.map(&name).join(', ')}. The column there is missing, starts no index, or has another " \
+                      'type or collation, or it is a view or a table of another engine. The server refuses rows with values in such a key')
+    end
+
+    # @return [Array<Array(String, String, String, Boolean)>] Table, key, table it refers to, and whether that one is missing
+    def unusable_keys(connection)
+      rows = connection.select_rows(<<~SQL.squish)
+        SELECT r.table_name, r.constraint_name,
+          IF(r.unique_constraint_schema = r.constraint_schema, r.referenced_table_name, CONCAT(r.unique_constraint_schema, '.', r.referenced_table_name)),
+          t.table_name IS NULL
+        FROM information_schema.referential_constraints r
+        LEFT JOIN information_schema.tables t ON t.table_schema = r.unique_constraint_schema AND t.table_name = r.referenced_table_name
+        WHERE r.constraint_schema = DATABASE() AND #{unusable_key(connection)} ORDER BY 1, 2
+      SQL
+      rows.map { |*names, missing| [*names, missing == 1] }
+    end
+
+    # True for a missing table as well, which has no engine.
+    #
+    # MariaDB names the index that a key uses, unique or not, and none when it found no index that fits. MySQL names
+    # unique ones only, but refuses a key that does not fit. What it lets pass is a table whose engine knows no keys,
+    # unless the server checks them itself (since 9.6), and a view.
+    def unusable_key(connection)
+      return 'r.unique_constraint_name IS NULL' if adapter(connection, :mysql).mariadb?
+      return 't.engine IS NULL' if connection.show_variable('innodb_native_foreign_keys').to_s == '0'
+
+      "COALESCE(t.engine, '') NOT IN ('InnoDB', 'ndbcluster')"
+    end
+
+    def warn_everywhere(message)
+      return if @rehearsal
+
+      Rails.logger&.warn(message)
+      $stderr.puts message # rubocop:disable Style/StderrPuts -- warn is silent under ruby -W0
     end
 
     # @return [Array<Array(String, String)>] Names and values of the variables a load can change. One the server
@@ -411,7 +685,7 @@ module BetterStructureSql
         next create_materialized_view(connection, statement, sql) if sql.start_with?('CREATE MATERIALIZED VIEW')
 
         connection.execute(binary ? sql.b : sql)
-      rescue ActiveRecord::StatementInvalid => e
+      rescue ActiveRecord::ActiveRecordError => e # not only StatementInvalid, see #reason
         raise LoadError, failure_message(statement, e)
       end
     end
@@ -424,20 +698,31 @@ module BetterStructureSql
       raise # a timeout, a deadlock: says nothing about the query
     rescue ActiveRecord::StatementInvalid => e
       connection.execute("#{sql}\nWITH NO DATA")
-      Rails.logger&.warn("Materialized view left empty, REFRESH it when its tables have rows. Its query failed: #{failure_message(statement, e)}")
+      Rails.logger&.warn("Materialized view left empty, REFRESH it when its tables have rows. Its query failed: #{failure_message(statement, e)}") unless @rehearsal
     end
 
     def failure_message(statement, error)
-      "#{position(statement)}: #{reason(error)}\nStatement: #{statement.text.lines.first.strip[0, MAX_EXCERPT_LENGTH]}"
+      "#{position(statement)}: #{reason(error)}\nStatement: #{excerpt(statement)}"
+    end
+
+    def excerpt(statement)
+      statement.text.lines.first.strip[0, MAX_EXCERPT_LENGTH]
     end
 
     def position(statement)
       "#{statement.path.delete_prefix("#{Rails.root}#{File::SEPARATOR}")}:#{statement.line}"
     end
 
-    # Drivers may return bytes, which cannot be joined with UTF-8 text
+    # Rails explains a foreign key that MySQL refuses, but takes the IF of IF NOT EXISTS for the name of the table, and
+    # raises an error of its own when the column does not exist. The words of the server are the cause of both.
     def reason(error)
-      error.message.dup.force_encoding(Encoding::UTF_8).scrub.strip
+      message = error.message
+      if error.is_a?(ActiveRecord::MismatchedForeignKey) || !error.is_a?(ActiveRecord::StatementInvalid)
+        error = error.cause while error.is_a?(ActiveRecord::ActiveRecordError) && error.cause
+        message = "#{error.class}: #{error.message}"
+      end
+      # Drivers may return bytes, which cannot be joined with UTF-8 text
+      message.dup.force_encoding(Encoding::UTF_8).scrub.strip
     end
 
     # Query log tags are comments: MySQL would store them in routine and trigger bodies

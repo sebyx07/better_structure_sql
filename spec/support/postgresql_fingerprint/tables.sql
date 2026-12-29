@@ -29,6 +29,7 @@ CROSS JOIN LATERAL (
   ) AS by_parent
 ) given
 WHERE con.connamespace = 'public'::regnamespace AND con.contype = 'n' AND con.conrelid <> 0
+  AND con.conrelid NOT IN (SELECT oid FROM pg_class WHERE relkind = 'f')
 UNION ALL
 SELECT 'table settings ' || c.relname || ' replica_identity=' || c.relreplident::text
        || coalesce(' using ' || (SELECT i.indexrelid::regclass::text FROM pg_index i WHERE i.indrelid = c.oid AND i.indisreplident), '')

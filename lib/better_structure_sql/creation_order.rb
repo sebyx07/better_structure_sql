@@ -9,9 +9,10 @@ module BetterStructureSql
   # The adapter reports the dependencies (PostgreSQL records them in pg_depend);
   # an adapter that reports none keeps the fixed order.
   #
-  # Column defaults and checks are nodes of their own ("relation:t" needs "default:t.id",
-  # which needs a function). They count as part of their table or view, unless the function needs
-  # that itself: then they are {#detached?} and have to be added later.
+  # Column defaults, checks, exclusion constraints, and the indexes and statistics of a materialized view
+  # are nodes of their own ("relation:t" needs "default:t.id", which needs a function). They count as part
+  # of their table, view or domain, unless the function needs that itself: then they are {#detached?} and
+  # have to be added later.
   class CreationOrder
     RELATION_PREFIX = 'relation:'
     FUNCTION_PREFIX = 'function:'
@@ -22,6 +23,13 @@ module BetterStructureSql
     STATISTICS_PREFIX = 'statistics:'
     DEFAULT_PREFIX = 'default:'
     CHECK_PREFIX = 'check:'
+    DOMAIN_DEFAULT_PREFIX = 'domain_default:'
+    VIEW_INDEX_PREFIX = 'view_index:'
+    VIEW_STATISTICS_PREFIX = 'view_statistics:'
+
+    # What a statement of its own can add to an object that exists
+    PART_PREFIXES = [DEFAULT_PREFIX, CHECK_PREFIX, DOMAIN_DEFAULT_PREFIX, VIEW_INDEX_PREFIX, VIEW_STATISTICS_PREFIX].freeze
+    private_constant :PART_PREFIXES
 
     # A statement to place
     #
@@ -89,16 +97,34 @@ module BetterStructureSql
       "#{DEFAULT_PREFIX}#{relation}.#{column}"
     end
 
-    # @param table [String] Table name
-    # @param constraint [String] Name of a CHECK constraint
+    # @param owner [String] Table or domain name
+    # @param constraint [String] Name of a CHECK or EXCLUDE constraint
     # @return [String] Dependency key
-    def self.check_key(table, constraint)
-      "#{CHECK_PREFIX}#{table}.#{constraint}"
+    def self.check_key(owner, constraint)
+      "#{CHECK_PREFIX}#{owner}.#{constraint}"
+    end
+
+    # @param name [String] Domain name
+    # @return [String] Dependency key of its default
+    def self.domain_default_key(name)
+      "#{DOMAIN_DEFAULT_PREFIX}#{name}"
+    end
+
+    # @param name [String] Name of an index of a materialized view
+    # @return [String] Dependency key
+    def self.view_index_key(name)
+      "#{VIEW_INDEX_PREFIX}#{name}"
+    end
+
+    # @param name [String] Name of extended statistics on a materialized view
+    # @return [String] Dependency key
+    def self.view_statistics_key(name)
+      "#{VIEW_STATISTICS_PREFIX}#{name}"
     end
 
     # @param dependencies [Hash<String, Array<String>>] Dependency key => keys it depends on
     def initialize(dependencies)
-      parts, objects = dependencies.partition { |key, _| key.start_with?(DEFAULT_PREFIX, CHECK_PREFIX) }.map(&:to_h)
+      parts, objects = dependencies.partition { |key, _| key.start_with?(*PART_PREFIXES) }.map(&:to_h)
       @detached = parts.empty? ? Set.new : resolver(dependencies.keys, dependencies).cycles.flatten.to_set & parts.keys
 
       @dependencies = objects.to_h do |key, needs|
@@ -107,17 +133,18 @@ module BetterStructureSql
       objects.each do |key, needs|
         needs.each { |need| @dependencies[need] = [key, *parts.fetch(need)] if @detached.include?(need) }
       end
+      check_domains_before_use
     end
 
-    # Whether a column default or check cannot come with its table or view, because what it calls needs that
+    # Whether a part cannot come with its table, view or domain, because what it calls needs that
     #
-    # @param key [String] Dependency key of the default or check
+    # @param key [String] Dependency key of the default, constraint, index or statistics
     # @return [Boolean]
     def detached?(key)
       @detached.include?(key)
     end
 
-    # @return [Boolean] Whether any default or check is {#detached?}
+    # @return [Boolean] Whether any part is {#detached?}
     def detached_parts?
       @detached.any?
     end
@@ -183,6 +210,24 @@ module BetterStructureSql
     end
 
     private
+
+    # PostgreSQL adds no check to a domain while a table has an array, a composite type or a range of it. So the types
+    # and relations that use the domain wait for a detached check, except those that the check itself needs.
+    # The dependencies do not tell how they use it.
+    def check_domains_before_use
+      checks = @detached.select { |key| key.start_with?(CHECK_PREFIX) }.sort
+      checks.each do |check|
+        domain = @dependencies.fetch(check).first
+        next unless domain.start_with?(TYPE_PREFIX)
+
+        needed = needed_by([check])
+        @dependencies.each do |key, needs|
+          next unless key.start_with?(TYPE_PREFIX, RELATION_PREFIX) && needs.include?(domain) && needed.exclude?(key)
+
+          @dependencies[key] = [*needs, check]
+        end
+      end
+    end
 
     # @param entries [Hash<String, Array<Entry>>] Entries by dependency key
     def entry_resolver(entries)

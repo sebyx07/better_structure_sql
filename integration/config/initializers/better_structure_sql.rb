@@ -5,6 +5,8 @@ BetterStructureSql.configure do |config|
   # db/schema/, one directory per section. MULTI_FILE_SCHEMA=false: one file, db/structure.sql.
   default_path = ENV['MULTI_FILE_SCHEMA'] == 'false' ? 'db/structure.sql' : 'db/schema'
   config.output_path = Rails.root.join(ENV.fetch('SCHEMA_OUTPUT_PATH', default_path))
+  # As the installer sets it. integration_sqlite/ and integration_mysql/ keep the default, :chunked
+  config.file_layout = :per_object
   config.search_path = 'public'
 
   # INCLUDE_COMMENTS=false, INCLUDE_TRIGGERS=false, ...: leave one kind of object out

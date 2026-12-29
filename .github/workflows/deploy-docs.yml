@@ -7,8 +7,12 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'docs/**' # the pages; the last match decides, and the site shows none of the next three
+      - '!docs/changelog/**'
+      - '!docs/idea/**'
+      - '!docs/standards/**'
       - 'llms.txt' # published as it is, with links to the pages added
-      - 'lib/better_structure_sql/version.rb' # the site shows the gem version
+      - 'lib/better_structure_sql/version.rb' # a release: the site shows the last final version
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 

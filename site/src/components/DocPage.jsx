@@ -13,7 +13,6 @@ export default function DocPage({ page, pages }) {
       <main id="content" tabIndex={-1}>
         <article className="prose">
           <h1>{page.title}</h1>
-          <p className="lead">{page.description}</p>
           <div dangerouslySetInnerHTML={{ __html: page.html }} />
         </article>
         <nav className="pager" aria-label="Previous and next page">
@@ -29,7 +28,7 @@ export default function DocPage({ page, pages }) {
           )}
         </nav>
         <p className="edit">
-          <a href={sourceUrl(`site/src/pages/${page.slug}.md`)}>Edit this page on GitHub</a>
+          <a href={sourceUrl(`docs/${page.file}`)}>Edit this page on GitHub</a>
         </p>
       </main>
     </div>

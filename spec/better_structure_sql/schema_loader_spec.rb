@@ -18,7 +18,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     allow(connection).to receive(:quote) { |value| "'#{value}'" }
     allow(connection).to receive(:select_value).with(/current_setting/).and_return('none')
     allow(connection).to receive(:select_value).with('SHOW client_encoding').and_return('UTF8')
-    allow(connection).to receive_messages(select_rows: [], data_sources: [], show_variable: 0)
+    allow(connection).to receive_messages(select_rows: [], data_sources: [], show_variable: 0, pool: ActiveRecord::Base.connection_pool)
   end
 
   after { FileUtils.rm_rf(temp_dir) }
@@ -76,10 +76,10 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       # Variables whose value a load has changed
       let(:session)        { {} }
       # Without the statements that set the session
-      let(:loaded) { executed.drop(3) }
+      let(:loaded) { executed.drop(4) }
 
       before do
-        adapter = double('adapter', load_sql_mode: 'STRICT_TRANS_TABLES')
+        adapter = double('adapter', load_sql_mode: 'STRICT_TRANS_TABLES', mariadb?: false)
         allow(BetterStructureSql::Adapters::Registry).to receive(:adapter_for).with(connection, adapter_override: :mysql).and_return(adapter)
         allow(connection).to receive(:select_rows).with(/\ASELECT @@SESSION.character_set_client/).and_return([character_sets])
         # A server that does not know restrict_fk_on_non_standard_key
@@ -102,13 +102,14 @@ RSpec.describe BetterStructureSql::SchemaLoader do
           session.update('lc_time_names' => 'de_DE', 'sql_mode' => 'STRICT_TRANS_TABLES', 'time_zone' => '+05:00')
           raise ActiveRecord::StatementInvalid, 'syntax error'
         end
-        variables = %w[character_set_client character_set_results collation_connection lc_time_names sql_mode time_zone]
+        variables = %w[character_set_client character_set_results collation_connection innodb_strict_mode lc_time_names sql_mode time_zone]
 
         expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /:2: syntax error/)
         expect(executed).to eq(
           [
             "SET #{variables.map { |name| "@load_#{name} = @@SESSION.#{name}" }.join(', ')}, SESSION sql_mode = ''",
             "SET SESSION sql_mode = 'STRICT_TRANS_TABLES'",
+            'SET SESSION innodb_strict_mode = OFF',
             "SET SESSION character_set_client = utf8mb4, SESSION collation_connection = COLLATION(CONVERT('' USING utf8mb4))",
             'SET @saved_time_zone = @@time_zone, @saved_lc_time_names = @@lc_time_names, ' \
             "time_zone = '+05:00', lc_time_names = 'de_DE'",
@@ -280,6 +281,149 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     end
   end
 
+  context 'when the application has several databases' do
+    def configure(**databases)
+      settings = databases.to_h { |name, database| [name.to_s, { 'adapter' => 'postgresql', 'database' => database }] }
+      configurations = ActiveRecord::DatabaseConfigurations.new('test' => settings, 'production' => { 'primary' => { 'adapter' => 'postgresql', 'database' => 'live' } })
+      allow(ActiveRecord::Base).to receive(:configurations).and_return(configurations)
+      configurations.configs_for(env_name: 'test')
+    end
+
+    it 'names the one to drop: without a name, db:drop drops them all' do
+      primary, animals = configure(primary: 'shop', animals: 'zoo')
+
+      expect(described_class.rails_command(animals, 'db:drop', 'db:schema:load')).to eq('rails db:drop:animals db:schema:load:animals')
+      expect(described_class.rails_command(primary, 'db:migrate')).to eq('rails db:migrate:primary')
+      expect(described_class.rails_command(configure(primary: 'shop').first, 'db:drop', 'db:create')).to eq('rails db:drop db:create')
+      # Not the database that the plain command would drop
+      expect(described_class.rails_command(animals, 'db:drop')).to eq('rails db:drop:animals')
+    end
+
+    it 'does so in the message about a database that has the tables already' do
+      _, animals = configure(primary: 'shop', animals: 'zoo')
+      allow(connection).to receive_messages(pool: double(db_config: animals), select_rows: [%w[public cats]])
+      allow(connection).to receive(:select_value).with('SELECT current_schema()').and_return('public')
+      write('05_tables/a.sql', "CREATE TABLE IF NOT EXISTS cats (id int);\n")
+
+      expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: cats\. .*\(rails db:drop:animals db:create:animals db:schema:load:animals\)\. .*rails db:migrate:animals\z/)
+    end
+  end
+
+  describe '.check' do
+    let(:dialects)   { %i[postgresql mysql sqlite] }
+    let(:unfinished) { BetterStructureSql::FileWriter.const_get(:UNFINISHED_HEADER, false) }
+
+    def refusal(path, dialect)
+      described_class.check(path, dialect:)
+      nil
+    rescue described_class::LoadError => e
+      e.message
+    end
+
+    before { allow(BetterStructureSql).to receive(:connection).and_raise('needs no connection') }
+
+    it 'tells how many statements a load would read, in a file or a directory' do
+      write('_header.sql', "SET a = 1;\n")
+      write('05_tables/a.sql', "-- Tables\nCREATE TABLE a (id int);\n\nCREATE TABLE b (id int);\n")
+      write('notes.sql', "'")
+
+      dialects.each do |dialect|
+        expect(described_class.check(schema_dir, dialect:)).to eq(3)
+        expect(described_class.check(schema_dir.join('05_tables/a.sql').to_s, dialect:)).to eq(2)
+        expect(described_class.check(schema_dir.join('_header.sql'), dialect:)).to eq(1)
+      end
+    end
+
+    it 'refuses what a load refuses before it runs anything, with the file and the line' do
+      write('_header.sql', "SET a = 1;\n")
+      { "SELECT 1;\nSELECT 'cut" => ":2: the file ends within a string or name after ', it may be cut off", "SELECT 1;\n\nSELECT '\xFF';\n" => ':3: the statement is not UTF-8 text' }.each do |sql, reason|
+        write('05_tables/a.sql', sql)
+        write('05_tables/b.sql', "SELECT 'odd number of quotes;")
+
+        dialects.each { |dialect| expect(refusal(schema_dir, dialect)).to eq("#{schema_dir}/05_tables/a.sql#{reason}") }
+      end
+      expect(refusal(temp_dir.join('missing'), :sqlite)).to include('Schema path not found')
+    end
+
+    it 'refuses the header of a dump that was interrupted, also when it is all there is' do
+      write('_header.sql', unfinished)
+
+      dialects.each do |dialect|
+        expect(refusal(schema_dir, dialect)).to eq("#{schema_dir}/_header.sql:1: the file ends within a comment, it may be cut off")
+        expect(refusal(schema_dir.join('_header.sql'), dialect)).to end_with('_header.sql:1: the file ends within a comment, it may be cut off')
+      end
+    end
+
+    it 'goes by the dialect: a line end of old Macs ends a comment on PostgreSQL only' do
+      write('05_tables/a.sql', "-- Tables\rCREATE TABLE a (id int);\r")
+
+      expect(described_class.check(schema_dir, dialect: :postgresql)).to eq(1)
+      %i[mysql sqlite].each { |dialect| expect(refusal(schema_dir, dialect)).to match(%r{05_tables/a\.sql:2: .*carriage return.*CREATE TABLE a \(id int\);}m) }
+    end
+
+    it 'refuses a table that the files create twice, which the server would skip the second time without a word' do
+      write('05_tables/000001.sql', "-- Tables\nCREATE TABLE IF NOT EXISTS \"users\" (\n  \"id\" int\n);\n")
+      write('05_tables/000002.sql', "CREATE TABLE IF NOT EXISTS \"posts\" (\"id\" int);\n\nCREATE TABLE IF NOT EXISTS \"users\" (\n  \"id\" int,\n  \"email\" text\n);\n")
+
+      dialects.each do |dialect|
+        expect(refusal(schema_dir, dialect)).to match(%r{\A\S+/05_tables/000002\.sql:3: the table users is created here and in \S+/05_tables/000001\.sql:2, })
+      end
+    end
+
+    # A dump writes the table of a hand-written file as well, in the words of the server
+    it 'compares files of one directory only' do
+      write('05_tables/000001.sql', "CREATE TABLE IF NOT EXISTS audit (\n  id bigint NOT NULL,\n  PRIMARY KEY (id)\n);\n")
+      write('30_custom/audit.sql', "CREATE TABLE IF NOT EXISTS audit (id bigserial PRIMARY KEY);\n")
+      dialects.each { |dialect| expect(refusal(schema_dir, dialect)).to be_nil }
+
+      write('30_custom/b.sql', "CREATE TABLE IF NOT EXISTS audit (id int);\n")
+      dialects.each { |dialect| expect(refusal(schema_dir, dialect)).to match(%r{30_custom/b\.sql:1: the table audit is created here and in \S+/30_custom/audit\.sql:1, }) }
+    end
+
+    it 'takes a table for the same however it is written' do
+      [
+        "CREATE TABLE IF NOT EXISTS a (\n  x int\n);", 'CREATE TABLE IF NOT EXISTS a (x int /* the x */);', "create table if not exists a (x INT) -- a\n;", 'CREATE TABLE IF NOT EXISTS "a" ("x" int);'
+      ].each do |other|
+        write('structure.sql', "CREATE TABLE a (x int);\n#{other}\n")
+        dialects.each { |dialect| expect([other, refusal(schema_dir.join('structure.sql'), dialect)]).to eq([other, nil]) }
+      end
+    end
+
+    it 'leaves files alone that move or drop something: only the server knows then what a name means' do
+      [
+        "SET SCHEMA 'two';", "SELECT pg_catalog.set_config('search_path', 'two', false);", 'SET LOCAL search_path TO two;', 'RESET search_path;', 'DROP SCHEMA one CASCADE;', 'ALTER TABLE a SET SCHEMA two;',
+        'DO $$ BEGIN DROP TABLE a; END $$;', 'CALL drop_all();', 'USE `two`;', 'RENAME TABLE a TO b;', 'ROLLBACK;'
+      ].each do |between|
+        write('structure.sql', "CREATE TABLE a (x int);\n#{between}\nCREATE TABLE IF NOT EXISTS a (x int, y int);\n")
+        dialects.each { |dialect| expect([between, refusal(schema_dir.join('structure.sql'), dialect)]).to eq([between, nil]) }
+      end
+    end
+
+    it 'takes a conditional comment for what it is: a statement of MySQL, and nothing for the others' do
+      write('structure.sql', "CREATE TABLE a (x int);\n/*!40000 DROP TABLE IF EXISTS a */;\nCREATE TABLE IF NOT EXISTS a (x int, y int);\n")
+      expect(dialects.select { |dialect| refusal(schema_dir.join('structure.sql'), dialect) }).to match_array(%i[postgresql sqlite])
+
+      write('structure.sql', "CREATE TABLE a (x int);\nCREATE TABLE IF NOT EXISTS a (x int) /*!50100 PARTITION BY HASH (x) */;\n")
+      expect(refusal(schema_dir.join('structure.sql'), :mysql)).to include('is created here and in')
+    end
+
+    it 'takes the same name for two tables where it is, and one where the files say so' do
+      {
+        "CREATE TABLE IF NOT EXISTS a (x int);\nCREATE TABLE IF NOT EXISTS a (x int);" => [], # as it is, nothing gets lost
+        "CREATE TABLE a (x int);\nDROP TABLE IF EXISTS b, a;\nCREATE TABLE IF NOT EXISTS a (y int);" => [], "CREATE TABLE a (x int);\nALTER TABLE a RENAME TO b;\nCREATE TABLE IF NOT EXISTS a (y int);" => [],
+        "CREATE TABLE a (x int);\nALTER TABLE a ADD y int;\nCREATE TABLE IF NOT EXISTS a (y int);" => dialects,
+        "CREATE TABLE audit.a (x int);\nCREATE TABLE IF NOT EXISTS a (y int);" => [], "CREATE TEMP TABLE a (x int);\nCREATE TABLE IF NOT EXISTS a (y int);" => [],
+        "CREATE TABLE a (x int);\nCREATE TABLE a (y int);" => [], # the server says so itself
+        "SET search_path TO one;\nCREATE TABLE a (x int);\nSET search_path TO two;\nCREATE TABLE IF NOT EXISTS a (y int);" => [],
+        'CREATE TABLE "A" (x int); CREATE TABLE IF NOT EXISTS a (y int);' => [:sqlite], 'CREATE TABLE A (x int); CREATE TABLE IF NOT EXISTS a (y int);' => %i[postgresql sqlite]
+      }.each do |sql, refused|
+        write('05_tables/a.sql', sql)
+
+        expect([sql, dialects.select { |dialect| refusal(schema_dir, dialect)&.include?('is created here and in') }]).to eq([sql, refused])
+      end
+    end
+  end
+
   describe '.join' do
     def statements_of(*contents)
       files = contents.each.with_index(1).to_h { |content, index| ["30_custom/#{index}.sql", content] }
@@ -309,5 +453,21 @@ RSpec.describe BetterStructureSql::SchemaLoader do
 
   it 'raises errors that rescuing BetterStructureSql::Error catches' do
     expect(described_class::LoadError.ancestors).to include(BetterStructureSql::Error)
+  end
+
+  describe '.schema_sha1' do
+    # As a file pattern, the brackets would match other names, and a checksum of nothing never changes
+    it 'reads the files of a directory whose path has brackets' do
+      root = temp_dir.join('app[1]{2}')
+      file = root.join('05_tables', '000001.sql')
+      FileUtils.mkdir_p(file.dirname)
+      schemas = ['CREATE TABLE a (id int);', 'CREATE TABLE b (id int);']
+      checksums = schemas.map do |sql|
+        File.write(file, sql)
+        described_class.schema_sha1(root)
+      end
+
+      expect(checksums).to eq(schemas.map { |sql| OpenSSL::Digest::SHA1.hexdigest(sql) })
+    end
   end
 end

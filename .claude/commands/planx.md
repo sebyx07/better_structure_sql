@@ -21,7 +21,7 @@ $ARGUMENTS
    - adapter impact: which adapters override the empty default in `lib/better_structure_sql/adapters/base_adapter.rb`, which keep it
    - config surface: `lib/better_structure_sql/configuration.rb`, the initializer template under `lib/generators/`
    - specs to mirror: `spec/generators/`, `spec/adapters/`, `spec/integration/`
-   - user-facing docs that go stale: `README.md`, `docs/`, `site/src/pages/`, `CHANGELOG.md`
+   - user-facing docs that go stale: `README.md`, `docs/`, `llms.txt`, `docs/changelog/unreleased.md`
 
 3. **Write the plan as multiple files** — never one `plan.md`.
 

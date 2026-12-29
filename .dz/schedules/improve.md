@@ -1,20 +1,19 @@
 # Brief: monthly improvement
 
 Fired on the first Tuesday of the month (UTC days 1-7, `weeks_of_month: [1]`) by `schedules: improve`
-in `.dz/maintainer/maintainer.yml`, after `canary.yml`'s run on the 1st. It runs as a devops task
-(`mode: devops`): a shell on a checkout, delivering one pull request.
+in `.dz/maintainer/maintainer.yml`. It runs as a devops task (`mode: devops`): a shell on a checkout,
+delivering one pull request.
 
 better_structure_sql is maintained by agents only. Once a month, leave it measurably better and one
-step ahead of the next PostgreSQL, MySQL, SQLite, Rails and Ruby release. Read `CLAUDE.md` first:
-its invariants (pure Ruby, no external binaries, deterministic output, structure only, fixed section
-load order, adapter parity, quoted introspection SQL) bind every change. `bin/check` must be green
-before any PR.
+step ahead of the next PostgreSQL, MySQL, SQLite, Rails and Ruby release. Read `CLAUDE.md` first: its
+non-negotiables bind every change. `docs/idea/direction.md` says what "better" means and what is out
+of bounds. `bin/check` must be green before any PR.
 
 ## Rows
 
-- `canary-red`: the latest `canary.yml` run (Ruby head, Rails edge, newest PostgreSQL, MySQL and MariaDB) failed, or none ran in the last 35 days (§1).
+- `canary-red`: the latest `canary.yml` run (Ruby head, Rails edge, newest PostgreSQL, MySQL and MariaDB) failed, or none ran in the last 14 days (§1).
 - `upstream-release`: a new upstream release this gem must track is not yet covered by CI or the canary (§2).
-- `determinism-or-roundtrip`: dumping the test schema twice differs, or the dump does not load back into an empty database and re-dump identically (§3).
+- `determinism-or-roundtrip`: a schema whose dump differs between two runs, or does not load into an empty database and dump identically again (§3).
 - `dep-major`: a dependency major Dependabot could not land (§4 item 2).
 - `correctness`: an open `bug` issue, an adapter parity gap, or an unquoted introspection query (§4 item 3).
 - `docs-drift`: a claim in `README.md`, `CLAUDE.md`, `llms.txt` or `site/` no longer matches the code (§4 item 4).
@@ -22,10 +21,12 @@ before any PR.
 
 ## 1. Canary first
 
-`gh run list --workflow canary.yml --limit 1 --json conclusion,url,createdAt`. If it failed, find the
-cause in the log (`gh run view <id> --log-failed`) and fix it here. If the break is upstream and not
-ours to fix, open one issue upstream-linked and don't work around it with shims. If no run is younger
-than 7 days, start one (`gh workflow run canary.yml`) and read it before step 4.
+`gh run list --workflow canary.yml --limit 1 --json databaseId,conclusion,headSha,createdAt,url`. It runs
+every Sunday; when no run is younger than 14 days, start one (`gh workflow run canary.yml`) and read it.
+
+Red: follow the steps in the header of `.github/workflows/canary.yml`: grade today's `main` with a new run
+before you touch anything, fix every failure of that run in one pull request, prove it with a run on your branch.
+**"No change needed" is an answer only with the URL of a green run on `main`.**
 
 ## 2. Upstream releases this gem tracks
 
@@ -40,36 +41,25 @@ gemspec cover:
 | Rails | `curl -s https://rubygems.org/api/v1/versions/rails.json` (newest stable and pre-releases) |
 | Ruby | `https://www.ruby-lang.org/en/downloads/releases/` and `https://cache.ruby-lang.org/pub/ruby/index.txt` |
 | rubyzip, pg, mysql2 | `curl -s https://rubygems.org/api/v1/versions/<gem>/latest.json` |
+| actionlint, zizmor (pinned in `ci.yml`, where Dependabot does not see them) | `gh release view --repo rhysd/actionlint`, `--repo zizmorcore/zizmor` |
 
 A new PostgreSQL major means: add it to the CI matrix (or the canary first if it is a beta), run
 the suite against it, and check the catalog columns the adapter reads still exist (release notes'
 "Migration" / "System catalogs" sections). A new Rails or Ruby stable goes into the CI matrix; a
-new major of a runtime dependency gets its floor checked in the gemspec. End-of-life versions leave
-the matrix; dropping a supported floor (Ruby, Rails, a database) is breaking and escalates.
+new major of a runtime dependency gets its floor checked in the gemspec. Dropping a Ruby, Rails or
+database version: `docs/versioning.md` says which release may do it. One that is still maintained
+upstream is a major, so the owner's. A dropped floor changes the gemspec, the lowest `matrix` row and
+the changelog together.
 
-## 3. Round-trip determinism
+## 3. Schemas nobody thought of
 
-On `main`, after `bin/setup` (it starts the Postgres both steps use). Never `bin/rails db:prepare`:
-Rails loads a SQL schema through `psql`, which the box need not have. The gem's own loader
-(`db:schema:load_better`) is pure Ruby, as in `bin/dev`. It loads structure only, so
-`db:environment:set` follows it or the next `db:drop` refuses. `db:drop` in development also drops
-the test database: `DB_TEST_NAME` keeps it off the shared `better_structure_sql_test`.
+The canary runs the round trip on random schemas and on the integration apps every week. Go where its
+generator does not: on a throwaway container, load the schema of a well-known public Rails application or
+of PostgreSQL's own regression suite, dump it, load the dump into an empty database, dump again, and run
+`db:schema:doctor`. More random seeds: `BSS_FUZZ_RUNS=2000 bin/check files spec/integration/fuzz_round_trip_spec.rb`.
 
-```bash
-bin/check files spec/integration/*_spec.rb
-cd integration && unset DATABASE_URL && export RAILS_ENV=development DB_HOST=127.0.0.1 DB_PORT=55432 \
-  DB_USERNAME=postgres DB_PASSWORD=postgres DB_NAME=bss_improve_rt DB_TEST_NAME=bss_improve_rt_test
-bin/rails db:drop db:create db:schema:load_better db:environment:set    # the committed db/schema
-export SCHEMA_OUTPUT_PATH=tmp/rt.sql
-bin/rails db:schema:dump_better && cp tmp/rt.sql tmp/a.sql
-bin/rails db:schema:dump_better && diff tmp/a.sql tmp/rt.sql            # same run twice
-bin/rails db:drop db:create db:schema:load_better db:environment:set \
-  && bin/rails db:schema:dump_better && diff tmp/a.sql tmp/rt.sql       # load back, re-dump
-```
-
-Repeat with `SCHEMA_OUTPUT_PATH=tmp/rt_dir` (multi-file mode; compare with `diff -r`).
-Any diff is a `determinism-or-roundtrip` bug: fix the sort or the generator, with a spec that dumps
-twice (or loads and re-dumps) and asserts equality.
+A dump that differs, does not load, or lacks an object that the doctor does not name is a
+`determinism-or-roundtrip` bug: add the object to a round-trip fixture, watch it fail, fix `lib/`.
 
 ## 4. Pick at most three improvements, in this order
 
@@ -78,9 +68,9 @@ twice (or loads and re-dumps) and asserts equality.
 3. Correctness and safety: open issues labelled `bug`; an adapter capability one adapter has and
    another lacks without a `supports_*?` no-op; any introspection query interpolating an unquoted
    name; an engine view rendering stored content unescaped. Every fix comes with a spec.
-4. Docs drift: every claim in `README.md`, `CLAUDE.md`, `llms.txt` and the docs site (`site/`)
-   still matches the code: config option names and defaults, rake task names, the multi-file
-   directory names and order (`FileWriter::SECTION_DIRECTORIES`), supported versions.
+4. Docs drift: a claim in `README.md`, `docs/`, a `CLAUDE.md` or a brief of `.dz/schedules/` that the
+   code contradicts. `site/tests/facts.test.js` compares the options, tasks and directory names of the
+   site already.
 5. Simplification: dead code, duplicated logic, slow or flaky specs.
 
 ## 5. Ship
@@ -88,9 +78,9 @@ twice (or loads and re-dumps) and asserts equality.
 This run delivers one pull request: the highest-ranked improvement, small and reviewable, titled
 with what it changes. File each of the others (two at most) as its own ask, with the evidence. The
 body gives the evidence: the failing canary log, the upstream release URL, the diff of two dumps,
-or the spec that failed before. User-visible changes get a CHANGELOG `## [Unreleased]` entry. Never
-bump the version here (the `release-due` checkup does that); a breaking change escalates to the
-owner instead of merging.
+or the spec that failed before. User-visible changes get an entry in `docs/changelog/unreleased.md`. Never
+bump the version here (the `release-due` checkup does that). A change that `docs/versioning.md` calls
+major is the owner's decision: file one issue for it, no pull request.
 
 A change under `.github/` (a matrix row, a new job or step, a workflow) never shares a pull request
 with code. Open it on its own and say in the body that it changes CI: the platform's merge gate

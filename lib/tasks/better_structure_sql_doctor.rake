@@ -25,26 +25,22 @@ check = lambda do |config = BetterStructureSql.configuration, connection = Bette
   exit 1 if findings.any? { |finding| failing.include?(finding.severity) }
 end
 
-# As in every task of the gem: the reason on stderr instead of a backtrace
-abort_on_error = lambda do |&work|
-  work.call
-rescue BetterStructureSql::Error => e
-  abort "Error checking the schema: #{e.message}"
-end
+action = 'check the schema'
 
 namespace :db do
   namespace :schema do
-    desc 'Report what a schema dump would leave out, and settings that do not work (STRICT=1 fails on warnings too)'
+    desc 'Report what a schema dump would leave out, and settings that do not work. ' \
+         'Exit status: 0 no errors, 1 an error (STRICT=1: or a warning), 2 could not check'
     task doctor: :environment do
-      abort_on_error.call { check.call }
+      BetterStructureSql::Tasks.attempt(action) { check.call }
     end
 
     # As db:schema:dump_better:<name>: one task per database, only when there are several
     BetterStructureSql::Tasks.database_names.each do |name|
       namespace :doctor do
-        desc "Report what a schema dump of the #{name} database would leave out"
+        desc "Report what a schema dump of the #{name} database would leave out. Exit status: 0 no errors, 1 an error, 2 could not check"
         task name => :load_config do
-          abort_on_error.call do
+          BetterStructureSql::Tasks.attempt(action) do
             BetterStructureSql::Tasks.with_database(name) { |config, connection| check.call(config, connection) }
           end
         end

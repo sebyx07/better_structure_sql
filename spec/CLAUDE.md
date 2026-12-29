@@ -46,8 +46,11 @@ Root `CLAUDE.md` has the commands. This file: which database a spec runs on, wha
 | `configuration_spec.rb`, `better_structure_sql_spec.rb` | Validation, module API | no |
 | `better_structure_sql/` | Dumper, creation order, file writer, manifest, loader, ZIP, schema versions, railtie | those that load `rails_helper` |
 | `integration/postgresql_round_trip_spec.rb` | The oracle (below) | PostgreSQL only |
+| `integration/postgresql_bystanders_spec.rb` | Objects a dump does not contain, around the whole fixture schema, do not change a byte of it | PostgreSQL only |
 | `integration/sqlite_round_trip_spec.rb` | The oracle for SQLite: `fixtures/sqlite_round_trip/` through dump, load, dump in every layout | its own in-memory SQLite |
 | `integration/fuzz_round_trip_spec.rb` | Generated schemas (`support/schema_fuzzer/`) through the same cycle; `BSS_FUZZ_SEED=<n>` repeats one | PostgreSQL, SQLite |
+| `integration/schema_merge_migrations_spec.rb` | Random migrations on two branches: the merged dump is the one of a database that ran both, or a conflict; `BSS_MERGE_SEED=<n>` repeats one | PostgreSQL only |
+| `integration/mysql_query_budget_spec.rb` | One `SHOW CREATE` per object, everything else constant | a MySQL server (`BSS_MYSQL_URL`) |
 | `integration/query_budget_spec.rb` | A dump runs as many queries for 50 tables as for 5 | yes |
 | `integration/` (others) | Loader, layouts, merge driver, deduplication, restore, boot | yes, except `boot_spec.rb` and `schema_merge_driver_spec.rb` |
 | `controllers/`, `requests/`, `routing/`, `helpers/` | Engine, including the denied-access cases | yes |

@@ -35,7 +35,7 @@ module BetterStructureSql
               columns: rows.filter_map(&:last),
               unique: sql.match?(/\ACREATE\s+UNIQUE\b/i),
               type: 'BTREE',
-              definition: terminable(sql)
+              definition: terminable(QueryLogTags.strip(sql, dialect: :sqlite))
             }
           end
         end

@@ -45,6 +45,20 @@ CREATE TABLE mytables_four_bytes (
 CREATE TABLE mytables_four_bytes_list (id int, mood varchar(20)) DEFAULT CHARSET=utf8mb4
   PARTITION BY LIST COLUMNS (mood) (PARTITION p0 VALUES IN ('😀', 'é') COMMENT 'é ж 漢');
 
+-- Accepted by a session that is not strict only, also for the index and the foreign key
+SET @saved_sql_mode = @@sql_mode, sql_mode = '';
+CREATE TABLE mytables_repeated_parent (id int PRIMARY KEY);
+CREATE TABLE mytables_repeated_values (
+  id int PRIMARY KEY, answer enum('y', 'n', 'Y') DEFAULT 'n', tags set('a', 'a'), parent_id int,
+  KEY mytables_repeated_answer (answer),
+  CONSTRAINT mytables_repeated_fk FOREIGN KEY (parent_id) REFERENCES mytables_repeated_parent (id)
+);
+CREATE TABLE mytables_equal_by_accent (a enum('resume', 'résumé') COLLATE utf8mb4_unicode_ci);
+CREATE TABLE mytables_equal_by_letters (a set('ss', 'ß') CHARACTER SET latin1 COLLATE latin1_german2_ci);
+CREATE TABLE mytables_equal_by_language (a enum('c', 'ch') CHARACTER SET utf8mb4 COLLATE utf8mb4_lithuanian_ci);
+CREATE TABLE mytables_equal_by_character_set (a enum('m', 'n') CHARACTER SET macce COLLATE macce_general_ci);
+SET sql_mode = @saved_sql_mode;
+
 CREATE TABLE mytables_comments (
   id int NOT NULL PRIMARY KEY COMMENT 'plain',
   tricky varchar(20) DEFAULT 'x' COMMENT 'it''s a \\ back\nslash\t"q" `b`; COMMENT ''x'' -- /* x */',
@@ -120,6 +134,8 @@ CREATE TABLE mytables_counter (
   KEY mytables_counter_a (a)
 );
 CREATE TABLE mytables_counter_no_pk (id int NOT NULL AUTO_INCREMENT, a int, KEY k (id, a)) AUTO_INCREMENT=100;
+-- One that allows NULL: a row without a value gets NULL and no number. "NULL AUTO_INCREMENT" would be NOT NULL
+CREATE TABLE mytables_counter_null (id int AUTO_INCREMENT NULL COMMENT 'optional', a int, UNIQUE KEY mytables_counter_null_id (id));
 
 -- CHECK constraints
 CREATE TABLE mytables_checks (
@@ -167,3 +183,46 @@ CREATE TABLE mytables_child (
   CONSTRAINT mytables_fk_restrict FOREIGN KEY (c) REFERENCES mytables_target (id) ON DELETE RESTRICT,
   CONSTRAINT mytables_fk_none FOREIGN KEY (d) REFERENCES mytables_target (id) ON DELETE NO ACTION
 );
+
+-- Foreign keys that only a session without checks creates: the table is gone, or came later with its column in another case
+CREATE TABLE mytables_dropped (id int PRIMARY KEY);
+CREATE TABLE mytables_orphan (id int PRIMARY KEY, dropped_id int, later_id int,
+  CONSTRAINT mytables_fk_orphan FOREIGN KEY (dropped_id) REFERENCES mytables_dropped (id) ON DELETE CASCADE);
+SET @saved_checks = @@foreign_key_checks, foreign_key_checks = OFF;
+DROP TABLE mytables_dropped;
+ALTER TABLE mytables_orphan ADD CONSTRAINT mytables_fk_later FOREIGN KEY (later_id) REFERENCES mytables_created_later (ID);
+CREATE TABLE mytables_created_later (id int PRIMARY KEY);
+SET foreign_key_checks = @saved_checks;
+
+-- Every pair of actions, to a table that comes later by name, and tables that refer to each other
+CREATE TABLE mytables_z_later (id int PRIMARY KEY, actions_id int);
+CREATE TABLE mytables_actions (id int PRIMARY KEY, z_id int,
+  CONSTRAINT mytables_action_00 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id),
+  CONSTRAINT mytables_action_01 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON UPDATE RESTRICT,
+  CONSTRAINT mytables_action_02 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON UPDATE CASCADE,
+  CONSTRAINT mytables_action_03 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON UPDATE SET NULL,
+  CONSTRAINT mytables_action_04 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON UPDATE NO ACTION,
+  CONSTRAINT mytables_action_05 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE RESTRICT,
+  CONSTRAINT mytables_action_06 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT mytables_action_07 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT mytables_action_08 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE RESTRICT ON UPDATE SET NULL,
+  CONSTRAINT mytables_action_09 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE RESTRICT ON UPDATE NO ACTION,
+  CONSTRAINT mytables_action_10 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE CASCADE,
+  CONSTRAINT mytables_action_11 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE CASCADE ON UPDATE RESTRICT,
+  CONSTRAINT mytables_action_12 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT mytables_action_13 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE CASCADE ON UPDATE SET NULL,
+  CONSTRAINT mytables_action_14 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE CASCADE ON UPDATE NO ACTION,
+  CONSTRAINT mytables_action_15 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE SET NULL,
+  CONSTRAINT mytables_action_16 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE SET NULL ON UPDATE RESTRICT,
+  CONSTRAINT mytables_action_17 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE SET NULL ON UPDATE CASCADE,
+  CONSTRAINT mytables_action_18 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE SET NULL ON UPDATE SET NULL,
+  CONSTRAINT mytables_action_19 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE SET NULL ON UPDATE NO ACTION,
+  CONSTRAINT mytables_action_20 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE NO ACTION,
+  CONSTRAINT mytables_action_21 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE NO ACTION ON UPDATE RESTRICT,
+  CONSTRAINT mytables_action_22 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE NO ACTION ON UPDATE CASCADE,
+  CONSTRAINT mytables_action_23 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE NO ACTION ON UPDATE SET NULL,
+  CONSTRAINT mytables_action_24 FOREIGN KEY (z_id) REFERENCES mytables_z_later (id) ON DELETE NO ACTION ON UPDATE NO ACTION);
+ALTER TABLE mytables_z_later ADD CONSTRAINT mytables_fk_cycle FOREIGN KEY (actions_id) REFERENCES mytables_actions (id) ON DELETE SET NULL;
+
+-- Without a primary key, the first unique key that allows no NULL takes its place
+CREATE TABLE mytables_no_primary_key (a int NOT NULL, b int NOT NULL, c int, UNIQUE KEY mytables_z (a), UNIQUE KEY mytables_y (b), UNIQUE KEY mytables_x (c), KEY mytables_w (b));

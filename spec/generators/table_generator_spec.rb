@@ -86,6 +86,38 @@ RSpec.describe BetterStructureSql::Generators::TableGenerator do
       SQL
     end
 
+    it 'writes a serial column without what the word stands for, but with a NOT NULL constraint of its own name' do
+      serial = { type: 'bigint', nullable: false, default: "nextval('users_id_seq'::regclass)", serial: 'bigserial' }
+      columns = [{ name: 'id', **serial }, { name: 'n', **serial, serial: 'smallserial', not_null: { name: 'Given' } }]
+
+      expect(generator.generate(base_table.merge(columns:, primary_key: ['id']))).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" bigserial,
+          "n" smallserial CONSTRAINT "Given" NOT NULL,
+          PRIMARY KEY ("id")
+        );
+      SQL
+    end
+
+    it 'logs an identity sequence like its table, unless told otherwise' do
+      identity = { generation: 'ALWAYS', start_value: 1, altered_sequence: { name: 'users_id_seq', persistence: 'UNLOGGED' } }
+      both = { generation: 'ALWAYS', altered_sequence: { name: 'users_n_seq', persistence: 'UNLOGGED', data_type: 'bigint', start_value: 1 } }
+      columns = [{ name: 'id', type: 'bigint', nullable: false, identity: }, { name: 'n', type: 'integer', nullable: false, identity: both }]
+
+      expect(generator.generate(base_table.merge(columns:))).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" bigint NOT NULL GENERATED ALWAYS AS IDENTITY (START WITH 1),
+          "n" integer NOT NULL GENERATED ALWAYS AS IDENTITY
+        );
+
+        ALTER SEQUENCE "users_id_seq" SET UNLOGGED;
+
+        ALTER SEQUENCE "users_n_seq" AS bigint START WITH 1 RESTART;
+
+        ALTER SEQUENCE "users_n_seq" SET UNLOGGED;
+      SQL
+    end
+
     it 'renders generated columns without a DEFAULT, and column collations' do
       generated = { expression: "first_name || ' ' || last_name", kind: 'STORED' }
       table = base_table.merge(columns: [
@@ -199,6 +231,18 @@ RSpec.describe BetterStructureSql::Generators::TableGenerator do
         );
 
         ALTER SEQUENCE "users_id_seq" OWNED BY "users"."id";
+      SQL
+    end
+
+    it 'does not name the owner of a sequence that the dump leaves out' do
+      config.include_sequences = false
+      table = base_table.merge(columns: [{ name: 'id', type: 'integer', nullable: false }],
+                               owned_sequences: [{ sequence: 'users_id_seq', column: 'id' }])
+
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" integer NOT NULL
+        );
       SQL
     end
 

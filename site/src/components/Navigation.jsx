@@ -8,8 +8,8 @@ export default function Navigation({ pages, current, label }) {
         <section key={group.title}>
           <p className="nav-group">{group.title}</p>
           <ul>
-            {group.slugs.map((slug) => (
-              <li key={slug} className={slug.includes('/') ? 'nested' : undefined}>
+            {group.pages.map(({ slug }) => (
+              <li key={slug}>
                 <a href={pageUrl(slug)} aria-current={slug === current ? 'page' : undefined}>
                   {pages.get(slug).nav}
                 </a>

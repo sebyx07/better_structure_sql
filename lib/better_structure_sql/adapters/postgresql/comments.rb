@@ -58,7 +58,8 @@ module BetterStructureSql
         # The owner is what an extension has as its member: the object itself, or the
         # table, domain or range type it is part of. PostgreSQL 14 marks the triggers a partition gets
         # from its parent as internal, like those of a foreign key (which have a tgconstrrelid).
-        # {Indexes} skips an invalid index unless it is partitioned.
+        # {Indexes} skips an invalid index unless it is partitioned. The columns of an inheritance child are
+        # listed by name: a reload can move them.
         #
         # @return [String] SQL query string
         def commented_objects_query
@@ -72,7 +73,8 @@ module BetterStructureSql
               AND c.relkind IN ('r', 'p', 'v', 'S') AND #{in_dumped_schema('c.relnamespace')}
             UNION ALL
             SELECT CASE c.relkind WHEN 'c' THEN 'attribute' ELSE 'column' END, a.attname, NULL, c.relname, #{relation_type_case},
-              a.attnum, d.description, pg_table_is_visible(c.oid), 'pg_class'::regclass, c.oid
+              CASE WHEN c.relispartition OR NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid) THEN a.attnum ELSE 0 END,
+              d.description, pg_table_is_visible(c.oid), 'pg_class'::regclass, c.oid
             FROM pg_description d
             JOIN pg_class c ON c.oid = d.objoid
             JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid

@@ -120,7 +120,8 @@ module BetterStructureSql
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
         # @param oids [Array<Integer>] Domain type oids
         # @return [Hash<Integer, Hash>] Hash of type oid => :base_type, :collation (nil when it is the
-        #   base type's), :default, :not_null, :not_null_constraint and :constraints
+        #   base type's), :default, :copies_default (true when only the base type has a default, which
+        #   CREATE DOMAIN copies), :not_null, :not_null_constraint and :constraints
         def fetch_domain_details(connection, oids)
           query = <<~SQL.squish
             SELECT
@@ -128,6 +129,7 @@ module BetterStructureSql
               format_type(t.typbasetype, t.typtypmod) AS base_type,
               CASE WHEN t.typcollation <> base.typcollation THEN t.typcollation::regcollation::text END AS collation,
               pg_get_expr(t.typdefaultbin, 0) AS "default",
+              t.typdefaultbin IS NULL AND base.typdefaultbin IS NOT NULL AS copies_default,
               t.typnotnull AS not_null
             FROM pg_type t
             JOIN pg_type base ON base.oid = t.typbasetype
@@ -140,6 +142,7 @@ module BetterStructureSql
             checks, not_nulls = constraints.fetch(row['oid'], []).partition { |constraint| constraint['type'] == 'c' }
             domain = row.except('oid').symbolize_keys
             domain[:default] = stable_sql(domain[:default])
+            domain.delete(:copies_default) unless domain[:copies_default]
             domain[:not_null_constraint] = not_nulls.first&.fetch('name')
             domain[:constraints] = checks.map do |check|
               { name: check['name'], definition: stable_sql(check['definition']), validated: check['validated'] }

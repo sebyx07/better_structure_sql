@@ -30,8 +30,12 @@ module BetterStructureSql
       # Whether the new condition lets more rows through cannot be told from its text
       CHANGED_POLICY = new(:security, 'changes who can see or write which rows')
 
-      # The list of values of a PostgreSQL enum
+      # A permissive one, the default: a row needs only one of them to be let through
+      ADDED_POLICY = new(:security, 'adds a policy that lets more rows through')
+      RESTRICTIVE = /\A(?:#{ObjectKey::QUOTED_IDENTIFIER}|[^"(])*\bAS\s+RESTRICTIVE\b/i
+
       SWITCHES_OFF = /\A[^"]*(?:#{ObjectKey::QUOTED_IDENTIFIER}[^"]*)*\b(?:DISABLE|NO\s+FORCE)\s+ROW\s/i
+      # The list of values of a PostgreSQL enum
       ENUM = /\ACREATE\s+TYPE\s[^(]*\sAS\s+ENUM\s*\(.*\)/im
 
       class << self
@@ -41,7 +45,7 @@ module BetterStructureSql
           case change.action
           when :removed then [REMOVED[change.object_type]].compact
           when :changed then changed_risks(change)
-          else []
+          else change.object_type == 'policy' && !change.new_sql.match?(RESTRICTIVE) ? [ADDED_POLICY] : []
           end
         end
 
@@ -82,10 +86,12 @@ module BetterStructureSql
         def column_reasons(old, new, old_table, new_table, dialect)
           return old_table.generated?(old) ? [] : ["drops column #{old.name}"] if new.nil?
           return [] if new.text == old.text
+          return ["makes column #{old.name} a generated one: its values are lost"] if new_table.generated?(new) && !old_table.generated?(old)
 
           old_type = old_table.type_of(old)
           new_type = new_table.type_of(new)
           [
+            ("drops the default of column #{old.name} and its sequence, with the current value" if old_table.serial?(old) && !new_table.serial?(new)),
             ("changes column #{old.name} from #{old_type} to #{new_type}" if TypeChange.lossy?(old_type, new_type, dialect)),
             ("makes column #{old.name} NOT NULL: fails if it holds a NULL" if new_table.not_null?(new) && !old_table.not_null?(old))
           ].compact

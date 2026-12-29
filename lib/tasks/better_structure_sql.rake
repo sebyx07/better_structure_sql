@@ -36,7 +36,7 @@ namespace :db do
       end
     end
 
-    desc 'Store current schema as a version in the database'
+    desc 'Store the dump at config.output_path as a schema version in the database (dump first)'
     task store: :environment do
       puts tasks.store_version
     end
@@ -46,7 +46,7 @@ namespace :db do
       puts tasks.list_versions(format: ENV.fetch('FORMAT', nil))
     end
 
-    desc 'Cleanup old schema versions based on retention limit'
+    desc 'Delete the oldest stored schema versions, beyond config.schema_versions_limit'
     task cleanup: :environment do
       puts tasks.delete_old_versions
     end

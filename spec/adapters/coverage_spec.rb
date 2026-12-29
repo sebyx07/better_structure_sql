@@ -337,8 +337,13 @@ RSpec.describe 'objects a dump leaves out' do
 
     before { allow(connection).to receive(:quote) { |value| "'#{value.gsub("'", "\\\\'")}'" } }
 
+    def stub_empty_database(grants: 0)
+      allow(connection).to receive_messages(select_rows: [], select_values: [], select_value: grants)
+      allow(connection).to receive(:select_value).with('SELECT VERSION()').and_return('8.4.3')
+    end
+
     it 'names tables and routines of a kind no generator writes' do
-      allow(connection).to receive_messages(select_rows: [], select_values: [], select_value: 0)
+      stub_empty_database
       allow(connection).to receive(:select_rows).with(/TABLE_TYPE NOT IN/).and_return([%w[TEAPOT short], %w[TEAPOT and_stout]])
 
       expect(undumped).to eq(
@@ -350,7 +355,7 @@ RSpec.describe 'objects a dump leaves out' do
     end
 
     it 'does not ask for the kinds a dump holds' do
-      allow(connection).to receive_messages(select_rows: [], select_values: [], select_value: 0)
+      stub_empty_database
 
       expect(undumped).to eq([])
       expect(connection).to have_received(:select_rows).with(
@@ -358,8 +363,21 @@ RSpec.describe 'objects a dump leaves out' do
       )
     end
 
+    it 'names libraries for routines in JavaScript, which a routine that uses one needs' do
+      stub_empty_database
+      allow(connection).to receive(:select_value).with('SELECT VERSION()').and_return('9.7.4')
+      allow(connection).to receive(:select_rows).with(/FROM information_schema.LIBRARIES/).and_return([['dates', 1], ['unused', 0]])
+
+      expect(undumped).to eq(
+        [
+          { type: 'library', name: 'dates', reason: 'not supported', error: 'A routine uses it, so a load stops there' },
+          { type: 'library', name: 'unused', reason: 'not supported' }
+        ]
+      )
+    end
+
     it 'names views that read something that was dropped, which a dump skips' do
-      allow(connection).to receive_messages(select_rows: [], select_values: [], select_value: 0)
+      stub_empty_database
       allow(connection).to receive(:select_values).with(/FROM information_schema.VIEWS/).and_return(%w[broken fine])
       allow(connection).to receive(:select_rows).with(/TABLE_COMMENT/).and_return([['fine', 'VIEW', nil], ['broken', "View 'app.broken' references invalid table(s)", nil]])
 
@@ -367,8 +385,7 @@ RSpec.describe 'objects a dump leaves out' do
     end
 
     it 'names routines whose body the account may not read, at which a dump stops' do
-      allow(connection).to receive_messages(select_rows: [], select_values: [], select_value: 0)
-      allow(connection).to receive(:select_value).with('SELECT VERSION()').and_return('8.4.3')
+      stub_empty_database
       allow(connection).to receive(:select_values).with(/FROM information_schema.ROUTINES .* ROUTINE_DEFINITION IS NULL/).and_return(['total'])
 
       expect(undumped).to eq(
@@ -382,15 +399,14 @@ RSpec.describe 'objects a dump leaves out' do
     end
 
     it 'names events that are over, which a dump skips' do
-      allow(connection).to receive_messages(select_rows: [], select_values: [], select_value: 0)
+      stub_empty_database
       allow(connection).to receive(:select_values).with(/FROM information_schema.EVENTS/).and_return(['launch'])
 
       expect(undumped).to eq([{ type: 'finished event', name: 'launch', reason: 'the server would not create it again', fix: 'Drop it' }])
     end
 
     it 'names tables of another server, which a dump skips' do
-      allow(connection).to receive_messages(select_rows: [], select_values: [], select_value: 0)
-      allow(connection).to receive(:select_value).with('SELECT VERSION()').and_return('8.4.3')
+      stub_empty_database
       allow(connection).to receive(:select_rows).with(/ENGINE IN \('CONNECT', 'FEDERATED', 'SPHINX', 'SPIDER'\)/).and_return([%w[orders FEDERATED], %w[users SPIDER]])
 
       expect(undumped).to eq(
@@ -403,7 +419,7 @@ RSpec.describe 'objects a dump leaves out' do
     end
 
     it 'counts grants on tables and columns in one entry' do
-      allow(connection).to receive_messages(select_rows: [], select_values: [], select_value: 3)
+      stub_empty_database(grants: 3)
 
       expect(undumped).to eq([{ type: 'grants', name: 'on tables and columns: 3', reason: 'accounts belong to the server' }])
     end

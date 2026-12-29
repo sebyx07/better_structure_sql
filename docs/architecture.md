@@ -16,7 +16,7 @@ Dumper ──► Adapters::Registry ──► PostgresqlAdapter | MysqlAdapter |
    │    sections in load order
    │
    ├── one file ────► FileWriter
-   ├── directory ───► FileWriter (numbered directories) ──► ManifestGenerator
+   ├── directory ───► FileWriter (numbered directories, manifest)
    └── optional ────► SchemaVersions (store the result)
 ```
 
@@ -33,10 +33,9 @@ Paths are under `lib/better_structure_sql/` unless they say otherwise.
 | Adapters | `adapters/*_adapter.rb`, `adapters/{postgresql,mysql,sqlite}/` | Catalog queries, one module per object type; capability flags; session settings |
 | Generators | `generators/` | One class per object type; `generate(hash)` returns SQL |
 | SectionBuilder | `section_builder.rb`, `section.rb` | What a dump contains and in which order; titles and blank lines of a single file |
-| CreationOrder, DependencyResolver | `creation_order.rb`, `dependency_resolver.rb` | Dependency order of everything from collations to views; objects that need each other |
+| CreationOrder, DependencyResolver, DetachedParts | `creation_order.rb`, `dependency_resolver.rb`, `detached_parts.rb` | Dependency order of everything from collations to views; objects that need each other; what has to follow its table as an `ALTER TABLE` |
 | Dumper | `dumper.rb` | Render the sections as a file or a directory, store a version |
 | FileWriter | `file_writer.rb` | Directory names, file layouts, atomic writes, removal of stale files |
-| ManifestGenerator | `manifest_generator.rb` | `_manifest.json` statistics |
 | SchemaLoader | `schema_loader.rb`, `sql_lexer.rb` | Split a dump into statements and execute them |
 | SchemaDiff, SchemaHistory | `schema_diff.rb`, `schema_history.rb` | Difference between two dumps, per object; one object through all stored versions |
 | SchemaMerge | `schema_merge.rb`, `exe/better_structure_sql` | Git merge driver: three dumps into one, per object |
@@ -53,23 +52,7 @@ Paths are under `lib/better_structure_sql/` unless they say otherwise.
 
 ## Section order
 
-`SectionBuilder#build` decides it. Each section belongs to one numbered directory of `FileWriter::SECTION_DIRECTORIES`; the number is the load order.
-
-| Directory | Sections |
-|---|---|
-| `01_extensions` | Extensions; on SQLite the persistent PRAGMAs |
-| `02_types` | Collations, text search dictionaries and configurations, then types and domains that need no function, table or view |
-| `03_functions` | Functions that need no table or view, and the types that need one of those functions |
-| `04_sequences` | Sequences |
-| `05_tables` | Tables, each with its partitions. A function, type or view that a table needs is written right before the table |
-| `06_indexes` | Indexes, extended statistics, table settings, and a function that an index needs |
-| `07_foreign_keys` | Foreign keys (SQLite: inline in `CREATE TABLE`) |
-| `08_views` | Views, materialized views, and the functions and types that need a table or view |
-| `09_triggers` | Triggers, rules |
-| `10_comments` | Comments |
-| `11_policies` | Row level security |
-| `12_events` | MySQL events |
-| `20_migrations` | `schema_migrations` rows |
+`SectionBuilder#build` decides it. Each section belongs to one numbered directory of `FileWriter::SECTION_DIRECTORIES`; the number is the load order. What each directory holds: [Multi-file output](features/multi-file-output.md#directories).
 
 Objects are in name order unless one needs another. PostgreSQL reports what needs what in `pg_depend`, MySQL which views read which; SQLite accepts a view before the views it reads.
 

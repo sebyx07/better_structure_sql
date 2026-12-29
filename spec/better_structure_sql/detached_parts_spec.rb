@@ -40,6 +40,61 @@ RSpec.describe BetterStructureSql::DetachedParts do
     )
   end
 
+  it 'takes out an exclusion constraint of a table and of a partition' do
+    exclusion = ->(name) { { name:, type: :exclusion, definition: "EXCLUDE USING btree (#{name}() WITH =)" } }
+    tables = [{ **table('t'), constraints: [exclusion['t_excl'], exclusion['t_other']], partitions: [{ **table('t1'), constraints: [exclusion['t1_excl']], partitions: [] }] }]
+    parts = detach(tables, 'check:t.t_excl', 'check:t.t1_excl')
+
+    remaining = parts.remaining_tables.sole
+    expect([remaining, remaining[:partitions].sole].map { |member| member[:constraints].pluck(:name) }).to eq([['t_other'], []])
+    # The parent gives its partitions the constraint, unless they have it
+    expect(parts.parts.map { |part| part.values_at(:key, :table, :constraint, :definition) }).to eq(
+      [
+        ['check:t.t1_excl', 't1', 't1_excl', 'EXCLUDE USING btree (t1_excl() WITH =)'],
+        ['check:t.t_excl', 't', 't_excl', 'EXCLUDE USING btree (t_excl() WITH =)']
+      ]
+    )
+  end
+
+  it 'splits the detached checks of domains off and leaves the others' do
+    known, short = %w[known short].map { |name| { name:, definition: "CHECK (#{name}(VALUE))", validated: true } }
+    domains = [
+      { schema: 'public', name: 'code', type: 'domain', base_type: 'text', constraints: [known, short] },
+      { schema: 'public', name: 'label', type: 'domain', base_type: 'text', constraints: [short] }
+    ]
+    order = BetterStructureSql::CreationOrder.new(
+      'type:code' => %w[check:code.known check:code.short], 'check:code.known' => ['function:known(text)'], 'function:known(text)' => ['relation:codes'],
+      'relation:codes' => ['type:code'], 'check:code.short' => ['function:short(text)'], 'type:label' => ['check:label.short'],
+      'check:label.short' => ['function:short(text)']
+    )
+
+    expect(described_class.split_domains(domains, order)).to eq(
+      [
+        [{ **domains.first, constraints: [short] }, domains.last],
+        [{ schema: 'public', name: 'code', type: 'domain', exists: true, constraints: [known] }]
+      ]
+    )
+  end
+
+  it 'splits the detached indexes and statistics of materialized views off, with the setting that names one' do
+    objects = ->(*names) { names.map { |name| { name:, table: 'a', definition: "CREATE #{name}" } } }
+    views = [
+      { name: 'a', definition: 'SELECT 1', indexes: objects['a_label', 'a_id'], statistics: objects['a_stats'], cluster_index: 'a_label' },
+      { name: 'b', definition: 'SELECT 2', indexes: objects['b_id'], cluster_index: 'b_id' }
+    ]
+    order = BetterStructureSql::CreationOrder.new(
+      'relation:a' => %w[view_index:a_label view_statistics:a_stats], 'view_index:a_label' => ['function:label(a)'],
+      'view_statistics:a_stats' => ['function:label(a)'], 'function:label(a)' => ['relation:a']
+    )
+
+    expect(described_class.split_materialized_views(views, order)).to eq(
+      [
+        [{ name: 'a', definition: 'SELECT 1', indexes: objects['a_id'], statistics: [], cluster_index: nil }, views.last],
+        objects['a_label'], objects['a_stats'], [{ table: 'a', cluster_index: 'a_label' }]
+      ]
+    )
+  end
+
   it 'splits the detached defaults of views off and leaves the others' do
     settings = %w[id note].map { |column| { column:, default: "#{column}()" } }
     views = [{ schema: 'public', name: 'a', definition: 'SELECT 1', column_defaults: settings }, { schema: 'public', name: 'b', definition: 'SELECT 2' }]

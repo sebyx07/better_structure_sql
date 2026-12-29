@@ -139,22 +139,32 @@ module BetterStructureSql
       # @raise [ZipError] if the entry is damaged or inflates past the remaining byte budget
       def inflate(entry, remaining_bytes)
         size = checksum = 0
+        stream = open_entry(entry)
 
-        entry.get_input_stream do |stream|
-          while (chunk = stream.read(EXTRACT_CHUNK_SIZE))
-            size += chunk.bytesize
-            raise_too_large if size > remaining_bytes
+        while (chunk = stream.read(EXTRACT_CHUNK_SIZE))
+          size += chunk.bytesize
+          raise_too_large if size > remaining_bytes
 
-            checksum = Zlib.crc32(chunk, checksum)
-            yield chunk if block_given?
-          end
+          checksum = Zlib.crc32(chunk, checksum)
+          yield chunk if block_given?
         end
         # rubyzip does not compare it
-        raise ZipError, "Invalid ZIP archive: #{entry.name} is damaged (wrong checksum)" if checksum != entry.crc
+        raise_damaged(entry, 'wrong checksum') if checksum != entry.crc
 
         size
       rescue Zip::Error, Zlib::Error => e
-        raise ZipError, "Invalid ZIP archive: #{entry.name} is damaged (#{e.message})"
+        raise_damaged(entry, e.message)
+      end
+
+      def open_entry(entry)
+        entry.get_input_stream
+      rescue StandardError => e
+        # Parses the header in front of the file: see {#open_zip}
+        raise_damaged(entry, e.message)
+      end
+
+      def raise_damaged(entry, reason)
+        raise ZipError, "Invalid ZIP archive: #{entry.name} is damaged (#{reason})"
       end
 
       def raise_too_large

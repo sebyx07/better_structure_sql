@@ -9,7 +9,4 @@ module BetterStructureSql
       Adapters::Registry.adapter_for(connection, adapter_override: BetterStructureSql.configuration.adapter).database_version
     end
   end
-
-  # What {DatabaseVersion} was called when the gem read PostgreSQL only
-  PgVersion = DatabaseVersion
 end

@@ -38,7 +38,19 @@ module BetterStructureSql
       USED_BY_POLICIES = [*QUERIES, 'type', 'domain', 'sequence', 'collation'].freeze
       # Types that decide together who sees which rows of a table
       ROW_SECURITY = ['policy', 'row level security', 'forced row level security'].freeze
+      DUMP_AGAIN = 'Take either side, migrate and dump again'
       INHERITANCE = /\b(?:PARTITION OF|INHERITS \()\s*(#{SchemaDiff::ObjectKey::NAME}(?:, #{SchemaDiff::ObjectKey::NAME})*)/
+
+      # Why a statement has to stand before others
+      #
+      # entry:    the statement
+      # words:    what a statement holds that needs it
+      # sequence: name of the sequence that the table creates, nil when it is about the object itself
+      # lost:     whether the other side has a statement for that sequence which the merge drops
+      Need = Data.define(:entry, :words, :sequence, :lost) do
+        def initialize(entry:, words:, sequence: nil, lost: false) = super
+      end
+      private_constant :Need
 
       # @param lists [ThreeWay] The statements of the three dumps
       # @param order [Array] Their keys in the order of the merged dump
@@ -133,10 +145,17 @@ module BetterStructureSql
       def kept_sequences(side, other)
         gone = other.removed.to_set(&:key)
         side.removed.each do |entry|
-          sequence = side.side[[SchemaDiff::ObjectKey.new('sequence', entry.object.name), nil, 1]] if entry.object.object_type == 'sequence owner'
+          sequence = side.side[owned_sequence(entry)] if entry.object.object_type == 'sequence owner'
           dispute(sequence, 'the other side removed it with the column that owned it') if sequence && gone.include?(sequence.key)
         end
+        # In the base it was the one of a serial column, which nobody has to say who owns
+        side.added.each do |entry|
+          sequence = other.side[owned_sequence(entry)] if entry.object.object_type == 'sequence owner' && !other.side.key?(entry.key)
+          dispute(entry, 'the other side took the sequence from the column') if sequence && other.new?(sequence)
+        end
       end
+
+      def owned_sequence(entry) = [SchemaDiff::ObjectKey.new('sequence', entry.object.name), nil, 1]
 
       # 3. Both sides added something of the same name
       def same_names
@@ -183,12 +202,9 @@ module BetterStructureSql
         end
       end
 
-      # PostgreSQL: the sequence of an identity column, when it was given a name
+      # PostgreSQL: the sequences of serial and identity columns. The server gives one another name when that is taken
       def sequence_names(side, entry)
-        side.new_elements(entry).filter_map do |element|
-          name = element.text[/\bSEQUENCE NAME (#{SchemaDiff::ObjectKey::NAME})/o, 1] if @dialect == :postgresql && element.column?
-          [NAMESPACES.fetch(@dialect).first, SchemaDiff::ObjectKey.unquoted(name).downcase] if name
-        end
+        side.sequences(entry, side.new_elements(entry)).map { |name| [NAMESPACES.fetch(@dialect).first, name.downcase] }
       end
 
       # 4. What a table has goes to the tables that inherit it, and two partitions may overlap. An index of a
@@ -237,7 +253,7 @@ module BetterStructureSql
         end
       end
 
-      # 5. A statement stands before one it names, because the other side has them in another order
+      # 5. A statement stands before one it needs, because the other side has them in another order
       def broken_order(side, other)
         merged, others = [@order, other.keys].map { |keys| keys.each_with_index.to_h }
         words_of = side.transform_values { |entry| Names.words(entry.text) }
@@ -248,14 +264,44 @@ module BetterStructureSql
           # Otherwise everything before it stays there
           if merged[key] < last && text_kept?(entry, other)
             words = words_of[key]
-            needed = words.flat_map { |word| before.fetch(word, []) }.find do |name, candidate|
-              merged[candidate.key] > merged[key] && name <= words && !gone?(candidate, other) && !free?(entry, candidate, other, others)
+            needed = words.flat_map { |word| before.fetch(word, []) }.find do |need|
+              merged[need.entry.key] > merged[key] && need.words <= words && !gone?(need.entry, other) && (need.lost || !free?(entry, need.entry, other, others))
             end
-            dispute(other[key]&.text == entry.text ? needed.last : entry, "it would stand before #{needed.last.object.name}") if needed
+            misplaced(entry, needed, other) if needed
           end
           last = [last, merged[key]].max
-          name = Names.words_of(entry.object)
-          (before[name.min_by { |word| uses.fetch(word, 0) }] ||= []) << [name, entry] if name.any? && TouchedNames::NAMED.include?(entry.object.object_type)
+          next unless TouchedNames::NAMED.include?(entry.object.object_type)
+
+          needs(entry, other).each { |need| (before[need.words.min_by { |word| uses.fetch(word, 0) }] ||= []) << need }
+        end
+      end
+
+      # What others need a statement for: the object, and the sequences of the serial and identity columns of a table
+      #
+      # @return [Array<Need>]
+      def needs(entry, other)
+        needs = [Need.new(entry:, words: Names.words_of(entry.object))]
+        needs.concat(sequence_needs(entry, other)) if entry.object.object_type == 'table'
+        needs.select { |need| need.words.any? }
+      end
+
+      # Not those that the other side alone creates with a statement of its own, which stands in front of all tables. When
+      # the base has that statement as well, the merge drops it, because this side has a serial column instead
+      def sequence_needs(entry, other)
+        changes = @sides.first
+        changes.sequences(entry, changes.elements(entry).to_a).filter_map do |name|
+          key = [SchemaDiff::ObjectKey.for_name('sequence', name), nil, 1]
+          Need.new(entry:, words: Names.words(name), sequence: name, lost: other.key?(key)) unless other.key?(key) && !@lists.base.key?(key)
+        end
+      end
+
+      # In conflict is the statement that this side changed. When both have the same one, it is what that needs
+      def misplaced(entry, needed, other)
+        user, owner = [entry, needed.entry].map { |statement| "#{statement.object.object_type} #{statement.object.name}" }
+        if other[entry.key]&.text == entry.text
+          dispute(needed.entry, "#{user} needs #{needed.sequence ? "its sequence #{needed.sequence}" : 'it'} and would stand before it. #{DUMP_AGAIN}")
+        else
+          dispute(entry, "it needs #{"the sequence #{needed.sequence} of " if needed.sequence}#{owner} and would stand before it. #{DUMP_AGAIN}")
         end
       end
 

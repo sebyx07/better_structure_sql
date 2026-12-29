@@ -18,9 +18,9 @@
   <div><dt>Database version</dt><dd><%= @schema_version.pg_version %></dd></div>
   <div><dt>Format</dt><dd><%= format_type_badge(@schema_version.format_type) %></dd></div>
   <div><dt>Mode</dt><dd><%= format_output_mode(@schema_version.output_mode) %></dd></div>
-  <div><dt>Files</dt><dd><%= pluralize(@schema_version.file_count || 1, 'file') %></dd></div>
+  <div><dt>Files</dt><dd><%= counted(@schema_version.file_count || 1, 'file') %></dd></div>
   <div><dt>Size</dt><dd><%= @schema_version.formatted_size %></dd></div>
-  <div><dt>Lines</dt><dd><%= number_with_delimiter(@schema_version.line_count) %></dd></div>
+  <div><dt>Lines</dt><dd><%= delimited(@schema_version.line_count) %></dd></div>
   <div><dt>MD5</dt><dd class="mono"><%= @schema_version.content_hash %></dd></div>
 </dl>
 
@@ -29,6 +29,7 @@
 <% end %>
 
 <% if @schema_version.content.present? %>
+  <%= reordered_text_notice(@schema_version.content) %>
   <%# Only SQL versions can be compared, so only they have a history %>
   <%= content_tag :div, class: 'schema', data: { schema: true, history_url: (history_schema_versions_path if @schema_version.format_type == 'sql') } do %>
     <details class="outline" hidden>
@@ -40,7 +41,7 @@
       <ul></ul>
     </details>
 
-    <section aria-labelledby="schema-content-heading">
+    <section>
       <div class="toolbar">
         <h2 id="schema-content-heading">
           Schema
@@ -62,8 +63,8 @@
 <% else %>
   <p class="notice warning">
     This schema is too large to display in the browser
-    (<%= number_to_human_size(@schema_version.content_size) %>, the limit is
-    <%= number_to_human_size(BetterStructureSql::SchemaVersionsController::MAX_DISPLAY_SIZE) %>).
+    (<%= @schema_version.formatted_size %>, the limit is
+    <%= BetterStructureSql::SchemaVersionsController::MAX_DISPLAY_SIZE / 1.megabyte %> MB).
     Download it to read it in your editor.
   </p>
 <% end %>

@@ -17,4 +17,8 @@ CREATE TABLE mytables_84_child (
   CONSTRAINT mytables_84_unique_key FOREIGN KEY (region, branch) REFERENCES mytables_84_parent (region, branch),
   CONSTRAINT mytables_84_primary_key FOREIGN KEY (parent_id) REFERENCES mytables_84_parent (id)
 );
+
+-- The table with such a column has a foreign key itself, and comes after the one that refers to it
+CREATE TABLE mytables_84_z_parent (id int, CONSTRAINT mytables_84_z_fk FOREIGN KEY (id) REFERENCES mytables_84_parent (id));
+CREATE TABLE mytables_84_grandchild (id int, CONSTRAINT mytables_84_of_foreign_key FOREIGN KEY (id) REFERENCES mytables_84_z_parent (id));
 SET restrict_fk_on_non_standard_key = @saved_restriction;

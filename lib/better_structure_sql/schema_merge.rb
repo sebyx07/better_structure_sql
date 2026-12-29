@@ -24,6 +24,11 @@ module BetterStructureSql
   class SchemaMerge
     MIGRATION_VERSION = /\('(?:[^']|'')*'\)/
     MIGRATION_VERSIONS = /#{MIGRATION_VERSION}(?:,\s*#{MIGRATION_VERSION})*/
+    # The first of several, as dumps before 1.0 have them
+    MIGRATIONS_INSERT = /\A.*?#{MIGRATION_VERSIONS}[^;]*;/m
+
+    # The list of versions in a schema directory
+    DIRECTORY_MIGRATIONS = %r{(?:\A|/)20_migrations/[^/]+\z}
 
     # Merges a file of a dump: SQL, or the manifest
     #
@@ -43,6 +48,7 @@ module BetterStructureSql
     # @param header [String, nil] The dump's _header.sql, when the file is one of a directory
     def initialize(base, ours, theirs, path: 'structure.sql', header: nil)
       @conflicts = []
+      @path = path
       @dialect = Dump.dialect_of(header, [ours, theirs, base])
       @dumps = [base, ours, theirs].map { |sql| Dump.new(sql, dialect: @dialect, path:) }
       @sql = merge
@@ -57,10 +63,11 @@ module BetterStructureSql
     private
 
     def merge
-      problem = @dumps.filter_map(&:problem).first || different_line_breaks
+      problem = @dumps.filter_map(&:problem).first || different_line_breaks || lost_migrations || directory_migrations
       return whole_file(problem) if problem
 
-      lists = ThreeWay.new(*@dumps.map(&:entries))
+      base = @dumps.first
+      lists = ThreeWay.new(*@dumps.map { |dump| base.inline_keys? && !dump.inline_keys? ? dump.entries_in_order_of(base) : dump.entries })
       order = lists.order or return whole_file('the order of the statements changed on both sides')
 
       disputes = Disputes.new(lists, order, @dialect).to_h
@@ -75,6 +82,30 @@ module BetterStructureSql
       'only one side has the line breaks of Windows' if ours.windows? != theirs.windows? && ours.sql != theirs.sql
     end
 
+    # The list stands at the end of a dump. Without it everything before may be cut off as well, at the end of a statement
+    def lost_migrations
+      base, *sides = @dumps.map(&:migrations?)
+      'only one side has the list of migrations: the dump of the other one may be cut off' if base && sides.uniq.many?
+    end
+
+    # A branch that was dumped by a version before 1.0 again. The merged dump keeps the form of the other one
+    def older_dump?
+      base, *sides = @dumps.map(&:inline_keys?)
+      base && !sides.all?
+    end
+
+    # In a directory the driver sees one file at a time, and only those that both sides changed. A dropped table comes
+    # back when the other side moved it to the next file, and a new index stays when its column is gone. Nothing shows
+    # that but this list, which is usually in conflict without a driver as well
+    def directory_migrations
+      return unless @path.match?(DIRECTORY_MIGRATIONS)
+
+      base, *sides = @dumps.map { |dump| dump.sql.scan(MIGRATION_VERSION).sort }
+      return if sides.uniq.one? || sides.include?(base)
+
+      'both sides ran migrations, and git may have merged other files of this directory wrongly. Take either side, migrate and dump again'
+    end
+
     # In a real database all tables have the columns of one side before those of the other
     def merge_tables(changes)
       tables = changes.select { |versions| versions.all? && versions.map(&:text).uniq.size == 3 && versions.first.object.object_type == 'table' }
@@ -85,6 +116,7 @@ module BetterStructureSql
 
     def merge_entry(base, ours, theirs, dispute, table)
       return conflict(ours, theirs, dispute) if dispute
+      return ours || theirs if base && Dump::KEY_SETTINGS.include?(base.object) && older_dump?
       return ours if ours&.text == theirs&.text || theirs&.text == base&.text
       return theirs if ours&.text == base&.text
       return merge_migrations(base, ours, theirs) if (ours || theirs).object.migrations?
@@ -95,16 +127,16 @@ module BetterStructureSql
     def conflict(ours, theirs, reason)
       entry = ours || theirs
       @conflicts << "#{entry.object.object_type} #{entry.object.name}: #{reason}"
-      entry.with(text: Markers.around(ours&.text, theirs&.text))
+      entry.with(text: [ours&.text, theirs&.text])
     end
 
-    # Versions are a set: keep what either side added, drop what either side removed
+    # Versions are a set: keep what either side added, drop what either side removed. In the order of time, like a dump
     def merge_migrations(*versions)
       base, ours, theirs = versions.map { |entry| entry ? entry.text.scan(MIGRATION_VERSION) : [] }
       merged = (ours | theirs) - (base - ours) - (base - theirs)
       template = versions.last(2).compact.first
 
-      template.with(text: template.text.sub(MIGRATION_VERSIONS) { merged.sort.join(",\n") }) if merged.any?
+      template.with(text: template.text[MIGRATIONS_INSERT].sub(MIGRATION_VERSIONS) { merged.sort.join(",\n") }) if merged.any?
     end
 
     def whole_file(reason)

@@ -21,14 +21,19 @@ RSpec.describe 'better_structure_sql merge-driver' do
     usage[/merge\.schema\.driver '(.+)'/, 1].sub('bundle exec better_structure_sql', "#{RbConfig.ruby} -W0 -I#{File.expand_path('../../lib', __dir__)} #{executable}")
   end
 
-  def git(*arguments)
-    output, status = Open3.capture2e('git', '-c', 'user.name=spec', '-c', 'user.email=spec@example.com', *arguments, chdir: repository)
+  # Without the configuration of whoever runs the specs: a diff.algorithm of their own changes what git merges
+  def git(*arguments, environment: {})
+    output, status = Open3.capture2e({ 'GIT_CONFIG_GLOBAL' => File::NULL, 'GIT_CONFIG_NOSYSTEM' => '1', **environment },
+                                     'git', '-c', 'user.name=spec', '-c', 'user.email=spec@example.com', *arguments, chdir: repository)
     [output, status.success?]
   end
 
   def commit(branch, files)
     git('checkout', '-q', '-B', branch)
-    files.each { |path, content| File.write(File.join(repository, path), content) }
+    files.each do |path, content|
+      FileUtils.mkdir_p(File.dirname(File.join(repository, path)))
+      File.write(File.join(repository, path), content)
+    end
     git('add', '.')
     git('commit', '-qm', branch)
   end
@@ -53,6 +58,24 @@ RSpec.describe 'better_structure_sql merge-driver' do
 
     expect(merged).to be(true), output
     expect(File.read(File.join(repository, 'structure.sql'))).to eq(structure('accounts', 'orders', 'users', [1, 2, 3]))
+  end
+
+  # Git goes by lines, and can put the column into the table that comes next: branch_merge_spec.rb
+  it 'is in conflict when one branch renames a table and the other one adds a column to it' do
+    file = lambda do |versions, *tables|
+      tables.map { |name, *more| "#{table(name, '"id" bigint', '"code" text', '"total" integer', *more)}\n\n" }.join + structure(versions).lstrip
+    end
+    products = table('products', '"id" bigint', '"code" text', '"total" integer')
+    commit('main', 'structure.sql' => file[[1], 'orders', 'payments', 'products'])
+    commit('theirs', 'structure.sql' => file[[1, 3], 'orders', 'products', 'purchases'])
+    git('checkout', '-q', 'main')
+    commit('ours', 'structure.sql' => file[[1, 2], 'orders', ['payments', '"state" text'], 'products'])
+
+    output, merged = git('merge', '-q', '-m', 'merge', 'theirs')
+
+    expect(merged).to be(false)
+    expect(output).to include('CONFLICT (schema): structure.sql: table payments:')
+    expect(File.read(File.join(repository, 'structure.sql'))).to include(products, "('1'),\n('2'),\n('3')")
   end
 
   it 'stops the merge on a real conflict and names the object' do
@@ -137,11 +160,52 @@ RSpec.describe 'better_structure_sql merge-driver' do
     git('checkout', '-q', 'main')
     commit('ours', 'structure.sql' => structure('accounts', 'usérs', [1, 2]))
 
-    output, status = Open3.capture2e({ 'LC_ALL' => 'C', 'LANG' => 'C' }, 'git', '-c', 'user.name=spec', '-c', 'user.email=spec@example.com',
-                                     'merge', '-q', '-m', 'merge', 'theirs', chdir: repository)
+    output, merged = git('merge', '-q', '-m', 'merge', 'theirs', environment: { 'LC_ALL' => 'C', 'LANG' => 'C' })
 
-    expect(status).to be_success, output
+    expect(merged).to be(true), output
     expect(File.read(File.join(repository, 'structure.sql'), encoding: 'UTF-8')).to include('"accounts"', '"orders"', '"usérs"')
+  end
+
+  # Theirs drops the last table of the first file, ours moves it into the second one with a new table. Git sees two
+  # changes that do not touch, and the table is back
+  it 'keeps the conflict in the versions of a :chunked directory, which is all that shows a table git brought back' do
+    chunks = lambda do |first, second, versions|
+      files = { '05_tables/000001.sql' => first, '05_tables/000002.sql' => second }
+              .to_h { |path, tables| ["schema/#{path}", "#{tables.map { |name| table(name, '"id" bigint') }.join("\n\n")}\n"] }
+      { **files, 'schema/20_migrations/000001.sql' => structure(versions).lstrip }
+    end
+    commit('main', '.gitattributes' => "schema/** merge=schema\n", **chunks[%w[a c], %w[x y z], [11, 20]])
+    commit('theirs', chunks[%w[a], %w[x y z], [11, 20, 30]])
+    git('checkout', '-q', 'main')
+    commit('ours', chunks[%w[a b], %w[c x y z], [11, 20, 31]])
+
+    output, merged = git('merge', '-q', '-m', 'merge', 'theirs')
+
+    expect(merged).to be(false)
+    expect(output).to include('CONFLICT (schema): schema/20_migrations/000001.sql: both sides ran migrations')
+    expect(File.read(File.join(repository, 'schema/05_tables/000002.sql'))).to include('"c"')
+  end
+
+  # Theirs drops carts and creates the similar coupons, ours adds a column to carts. Git takes that for a renamed
+  # file. Without the driver only the versions are in conflict: branch_merge_spec.rb
+  it 'names the table when git takes a new one for a renamed one in a :per_object directory, and keeps the conflict in the versions' do
+    columns = ['"id" bigint', '"code" text', '"state" text', '"total" integer', '"note" text']
+    files = lambda do |versions, tables|
+      tables.to_h { |name, lines| ["schema/05_tables/#{name}.sql", "-- Generated by better_structure_sql\n\n#{table(name, *lines)}\n"] }
+            .merge('schema/20_migrations/schema_migrations.sql' => structure(versions).lstrip)
+    end
+    commit('main', '.gitattributes' => "schema/** merge=schema\n", **files[[11, 20], { 'carts' => columns }])
+    git('checkout', '-q', '-b', 'theirs')
+    git('rm', '-q', 'schema/05_tables/carts.sql')
+    commit('theirs', files[[11, 20, 30], { 'coupons' => columns }])
+    git('checkout', '-q', 'main')
+    commit('ours', files[[11, 20, 31], { 'carts' => [*columns, '"abandoned_at" date'] }])
+
+    output, merged = git('merge', '-q', '-m', 'merge', 'theirs')
+
+    expect(merged).to be(false)
+    expect(output).to include('CONFLICT (schema): schema/05_tables/coupons.sql: table carts: the other side changed table carts',
+                              'CONFLICT (schema): schema/20_migrations/schema_migrations.sql: both sides ran migrations')
   end
 
   it 'keeps both versions of a file that is not a dump, as a conflict' do
@@ -163,7 +227,7 @@ RSpec.describe 'better_structure_sql merge-driver' do
     setup = usage.lines.map(&:strip).grep(/merge\.schema\.driver|merge=schema/)
 
     expect(setup.size).to eq(2)
-    %w[docs/guides/large-schemas.md site/src/pages/multi-file.md llms.txt].each do |guide|
+    %w[docs/guides/large-schemas.md llms.txt].each do |guide|
       expect(File.read(File.join(root, guide)).lines.map(&:strip)).to include(*setup)
     end
   end

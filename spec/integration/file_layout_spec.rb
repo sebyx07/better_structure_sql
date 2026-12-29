@@ -59,7 +59,7 @@ RSpec.describe 'One file per object' do
       changed = changed_files(file_layout: :chunked, max_lines_per_file: 3) { create_table('bss_layout_00_first') }
 
       expect(changed.grep(%r{\A05_tables/}).size).to be > 5
-      expect(changed).to include('_manifest.json')
+      expect(changed.grep_v(/\A\d\d_/)).to eq([])
     end
   end
 

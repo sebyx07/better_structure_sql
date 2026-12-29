@@ -43,7 +43,7 @@ Rules for agents and the full code map: [CLAUDE.md](CLAUDE.md). Internals: [docs
 3. Keep dumps deterministic: order every introspected list, no timestamps or server versions in output.
 4. Generated SQL must load back into the database that produced it.
 5. Pass values to catalog queries through `connection.quote`, and names into generated SQL through `quote_identifier` of `Generators::Base`. No raw interpolation.
-6. Add a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for user-visible changes.
+6. Add a line to [docs/changelog/unreleased.md](docs/changelog/unreleased.md) for user-visible changes.
 7. Update [README.md](README.md), `docs/` and [llms.txt](llms.txt) when options, tasks or output change.
 8. A dump that changes for existing users: say what the diff contains in [docs/upgrading.md](docs/upgrading.md).
 9. Run `bin/check` before marking the pull request ready.
@@ -64,7 +64,7 @@ Security problems go to [SECURITY.md](SECURITY.md), never to a public issue.
 
 This repo is maintained by [developerz.ai](https://developerz.ai). Its agent reviews every pull request, may ask for changes, and a maintainer merges it once you mark it ready for review, CI is green and every comment is resolved; keep it a draft until then. The agent merges only its own and the dependency bots' pull requests. The policy is in [`.dz/maintainer/maintainer.yml`](.dz/maintainer/maintainer.yml). Commit with an email linked to your GitHub account.
 
-Changes to CI, release or publishing automation (`.github/`, `bin/`, the gemspec, `BetterStructureSql::VERSION`) are made by the owner only. Breaking changes are decided by the owner.
+Changes to CI, release or publishing automation (`.github/`, `bin/`, the gemspec, `BetterStructureSql::VERSION`) are made by the owner only. Major changes, as [docs/versioning.md](docs/versioning.md) defines them, are decided by the owner.
 
 Releases are cut by merging a version bump: see [RELEASE.md](RELEASE.md).
 

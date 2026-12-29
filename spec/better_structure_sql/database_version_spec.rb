@@ -11,10 +11,4 @@ RSpec.describe BetterStructureSql::DatabaseVersion do
 
     expect(described_class.detect(connection)).to eq('14.5')
   end
-
-  it 'still answers to its old name, PgVersion' do
-    allow(connection).to receive(:select_value).and_return('PostgreSQL 17.2')
-
-    expect(BetterStructureSql::PgVersion.detect(connection)).to eq('17.2')
-  end
 end

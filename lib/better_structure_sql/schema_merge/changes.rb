@@ -87,6 +87,13 @@ module BetterStructureSql
       # @return [Array<Table::Element>, nil] Its columns and constraints, nil when it is not a table that has a list of them
       def elements(entry) = table(entry)&.elements
 
+      # @param entry [Dump::Entry] CREATE TABLE statement
+      # @param elements [Array<Table::Element>] Some of its elements
+      # @return [Array<String>] Names of the sequences PostgreSQL creates with these columns
+      def sequences(entry, elements)
+        elements.select(&:column?).filter_map { |column| table(entry).sequence_of(column) }
+      end
+
       # @param entry [Dump::Entry]
       # @param other [Dump::Entry]
       # @return [Array<Table::Element>, nil] What the other one has not, or has in another shape; nil when they differ in more than that
@@ -94,6 +101,13 @@ module BetterStructureSql
         one = table(entry)
         another = table(other)
         one.beyond(another) if one && another
+      end
+
+      # @param old [Dump::Entry] CREATE TABLE statement of the base
+      # @param new [Dump::Entry] The same of this side
+      # @return [Array<Table::Element>, nil] What is gone or has another meaning, see {#beyond}
+      def lost(old, new)
+        beyond(old, new)&.reject { |element| table(old).respelled?(table(new), element) }
       end
 
       private

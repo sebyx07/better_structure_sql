@@ -6,4 +6,5 @@ CREATE INDEX IF NOT EXISTS "people by; ""name""" ON people (name || ' -- ' || em
 CREATE INDEX [people comment] ON people ( -- the score, (again
   score /* ; */
 );
-CREATE INDEX people_tagged ON people (name) /*application='Blog',action='create'*/;
+CREATE INDEX people_commented ON people (name) /* covers the report */;
+CREATE INDEX people_owned ON people (name) /*owner:billing*/;

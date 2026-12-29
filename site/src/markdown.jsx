@@ -1,20 +1,22 @@
+import { dirname, join } from 'node:path/posix';
 import { Marked } from 'marked';
 import { renderToStaticMarkup } from 'react-dom/server';
 import CodeBlock from './components/CodeBlock.jsx';
 import { escapeHtml } from './highlight.js';
-import { BASE } from './site.js';
+import { BASE, PAGES, sourceUrl } from './site.js';
 
-const FRONT_MATTER = /^---\n([\s\S]*?)\n---\n/;
+const TITLE = /^# .+\n/;
 // Columns with more text than this do not fit a phone side by side
 const LONGEST_CELL = 40;
 const CALLOUT = /^<p>\[!(NOTE|WARNING)\]\n?/;
 
+// The anchors that GitHub gives the headings of the same file
 export const slugify = (text) =>
   text
     .toLowerCase()
     .replace(/[^\w\s-]/g, '')
     .trim()
-    .replace(/\s+/g, '-');
+    .replace(/\s/g, '-');
 
 const decode = (html) =>
   html
@@ -26,23 +28,20 @@ const decode = (html) =>
     .replaceAll('&#x27;', "'")
     .replaceAll('&amp;', '&');
 
-function parseFrontMatter(source, file) {
-  const match = source.match(FRONT_MATTER);
-  if (!match) throw new Error(`${file}: no front matter`);
+const FILES = new Map(PAGES.map(({ slug, file }) => [`docs/${file}`, slug]));
 
-  const meta = Object.fromEntries(
-    match[1].split('\n').map((line) => {
-      const colon = line.indexOf(':');
-      return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()];
-    }),
+// A link to another page of the site leads there, one to any other file to the repository
+function resolveLinks(markdown, file) {
+  return markdown.replace(
+    /\]\((?![a-z]+:|#)([^)#\s]+)(#[^)\s]*)?\)/g,
+    (_link, target, anchor = '') => {
+      const path = join('docs', dirname(file), target);
+      const slug = FILES.get(path);
+      return `](${slug ? `/${slug}/` : sourceUrl(path)}${anchor})`;
+    },
   );
-  ['title', 'description'].forEach((key) => {
-    if (!meta[key]) throw new Error(`${file}: front matter needs "${key}"`);
-  });
-  return { meta, body: source.slice(match[0].length) };
 }
 
-// Links in the sources are written from the site root (/configuration/#output_path)
 const withBase = (href) => (href.startsWith('/') ? BASE + href : href);
 
 function renderer(sections) {
@@ -110,9 +109,11 @@ function withText(sections, html) {
   }));
 }
 
-export function parsePage(slug, source) {
-  const { meta, body } = parseFrontMatter(source, `${slug}.md`);
+export function parsePage(page, source) {
+  if (!TITLE.test(source)) throw new Error(`docs/${page.file}: must start with "# Title"`);
+
+  const body = resolveLinks(source.replace(TITLE, ''), page.file);
   const headings = [];
   const html = new Marked({ renderer: renderer(headings) }).parse(body);
-  return { slug, nav: meta.title, ...meta, body, html, sections: withText(headings, html) };
+  return { nav: page.title, ...page, body, html, sections: withText(headings, html) };
 }

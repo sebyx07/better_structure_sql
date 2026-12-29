@@ -19,5 +19,5 @@ exist, and does not restate them.
   input to the introspection queries and reserved words in the generated SQL.
 - **Closed until opened.** The web UI shows a whole schema; it answers 403 until the host app
   says who may see it.
-- **The owner decides what breaks.** Dump format, public methods, rake tasks and version floors
-  change only with the owner's decision and an upgrade note in `CHANGELOG.md`.
+- **The owner decides what breaks.** What counts as breaking, and which version it needs:
+  [Versioning](../versioning.md).

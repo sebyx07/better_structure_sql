@@ -24,6 +24,15 @@ module BetterStructureSql
           SQL
         end
 
+        # SQL condition: a table the dump contains, not a foreign or temporary one or one of another schema.
+        # Nothing else may change what the dump says about a table.
+        #
+        # @param relation [String] Alias of pg_class
+        # @return [String] SQL condition
+        def dumped_relation(relation)
+          "#{relation}.relkind IN ('r', 'p') AND #{relation}.relnamespace = '#{DUMPED_SCHEMA}'::regnamespace AND #{not_extension_member("#{relation}.oid")}"
+        end
+
         # SQL listing oids as an IN list
         #
         # @param oids [Array<Integer>] Object ids

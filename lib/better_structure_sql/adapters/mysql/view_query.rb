@@ -19,6 +19,15 @@ module BetterStructureSql
           #{TableDefinition::STRING} | #{TableDefinition::IDENTIFIER} | (?<![\w`])select(?:\ straight_join)?(?!\w) | [()]
         /xi
 
+        # Conditions "x is not null" at the end of a list, more than once. The outer parentheses go when one is left.
+        REPEATED_CONDITIONS = /
+          (?<opening>\()?
+          (?<conditions>(?<condition>\((?:(?!\ is\ not\ null\))(?:[^()'`]|#{TableDefinition::STRING}|#{TableDefinition::IDENTIFIER}|#{TableDefinition::GROUP}))++
+            \ is\ not\ null\))(?:\ and\ \g<condition>)*?)
+          (?:\ and\ \k<conditions>)+\)
+        /x
+        private_constant :REPEATED_CONDITIONS
+
         # @return [String] The query without the database, or the view would go on reading that one
         #   wherever the dump is loaded
         attr_reader :sql
@@ -32,10 +41,21 @@ module BetterStructureSql
           @database = database
           @relations = []
           @selects = [false] # for each open parenthesis: whether a SELECT stands in it
-          @sql = query.gsub(TOKEN) { read(Regexp.last_match) }
+          @sql = without_repetition(query.gsub(TOKEN) { read(Regexp.last_match) })
         end
 
         private
+
+        # MySQL 9 adds conditions to the right side of INTERSECT and EXCEPT when a view is created, and adds them again
+        # when its text is loaded: the view would grow with every dump and load
+        def without_repetition(sql)
+          return sql unless sql.match?(/ (?:intersect|except) /)
+
+          sql.gsub(REPEATED_CONDITIONS) do
+            opening, conditions, condition = Regexp.last_match.values_at(:opening, :conditions, :condition)
+            opening && conditions == condition ? conditions : "#{opening}#{conditions})"
+          end
+        end
 
         # @param token [MatchData] Match of {TOKEN}
         # @return [String] Its text without the database

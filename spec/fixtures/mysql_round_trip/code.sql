@@ -22,6 +22,9 @@ SET collation_connection = latin1_swedish_ci;
 CREATE VIEW mycode_v_latin1 AS SELECT LENGTH('é') AS bytes, 'é' AS letter;
 SET NAMES utf8mb4;
 
+-- A binary string that is not text: the servers print its bytes as they are
+CREATE VIEW mycode_v_bytes AS SELECT HEX(_binary X'00FF275C1A' & _binary X'F0F0F0F0F0') AS masked, 'é' AS letter;
+
 -- A table with the name of the database: its columns look like tables after the FROM of EXTRACT and TRIM
 
 SET @sql = CONCAT('CREATE TABLE `', DATABASE(), '` (id INT, name VARCHAR(9), created_at DATETIME)');
@@ -130,6 +133,19 @@ END outer_block$$
 
 CREATE PROCEDURE mycode_p_one_line() begin select 1; select 2; end$$
 
+-- REPEAT and FOR open a block in one place, and belong to an expression in another
+
+CREATE PROCEDURE mycode_p_repeat_parenthesis(n INT)
+BEGIN
+  REPEAT (SELECT 1); SET n = n - 1; UNTIL n <= 0 END REPEAT;
+  SELECT REPEAT('x;', 3);
+END$$
+CREATE FUNCTION mycode_f_substring(x VARCHAR(20)) RETURNS INT DETERMINISTIC
+BEGIN
+  IF SUBSTRING(x FROM 1 FOR 2) IN ('a;', 'b;') THEN RETURN 1; END IF;
+  RETURN 0;
+END$$
+
 -- Bodies of one statement, without BEGIN
 
 CREATE FUNCTION mycode_f_case(n INT) RETURNS VARCHAR(10) DETERMINISTIC
@@ -137,6 +153,11 @@ CREATE FUNCTION mycode_f_case(n INT) RETURNS VARCHAR(10) DETERMINISTIC
 CREATE FUNCTION mycode_f_if(n INT) RETURNS INT DETERMINISTIC
   IF n > 1 THEN RETURN 1; ELSE RETURN 2; END IF$$
 CREATE PROCEDURE mycode_p_while(n INT) WHILE n > 0 DO SET n = n - 1; END WHILE$$
+CREATE PROCEDURE mycode_p_repeat(n INT) REPEAT (SELECT 1); SET n = n - 1; UNTIL n <= 0 END REPEAT$$
+CREATE TABLE mycode_spans (begin INT, end INT)$$
+CREATE PROCEDURE mycode_p_begin_column() SELECT begin FROM mycode_spans WHERE end IS NULL ORDER BY begin LIMIT 1$$
+CREATE FUNCTION mycode_f_begin_column() RETURNS INT READS SQL DATA RETURN (SELECT MAX(begin) FROM mycode_spans GROUP BY end LIMIT 1)$$
+CREATE TRIGGER mycode_t_begin_column AFTER INSERT ON mycode_dates FOR EACH ROW UPDATE mycode_spans SET begin = begin + 1 ORDER BY begin$$
 CREATE FUNCTION mycode_f_line_comment() RETURNS INT NO SQL RETURN 1 -- one; END
 $$
 CREATE FUNCTION mycode_f_hash_comment() RETURNS INT NO SQL RETURN 2 # two
@@ -158,8 +179,13 @@ END$$
 CREATE VIEW mycode_v_ansi AS SELECT "name" || '\' AS "x" FROM "mycode_items"$$
 CREATE TRIGGER mycode_t_ansi BEFORE DELETE ON "mycode_items" FOR EACH ROW SET @deleted = OLD."name" || '\;'$$
 CREATE EVENT mycode_e_ansi ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 00:00:00' DO INSERT INTO "mycode_items" (id, name) VALUES (1, '\')$$
+CREATE PROCEDURE mycode_p_unescaped_comment(IN a ENUM('COMMENT ''x''')) COMMENT 'C:\dir ''x''
+second line' SELECT 'COMMENT ''y'''$$
+CREATE EVENT mycode_e_unescaped_comment ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 00:00:00' COMMENT 'C:\' DO SELECT 1$$
 SET sql_mode = ''$$
 CREATE PROCEDURE mycode_p_lenient() INSERT INTO mycode_items (id, qty) VALUES (1, 'not a number')$$
+SET sql_mode = 'ALLOW_INVALID_DATES'$$
+CREATE FUNCTION mycode_f_invalid_dates() RETURNS DATE NO SQL RETURN '2020-02-31'$$
 SET sql_mode = DEFAULT$$
 
 -- Literals take the character set of the connection
@@ -176,6 +202,13 @@ CREATE FUNCTION mycode_f_utf8mb3() RETURNS INT NO SQL RETURN LENGTH('é')$$
 SET collation_connection = utf8mb4_bin$$
 CREATE FUNCTION mycode_f_binary() RETURNS INT NO SQL RETURN 'a' = 'A'$$
 CREATE VIEW mycode_v_binary AS SELECT 'a' = 'A' AS same$$
+SET NAMES utf8mb4$$
+
+-- Names and comments that came over a latin1 connection, which the servers print in the wrong character set
+
+SET character_set_client = latin1$$
+CREATE FUNCTION `mycode_f_é`(`a é` INT) RETURNS INT NO SQL COMMENT 'é ''q''' RETURN LENGTH('é')$$
+CREATE EVENT `mycode_e_é` ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 00:00:00' COMMENT 'é' DO SELECT 'é'$$
 SET NAMES utf8mb4$$
 
 -- Characters outside utf8mb3, which information_schema and a dump over a latin1 connection lose

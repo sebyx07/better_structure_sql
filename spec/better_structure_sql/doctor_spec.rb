@@ -36,12 +36,10 @@ RSpec.describe BetterStructureSql::Doctor do
     expect(findings).to eq([])
   end
 
-  it 'reports an invalid configuration and checks nothing else' do
+  it 'checks nothing with an invalid configuration' do
     config.output_path = ' '
-    config.enable_schema_versions = true
-    allow(connection).to receive(:table_exists?).and_return(false)
 
-    expect(findings.sole).to have_attributes(severity: :error, message: /output_path cannot be blank/, fix: /Correct it in/)
+    expect { findings }.to raise_error(BetterStructureSql::ConfigurationError, /output_path cannot be blank/)
   end
 
   describe 'undumped objects' do
@@ -124,6 +122,50 @@ RSpec.describe BetterStructureSql::Doctor do
       message: 'The database hides triggers from this account, so a dump misses them without an error',
       fix: 'Grant the account TRIGGER on the database, or dump with another account'
     )
+  end
+
+  describe 'the versions of the migrations' do
+    # As the role, in a savepoint: the query that fails would end the transaction of the example
+    def as_reader(*grants)
+      skip 'requires a PostgreSQL DATABASE_URL' unless connection.adapter_name.match?(/postg/i)
+
+      connection.execute(['CREATE ROLE "bss doctor"; GRANT USAGE ON SCHEMA public TO "bss doctor"', *grants].join('; '))
+      connection.execute('SET LOCAL ROLE "bss doctor"')
+      yield
+    ensure
+      connection.execute('RESET ROLE')
+    end
+
+    def dump
+      settings = BetterStructureSql::Configuration.new.tap { |other| other.output_path = root.join('dump.sql').to_s }
+      connection.transaction(requires_new: true) { BetterStructureSql::Dumper.new(settings, connection).dump(store_version: false) }
+    end
+
+    it 'are an error when the account may not read them, because a dump fails' do
+      as_reader do
+        expect { dump }.to raise_error(ActiveRecord::StatementInvalid, /permission denied for table schema_migrations/)
+        # The grants themselves are left out of a dump, which is no error
+        expect(findings.reject { |finding| finding.severity == :info }.sole).to have_attributes(
+          severity: :error,
+          message: 'This account may not read schema_migrations, so a dump fails',
+          fix: 'As the owner of the table: GRANT SELECT ON schema_migrations TO "bss doctor". Or dump with another account'
+        )
+      end
+    end
+
+    it 'are none when the privilege is for the table, or for the column alone' do
+      as_reader('GRANT SELECT (version) ON schema_migrations TO "bss doctor"') do
+        expect { dump }.not_to raise_error
+        expect(messages(:error)).to eq([])
+      end
+    end
+
+    it 'do not turn another error into a missing privilege' do
+      allow(connection).to receive(:select_value).and_call_original
+      allow(connection).to receive(:select_value).with(/FROM schema_migrations/).and_raise(ActiveRecord::QueryCanceled, 'timeout')
+
+      expect { findings }.to raise_error(ActiveRecord::QueryCanceled)
+    end
   end
 
   it 'reports a server whose version is not recognized' do
@@ -379,6 +421,7 @@ RSpec.describe BetterStructureSql::Doctor do
       it 'checks what the application has once for the primary only' do
         config.enable_schema_versions = true
         routes.draw { mount BetterStructureSql::Engine => '/schema' }
+        allow(connection).to receive(:table_exists?).and_call_original
         allow(connection).to receive(:table_exists?).with('better_structure_sql_schema_versions').and_return(false)
         write('db/animals_structure.sql')
 
@@ -480,6 +523,7 @@ RSpec.describe BetterStructureSql::Doctor do
     config.enable_schema_versions = true
     expect(findings).to eq([])
 
+    allow(connection).to receive(:table_exists?).and_call_original
     allow(connection).to receive(:table_exists?).with('better_structure_sql_schema_versions').and_return(false)
     expect(messages(:error)).to eq(['config.enable_schema_versions is on, but the table better_structure_sql_schema_versions does not exist'])
   end

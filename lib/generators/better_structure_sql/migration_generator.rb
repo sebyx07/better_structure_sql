@@ -22,7 +22,7 @@ module BetterStructureSql
 
         migration_template(
           'migration.rb.erb',
-          'db/migrate/create_better_structure_sql_schema_versions.rb',
+          File.join(db_migrate_path, 'create_better_structure_sql_schema_versions.rb'),
           migration_version:
         )
       end
@@ -31,7 +31,7 @@ module BetterStructureSql
 
       # @return [String, nil] Path of the migration if it differs from what this generator writes with any Rails version
       def edited_migration
-        path = self.class.migration_exists?(File.join(destination_root, 'db/migrate'), 'create_better_structure_sql_schema_versions')
+        path = self.class.migration_exists?(File.expand_path(db_migrate_path, destination_root), 'create_better_structure_sql_schema_versions')
         return unless path
 
         written = ERB.new(File.read(File.join(self.class.source_root, 'migration.rb.erb')), trim_mode: '-').result(binding)

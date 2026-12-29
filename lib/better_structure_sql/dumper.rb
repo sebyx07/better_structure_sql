@@ -1,14 +1,13 @@
 # frozen_string_literal: true
 
+require 'json'
+
 module BetterStructureSql
   # Dumps a database schema to the configured output path
   #
   # {SectionBuilder} reads the database; this class renders its sections as one
   # SQL file or a directory of files, and optionally stores a schema version.
   class Dumper
-    # Lines an INSERT statement adds around its list of versions
-    MIGRATION_INSERT_OVERHEAD_LINES = 3
-
     attr_reader :config, :connection, :adapter
 
     def initialize(config = BetterStructureSql.configuration, connection = BetterStructureSql.connection)
@@ -45,10 +44,10 @@ module BetterStructureSql
     end
 
     def dump_single_file(writer, event)
-      sections = build_sections
+      sections, *settings = read_schema
       event.update(layout: :single_file, objects: object_counts(sections), file_count: 1)
       extensions, sections = sections.partition { |section| section.directory == :extensions }
-      header, search_path = [adapter.dump_header, search_path_statement].map { |sql| "\n\n#{sql}" if sql }
+      header, search_path = settings.map { |sql| "\n\n#{sql}" if sql }
 
       "#{[header, *render(extensions), search_path, *render(sections)].join.sub(/\A\n+/, '')}\n".tap do |content|
         writer.write_single_file(config.output_path, content)
@@ -60,21 +59,27 @@ module BetterStructureSql
     end
 
     def dump_multi_file(writer, event)
-      # Leave room for the INSERT and conflict lines in each file
-      versions_per_file = [config.max_lines_per_file - MIGRATION_INSERT_OVERHEAD_LINES, 1].max
-      sections = build_sections(migrations_per_insert: versions_per_file)
-      header = [adapter.dump_header, search_path_statement].compact.join("\n\n")
+      sections, *settings = read_schema
+      header = settings.compact.join("\n\n")
+      event.update(layout: config.file_layout, objects: object_counts(sections))
 
-      writer.write_multi_file(config.output_path, statements_by_directory(sections), header) do |file_map|
-        event.update(layout: config.file_layout, objects: object_counts(sections), file_count: file_map.size)
-        ManifestGenerator.new(config).generate(file_map) if config.generate_manifest
+      writer.write_multi_file(config.output_path, statements_by_directory(sections), header, manifest: (manifest if config.generate_manifest)).tap do |file_map|
+        event[:file_count] = file_map.size
       end
     end
 
-    def build_sections(**)
+    # Nothing in it depends on the schema: branches would conflict in it
+    def manifest
+      "#{JSON.pretty_generate(version: '1.0', file_layout: config.file_layout)}\n"
+    end
+
+    # Everything that comes from the database, in one session: the header can depend on the tables
+    #
+    # @return [Array(Array<Section>, String, String)] Sections, header and search path (nil: none)
+    def read_schema
       adapter.with_dump_session(connection, config.search_path) do
         warn_about_undumped_objects
-        SectionBuilder.new(config, connection, adapter, **).build
+        [SectionBuilder.new(config, connection, adapter).build, adapter.dump_header, adapter.search_path_statement(config.search_path)]
       end
     end
 
@@ -94,10 +99,6 @@ module BetterStructureSql
     # Statements per section, for the dump event
     def object_counts(sections)
       sections.group_by(&:kind).transform_values { |group| group.sum { |section| section.statements.size } }
-    end
-
-    def search_path_statement
-      adapter.search_path_statement(config.search_path)
     end
 
     # Whether this dump should also store a schema version (nil defers to configuration)

@@ -28,6 +28,8 @@ module BetterStructureSql
         # Includes what a table inherits (:inherited); {#dumped_constraints} picks what the dump repeats.
         # PostgreSQL 18+ has a constraint for every NOT NULL column: they have a :definition only when
         # the dump may need it, because pg_get_constraintdef is the slowest part of this query.
+        # Nearly all of them are over one column, which is looked up directly: collecting it like the columns
+        # of a key took a third of the time.
         #
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
         # @param oids [Array<Integer>] Table oids
@@ -39,7 +41,7 @@ module BetterStructureSql
               con.oid,
               NULLIF(con.conparentid, 0) AS parent_oid,
               con.conname AS name,
-              CASE WHEN con.contype <> 'n' OR NOT con.convalidated OR EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = con.conrelid)
+              CASE WHEN con.contype <> 'n' OR NOT con.convalidated OR con.conrelid IN (SELECT inhrelid FROM pg_inherits)
                    THEN pg_get_constraintdef(con.oid) END AS definition,
               con.contype AS type,
               con.convalidated AS validated,
@@ -48,11 +50,13 @@ module BetterStructureSql
               con.connoinherit AS no_inherit,
               #{added_after_children('con')} AS added_after_children,
               CASE WHEN con.contype IN ('p', 'u') THEN #{options_list('idx.reloptions')} END AS index_options,
-              (
+              CASE WHEN cardinality(con.conkey) = 1 THEN (
+                SELECT json_build_array(a.attname) FROM pg_attribute a WHERE a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+              ) ELSE (
                 SELECT json_agg(a.attname ORDER BY array_position(con.conkey, a.attnum))
                 FROM pg_attribute a
                 WHERE a.attrelid = con.conrelid AND a.attnum = ANY (con.conkey)
-              ) AS columns,
+              ) END AS columns,
               CASE WHEN con.conparentid <> 0 THEN (
                 SELECT json_agg(a.attname ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = con.conindid
               ) END AS index_columns
@@ -121,6 +125,10 @@ module BetterStructureSql
         #
         # A child created after it would inherit it as valid, so it is added once all tables exist
         # (fetch_table_settings). Partitions need no such thing: they are nested in their parent.
+        # PostgreSQL 18+ also has checks that are NOT ENFORCED, and never valid.
+        #
+        # This reads the constraints of the whole database. A function such as pg_get_constraintdef would fail here
+        # on a table that another session drops in the meantime, for example a temporary one.
         #
         # @param constraint [String] Alias of pg_constraint
         # @return [String] SQL condition
@@ -130,12 +138,12 @@ module BetterStructureSql
               SELECT late.oid
               FROM pg_constraint late
               JOIN pg_inherits i ON i.inhparent = late.conrelid
-              JOIN pg_class child ON child.oid = i.inhrelid AND NOT child.relispartition
+              JOIN pg_class child ON child.oid = i.inhrelid AND NOT child.relispartition AND #{dumped_relation('child')}
               JOIN pg_constraint copy ON copy.conrelid = child.oid AND copy.contype = late.contype
                 AND (copy.conname = late.conname OR copy.contype = 'n')
               WHERE late.contype IN ('c', 'n') AND NOT late.convalidated AND late.coninhcount = 0
                 AND copy.coninhcount > 0 AND NOT copy.convalidated
-                AND pg_get_constraintdef(late.oid) LIKE '% NOT VALID'
+                AND COALESCE((to_jsonb(late) ->> 'conenforced')::boolean, true)
             )
           SQL
         end

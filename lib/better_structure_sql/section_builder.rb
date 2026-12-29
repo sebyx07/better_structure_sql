@@ -9,12 +9,10 @@ module BetterStructureSql
     # @param config [Configuration] Which object types to include
     # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database to read
     # @param adapter [Adapters::BaseAdapter] Adapter of that database
-    # @param migrations_per_insert [Integer, nil] Versions per schema_migrations INSERT (nil: all in one)
-    def initialize(config, connection, adapter, migrations_per_insert: nil)
+    def initialize(config, connection, adapter)
       @config = config
       @connection = connection
       @adapter = adapter
-      @migrations_per_insert = migrations_per_insert
     end
 
     # Reads the database and returns its non-empty sections in load order
@@ -122,13 +120,16 @@ module BetterStructureSql
     end
 
     # The schema_migrations rows: without them a loaded dump leaves every migration pending
+    #
+    # In the order of time, two branches with a migration each usually conflict at its end. That is wanted: git can merge
+    # the rest of a dump into another schema, and nothing else would show it (spec/integration/branch_merge_spec.rb).
+    # Not when a branch has merged main and lives on: its version then stands in the middle. Only a check that runs the
+    # migrations finds a wrong merge there (docs/guides/drift-check.md).
     def migrations
       return unless connection.table_exists?('schema_migrations')
 
-      versions = connection.select_values('SELECT version FROM schema_migrations ORDER BY version')
-      batches = @migrations_per_insert ? versions.each_slice(@migrations_per_insert) : [versions].reject(&:empty?)
-      statements = batches.map { |batch| Statement.new(name: 'schema_migrations', sql: migrations_insert(batch)) }
-      Section.new(kind: :migrations, statements:)
+      versions = connection.select_values('SELECT version FROM schema_migrations').sort
+      Section.new(kind: :migrations, statements: versions.empty? ? [] : [Statement.new(name: 'schema_migrations', sql: migrations_insert(versions))])
     end
 
     def migrations_insert(versions)
@@ -238,12 +239,15 @@ module BetterStructureSql
       end
     end
 
-    # Enums, composites, ranges and domains to include, in name order within each kind
+    # Enums, composites, ranges and domains to include, in name order within each kind, then the defaults and checks that cannot come with their domain
     def types
       @types ||= begin
         domains, others = adapter.fetch_custom_types(connection).partition { |type| type[:type] == 'domain' }
-        { types: config.include_custom_types ? others : [], domains: config.include_domains ? domains : [] }.flat_map do |kind, objects|
+        domains, parts = DetachedParts.split_domains(config.include_domains ? domains : [], creation_order)
+        { types: config.include_custom_types ? others : [], domains: }.flat_map do |kind, objects|
           entries(kind, Generators::TypeGenerator, objects) { |type| CreationOrder.type_key(type[:name]) }
+        end + entries(:domains, Generators::TypeGenerator, parts) do |domain|
+          domain[:default] ? CreationOrder.domain_default_key(domain[:name]) : CreationOrder.check_key(domain[:name], domain[:constraints].sole[:name])
         end
       end
     end
@@ -254,7 +258,7 @@ module BetterStructureSql
       end
     end
 
-    # The tables, then the defaults and checks that cannot be part of them
+    # The tables, then the defaults and constraints that cannot be part of them
     def tables
       tables = ordered_tables
       parts = []
@@ -268,11 +272,9 @@ module BetterStructureSql
         entries(:tables, Generators::TablePartGenerator, parts, name: :owner) { |part| [part[:key], *part[:needs]] }
     end
 
-    # Tables in dump order: by name when sort_tables is set, except that an
-    # inheritance child waits until right after the last of its parents
+    # Tables in dump order: by name, except that an inheritance child waits until right after the last of its parents
     def ordered_tables
-      tables = adapter.fetch_tables(connection)
-      tables = tables.sort_by { |table| table[:name] } if config.sort_tables
+      tables = adapter.fetch_tables(connection).sort_by { |table| table[:name] }
 
       resolver = DependencyResolver.new
       tables.each { |table| resolver.add_object(table[:name], depends_on: table[:inherits]) }
@@ -281,7 +283,7 @@ module BetterStructureSql
     end
 
     def indexes
-      entries(:indexes, Generators::IndexGenerator, adapter.fetch_indexes(connection), name: :table) do |index|
+      entries(:indexes, Generators::IndexGenerator, adapter.inline_indexes? ? [] : adapter.fetch_indexes(connection), name: :table) do |index|
         CreationOrder.index_key(index[:name])
       end
     end
@@ -310,9 +312,17 @@ module BetterStructureSql
         entries(:views, Generators::ViewGenerator, defaults) { |view| CreationOrder.default_key(view[:name], view[:column_defaults].sole[:column]) }
     end
 
+    # The materialized views, then what cannot come with them
     def materialized_views
-      entries(:materialized_views, Generators::MaterializedViewGenerator,
-              config.include_materialized_views ? adapter.fetch_materialized_views(connection) : []) { |view| CreationOrder.relation_key(view[:name]) }
+      views, indexes, statistics, settings =
+        DetachedParts.split_materialized_views(config.include_materialized_views ? adapter.fetch_materialized_views(connection) : [], creation_order)
+
+      entries(:materialized_views, Generators::MaterializedViewGenerator, views) { |view| CreationOrder.relation_key(view[:name]) } +
+        entries(:indexes, Generators::IndexGenerator, indexes, name: :table) { |index| CreationOrder.view_index_key(index[:name]) } +
+        entries(:statistics, Generators::StatisticsGenerator, statistics, name: :table) { |object| CreationOrder.view_statistics_key(object[:name]) } +
+        entries(:table_settings, Generators::TableSettingGenerator, settings, name: :table) do |setting|
+          ["table_settings:#{setting[:table]}", CreationOrder.view_index_key(setting[:cluster_index])]
+        end
     end
 
     # Statements whose place depends on other objects

@@ -6,6 +6,8 @@ require_relative 'postgresql_tables'
 require_relative 'postgresql_partitions'
 require_relative 'postgresql_changes'
 require_relative 'postgresql_code'
+require_relative 'postgresql_serials'
+require_relative 'postgresql_bystanders'
 
 module SchemaFuzzer
   # Random PostgreSQL schema: a sequence of DDL statements built from one seed
@@ -17,15 +19,17 @@ module SchemaFuzzer
     include PostgresqlPartitions
     include PostgresqlChanges
     include PostgresqlCode
+    include PostgresqlSerials
+    include PostgresqlBystanders
 
     # Action => weight; an action without what it needs (a table, a view, ...) does nothing
     ACTIONS = {
       enum: 3, composite: 2, domain: 3, range_type: 1, collation: 1, sequence: 2, text_search: 1, extension: 1,
-      table: 9, typed_table: 1, temporal_table: 1, partitioned_table: 3, partition: 5, detach: 1, inherited_table: 2, unique_index_key: 2,
+      table: 9, typed_table: 1, temporal_table: 1, partitioned_table: 3, partition: 5, partition_existing_table: 2, detach: 1, inherited_table: 2, unique_index_key: 2,
       index: 10, foreign_key: 5, statistics: 2, table_setting: 3, constraint: 4,
       add_column: 3, drop_column: 2, rename: 4, alter_column: 3, alter_type: 2, enum_label: 1, drop_table: 1,
       function: 6, relation_function: 3, trigger_function: 2, aggregate: 1, trigger: 4, migrations: 1,
-      view: 6, materialized_view: 3, rule: 1, policy: 2, comment: 6
+      view: 6, materialized_view: 3, rule: 1, policy: 2, comment: 6, serial_table: 4, serial_change: 9, bystander: 6
     }.freeze
     ACTION_POOL = ACTIONS.flat_map { |action, weight| [action] * weight }.freeze
 
@@ -62,6 +66,7 @@ module SchemaFuzzer
       # Functions that take a row, with the table it is of
       @row_readers = []
       @aggregates = []
+      @foreign_server = nil
     end
 
     # @return [Array<Statement>] The accepted statements

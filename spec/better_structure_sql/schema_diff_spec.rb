@@ -50,11 +50,37 @@ RSpec.describe BetterStructureSql::SchemaDiff do
       expect(diff(old_sql, new_sql)).to be_empty
     end
 
-    it 'keeps every copy of a repeated statement' do
-      set = 'SET search_path TO public;'
+    it 'does not call an object removed when a dump has it once more, as after a bad merge' do
+      twice = diff("#{users}\n#{users.sub('bigint', 'integer')}", users)
 
-      expect(summary(diff("#{set}\n#{set}", set))).to eq([[:removed, 'setting', 'search_path']])
-      expect(summary(diff(set, "#{set}\n#{set}"))).to eq([[:added, 'setting', 'search_path']])
+      expect(twice.changes.map { |change| [change.action, change.name, change.destructive?] }).to eq([[:changed, 'users', false]])
+      expect(twice.to_s).to include('-  "id" integer NOT NULL,')
+      expect(summary(diff(users, "#{users}\n#{users}"))).to eq([[:changed, 'table', 'users']])
+    end
+
+    # A dump says it several times for a partition: as it was created, attached, and as it is
+    it 'finds the statements of one object in another order: the last one counts' do
+      default = ->(value) { "ALTER TABLE \"logs_a\" ALTER COLUMN \"level\" SET DEFAULT #{value};" }
+
+      expect(summary(diff("#{default[1]}\n#{users}\n#{default[2]}", "#{default[2]}\n#{default[1]}\n#{users}"))).to eq([[:changed, 'table setting', 'logs_a.level DEFAULT']])
+    end
+
+    describe 'a file with the line breaks of Windows, as git writes it there' do
+      let(:sql) { "#{users}\nCREATE FUNCTION f() RETURNS text LANGUAGE sql AS $$\n  SELECT 'a'\n$$;\n" }
+
+      it 'is the same schema' do
+        expect(diff(sql.gsub("\n", "\r\n"), sql)).to be_empty
+        expect(diff(sql, sql.gsub("\n", "\r\n"))).to be_empty
+        expect(diff(sql.gsub("\n", "\r\n"), sql.sub("AS $$\n", "AS $$\r\n"))).to be_empty
+        expect(diff(sql.gsub("\n", "\r\n"), sql.sub('text', 'jsonb')).to_s.lines.grep(/^[-+]/).map(&:chomp)).to eq(['-  "name" text', '+  "name" jsonb'])
+      end
+
+      it 'is something else than one such line break in a function, which the diff shows' do
+        one = diff(sql, sql.sub("'a'\n", "'a'\r\n"))
+
+        expect(summary(one)).to eq([[:changed, 'function', 'f()']])
+        expect(one.to_s).to include("\n-  SELECT 'a'\n+  SELECT 'a'\\r\n")
+      end
     end
 
     it 'reports migration versions, not the INSERT that lists them' do
@@ -75,6 +101,15 @@ RSpec.describe BetterStructureSql::SchemaDiff do
       two = "INSERT IGNORE INTO `schema_migrations` (version) VALUES\n('1')\n;\nINSERT IGNORE INTO `schema_migrations` (version) VALUES\n('2')\n;"
 
       expect(diff(one, two, dialect: :mysql)).to be_empty
+    end
+
+    it 'finds a migration version that is listed twice' do
+      insert = ->(*versions) { %(INSERT INTO "schema_migrations" (version) VALUES\n#{versions.map { |version| "('#{version}')" }.join(",\n")}\nON CONFLICT DO NOTHING;) }
+
+      [insert[1, 1, 2], "#{insert[1, 2]}\n#{insert[1, 2]}", "#{insert[1, 2]}\n#{insert[2]}"].each do |sql|
+        expect(summary(diff(sql, insert[1, 2]))).to eq([[:changed, 'migration', 'schema_migrations']])
+      end
+      expect(summary(diff(insert[1, 1, 2], insert[1, 3]))).to eq([[:removed, 'migration', '2'], [:added, 'migration', '3']])
     end
 
     it 'finds a schema_migrations INSERT that lists the same versions and does not load' do
@@ -162,6 +197,171 @@ RSpec.describe BetterStructureSql::SchemaDiff do
 
       mariadb = [trigger('`a`', 'AFTER INSERT OR DELETE'), "SET @saved_sql_mode = @@sql_mode, sql_mode = '';\n#{trigger('`b`', 'AFTER DELETE')}\nSET sql_mode = @saved_sql_mode;"]
       expect(summary(diff(mariadb.join("\n"), mariadb.reverse.join("\n"), dialect: :mysql))).to eq([[:changed, 'trigger order', 'AFTER DELETE on users']])
+    end
+  end
+
+  # Dumps before 1.0 have three statements where later ones say "bigserial"
+  describe 'a serial column' do
+    def spelled_out(table, column, type: 'bigint', rest: '')
+      sequence = "#{table}_#{column}_seq"
+      limits = { 'bigint' => 9_223_372_036_854_775_807, 'integer' => 2_147_483_647, 'smallint' => 32_767 }
+      as = "\n  AS #{type}" unless type == 'bigint'
+      name = sequence.match?(/\A[a-z_0-9]+\z/) ? sequence : %("#{sequence}")
+      [
+        %(CREATE SEQUENCE IF NOT EXISTS "#{sequence}"#{as}\n  START WITH 1\n  MINVALUE 1\n  MAXVALUE #{limits[type]};),
+        %(CREATE TABLE IF NOT EXISTS "#{table}" (\n  "#{column}" #{type} NOT NULL DEFAULT nextval('#{name}'::regclass)#{rest},\n  PRIMARY KEY ("#{column}")\n);),
+        %(ALTER SEQUENCE "#{sequence}" OWNED BY "#{table}"."#{column}";)
+      ]
+    end
+
+    def serial(table, column, type: 'bigserial', rest: '')
+      %(CREATE TABLE IF NOT EXISTS "#{table}" (\n  "#{column}" #{type}#{rest},\n  PRIMARY KEY ("#{column}")\n);)
+    end
+
+    it 'is the same however a dump spells it' do
+      { %w[users id] => %w[bigint bigserial], %w[users n] => %w[integer serial], ['Odd Name', 'My Id'] => %w[smallint smallserial] }.each do |(table, column), (old, new)|
+        old_sql = spelled_out(table, column, type: old).join("\n\n")
+
+        expect(diff(old_sql, serial(table, column, type: new))).to be_empty
+        expect(diff(serial(table, column, type: new), old_sql)).to be_empty
+      end
+    end
+
+    it 'does not hide what else changed: another sequence that is gone, another column, another start' do
+      old_sql = [*spelled_out('users', 'id'), %(CREATE SEQUENCE IF NOT EXISTS "codes"\n  START WITH 1;)].join("\n\n")
+
+      expect(summary(diff(old_sql, serial('users', 'id')))).to eq([[:removed, 'sequence', 'codes']])
+      expect(diff(old_sql, serial('users', 'id')).changes.first).to be_destructive
+      expect(summary(diff(old_sql, "#{serial('users', 'id', rest: ",\n  \"age\" integer")}\nCREATE SEQUENCE IF NOT EXISTS \"codes\"\n  START WITH 1;"))).to eq([[:changed, 'table', 'users']])
+      expect(summary(diff(spelled_out('users', 'id').join("\n").sub('START WITH 1', 'START WITH 5'), serial('users', 'id')))).to eq([[:changed, 'sequence', 'users_id_seq']])
+    end
+
+    it 'shows the statements of the dump when both have the short spelling' do
+      expect(summary(diff('', serial('users', 'id')))).to eq([[:added, 'table', 'users']])
+      expect(summary(diff(serial('users', 'id'), ''))).to eq([[:removed, 'table', 'users']])
+    end
+
+    it 'is a loss when the column keeps its type and nothing else' do
+      plain = serial('users', 'id').sub('bigserial', 'bigint NOT NULL')
+      lost = diff(serial('users', 'id'), plain)
+
+      expect(lost.changes.flat_map(&:risks).map(&:to_s)).to eq(['destructive: drops the default of column "id" and its sequence, with the current value'])
+      expect(lost.to_s).to include("-  \"id\" bigserial,\n+  \"id\" bigint NOT NULL,\n")
+      expect(diff(plain, serial('users', 'id')).changes.flat_map(&:risks)).to be_empty
+      expect(diff(serial('users', 'id'), serial('users', 'id', type: 'serial')).changes.flat_map(&:risks).map(&:to_s))
+        .to eq(['destructive: changes column "id" from bigserial to serial'])
+      expect(summary(diff(spelled_out('users', 'id').join("\n\n"), plain))).to eq([[:removed, 'sequence', 'users_id_seq'], [:removed, 'sequence owner', 'users_id_seq'], [:changed, 'table', 'users']])
+    end
+  end
+
+  # SQLite and MySQL store them, and dumps before 1.0 have them: with the tags on in development only, the schema of a
+  # developer's dump and that of CI are the same
+  describe 'the comments of query log tags' do
+    it 'are no difference, at the end of a statement and in a table' do
+      tagged = <<~SQL
+        CREATE TABLE "users" ("id" integer, "name" varchar /*application='Blog'*/, "age" integer /*application:Blog,pid:12*/) STRICT /*application='Blog'*/;
+        CREATE INDEX "i" ON "users" ("id") /*application='Blog'*/;
+      SQL
+      plain = %(CREATE TABLE "users" ("id" integer, "name" varchar, "age" integer) STRICT;\nCREATE INDEX "i" ON "users" ("id");\n)
+
+      expect(diff(tagged, plain, dialect: :sqlite)).to be_empty
+      expect(diff(plain, tagged, dialect: :sqlite)).to be_empty
+      expect(diff("CREATE PROCEDURE `p`() BEGIN SELECT 1; END /*application='Blog'*/;", 'CREATE PROCEDURE `p`() BEGIN SELECT 1; END;', dialect: :mysql)).to be_empty
+    end
+
+    it 'leaves the comments that somebody wrote' do
+      ['/* for the report */', "/*reason='slow'*/"].each do |comment|
+        expect(summary(diff(%(CREATE INDEX "i" ON "users" ("id") #{comment};), 'CREATE INDEX "i" ON "users" ("id");', dialect: :sqlite))).to eq([[:changed, 'index', 'i on users']])
+      end
+    end
+  end
+
+  # Dumps before 1.0 have a statement for each, later ones write them into the table
+  describe 'the keys of a MySQL table' do
+    let(:columns) { ['`id` bigint NOT NULL AUTO_INCREMENT', "`email` varchar(50) DEFAULT 'KEY `x` (a), b'", '`account_id` bigint', 'PRIMARY KEY (`id`)'] }
+    let(:keys) do
+      {
+        "KEY `a,(b` (`email`(5), `id` DESC) COMMENT 'it''s; \\\\ x'" => "CREATE INDEX `a,(b` ON `users` (`email`(5), `id` DESC) COMMENT 'it''s; \\\\ x';",
+        'UNIQUE KEY `u` (`email`) USING BTREE' => 'CREATE UNIQUE INDEX `u` ON `users` (`email`) USING BTREE;',
+        'FULLTEXT KEY `f` (`email`) WITH PARSER `ngram`' => 'CREATE FULLTEXT INDEX `f` ON `users` (`email`) WITH PARSER `ngram`;',
+        'SPATIAL KEY `s` (`place`)' => 'CREATE SPATIAL INDEX `s` ON `users` (`place`);',
+        'KEY `e` ((lower(cast(`email` as char charset utf8mb4))), `id`)' => 'CREATE INDEX `e` ON `users` ((lower(cast(`email` as char charset utf8mb4))), `id`);',
+        'CONSTRAINT `fk` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON DELETE CASCADE' =>
+          'ALTER TABLE `users` ADD CONSTRAINT `fk` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON DELETE CASCADE;'
+      }
+    end
+
+    def table(*lines, name: 'users') = "CREATE TABLE IF NOT EXISTS `#{name}` (\n#{lines.map { |line| "  #{line}" }.join(",\n")}\n) ENGINE=InnoDB DEFAULT COLLATE=utf8mb4_bin;"
+
+    def changes(old_sql, new_sql) = summary(diff(old_sql, new_sql, dialect: :mysql))
+
+    it 'are the same wherever they are written' do
+      inside = table(*columns, *keys.keys)
+      outside = [table(*columns), *keys.values].join("\n\n")
+
+      expect(changes(outside, inside)).to eq([])
+      expect(changes(inside, outside)).to eq([])
+    end
+
+    it 'are named when they change, and flagged no more than before' do
+      check = 'CONSTRAINT `c` CHECK ((`id` > 0))'
+      old_sql = table(*columns, 'KEY `a` (`email`)', 'KEY `b` (`id`)', keys.keys.last, check)
+      new_sql = table(*columns, 'KEY `b` (`email`)', 'UNIQUE KEY `n` (`id`)', check)
+      found = diff(old_sql, new_sql, dialect: :mysql)
+
+      expect(summary(found)).to eq([[:removed, 'foreign key', 'fk on users'], [:removed, 'index', 'a on users'], [:changed, 'index', 'b on users'], [:added, 'index', 'n on users']])
+      expect(found.changes.flat_map(&:risks)).to eq([])
+      expect(changes(old_sql, table(*columns, 'KEY `a` (`email`)', 'KEY `b` (`id`)', keys.keys.last))).to eq([[:changed, 'table', 'users']])
+    end
+
+    # What they are for: a foreign key to a table that comes later
+    it 'make the settings of the header count, which older dumps do not have' do
+      settings = "SET foreign_key_checks = 0;\nSET restrict_fk_on_non_standard_key = OFF;\n\n"
+      inside = table(*columns, keys.keys.last)
+      outside = [table(*columns), keys.values.last].join("\n\n")
+
+      expect(changes(outside, settings + inside)).to eq([])
+      expect(changes(settings + inside, outside)).to eq([])
+      expect(changes(inside, settings + inside)).to eq([[:added, 'setting', 'foreign_key_checks'], [:added, 'setting', 'restrict_fk_on_non_standard_key']])
+      expect(changes(settings + inside, settings.sub('= 0', '= 1') + inside)).to eq([[:changed, 'setting', 'foreign_key_checks']])
+      expect(changes(outside, "SET unique_checks = 0;\n\n#{outside}")).to eq([[:added, 'setting', 'unique_checks']])
+    end
+
+    it 'does not hide a key that is gone in the dump of another version' do
+      outside = [table(*columns), 'CREATE INDEX `a` ON `users` (`email`);', 'CREATE INDEX `b` ON `users` (`id`);'].join("\n\n")
+
+      expect(changes(outside, table(*columns, 'KEY `b` (`id`)'))).to eq([[:removed, 'index', 'a on users']])
+    end
+
+    # There the first one without nullable columns stands in for the primary key, and a dump has it in front
+    it 'have an order that counts in a table without a primary key' do
+      header = "SET foreign_key_checks = 0;\n\n"
+      sides = [%w[k1 k2 a], %w[k2 k1 a]].map { |names| names.map { |name| "UNIQUE KEY `#{name}` (`#{name}`)" } }
+      ours, theirs = sides.map { |lines| header + table('`k1` int NOT NULL', '`k2` int NOT NULL', '`a` int NOT NULL', *lines) }
+
+      expect(diff(ours, theirs, dialect: :mysql).changes.map(&:to_h)).to eq(
+        [{ action: :changed, object_type: 'key order', name: 'users', old_sql: "k1\nk2\na", new_sql: "k2\nk1\na", dialect: :mysql }]
+      )
+      expect(changes(ours, ours.sub('  UNIQUE KEY `k2` (`k2`),', "  UNIQUE KEY `0` (`a`),\n  UNIQUE KEY `k2` (`k2`),"))).to eq([[:added, 'index', '0 on users']])
+      # With a primary key they are sorted by name, and mean nothing
+      with_primary_key = [ours, theirs].map { |sql| sql.sub('`a` int NOT NULL,', "`a` int NOT NULL,\n  PRIMARY KEY (`a`),") }
+      expect(changes(*with_primary_key)).to eq([])
+    end
+
+    it 'have no such order in dumps before 1.0, which sorted them by name' do
+      lines = ['`k1` int NOT NULL', '`k2` int NOT NULL']
+      indexes = %w[k1 k2].map { |name| "CREATE UNIQUE INDEX `#{name}` ON `users` (`#{name}`);" }
+      inside = "SET foreign_key_checks = 0;\n\n#{table(*lines, 'UNIQUE KEY `k2` (`k2`)', 'UNIQUE KEY `k1` (`k1`)')}"
+
+      expect(changes([table(*lines), *indexes].join("\n\n"), inside)).to eq([])
+      # Tables with session settings had them inside
+      expect(changes(table(*lines, 'UNIQUE KEY `k1` (`k1`)', 'UNIQUE KEY `k2` (`k2`)'), inside)).to eq([])
+    end
+
+    it 'does not take a column, a default or a comment for a key' do
+      sql = table('`KEY` int', "`a` varchar(50) DEFAULT 'x,\n  KEY `b` (`c`)' COMMENT 'CONSTRAINT `f` FOREIGN KEY (`a`)'")
+
+      expect(described_class.statements(sql, :mysql)).to eq([sql])
     end
   end
 
@@ -469,7 +669,12 @@ RSpec.describe BetterStructureSql::SchemaDiff do
     it 'flags a changed policy: its text does not tell whether it lets more rows through' do
       expect(risks('CREATE POLICY p ON t USING (owner = CURRENT_USER);', 'CREATE POLICY p ON t USING (true);'))
         .to eq(['security: changes who can see or write which rows'])
-      expect(risks('', 'CREATE POLICY p ON t USING (true);')).to be_empty
+    end
+
+    it 'flags a new policy, which lets more rows through unless it is a restrictive one' do
+      expect(risks('', 'CREATE POLICY p ON t USING (true);')).to eq(['security: adds a policy that lets more rows through'])
+      expect(risks('', 'CREATE POLICY "AS RESTRICTIVE" ON t USING (true);')).to eq(['security: adds a policy that lets more rows through'])
+      expect(risks('', 'CREATE POLICY "p" ON "t" AS RESTRICTIVE FOR UPDATE USING (true);')).to be_empty
     end
 
     it 'does not flag what the schema alone recreates' do
@@ -502,9 +707,25 @@ RSpec.describe BetterStructureSql::SchemaDiff do
       expect(risks(old_sql, 'CREATE TABLE "t" OF kind (PRIMARY KEY (a));')).to be_empty
     end
 
+    it 'flags a column that becomes a generated one: its values are gone' do
+      expect(risks('CREATE TABLE t (a bigint, b bigint);', 'CREATE TABLE t (a bigint, b integer NOT NULL GENERATED ALWAYS AS (a * 2) STORED);'))
+        .to eq(['destructive: makes column b a generated one: its values are lost'])
+      expect(risks('CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a * 2) STORED);', 'CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a * 3) STORED);')).to be_empty
+      expect(risks('CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a * 2) STORED);', 'CREATE TABLE t (a int, b int);')).to be_empty
+      expect(risks('CREATE TABLE t (a int);', 'CREATE TABLE t (a int GENERATED ALWAYS AS IDENTITY (START WITH 1));')).to be_empty
+    end
+
     it 'does not flag a dropped generated column, nor a table that became a partition' do
       expect(risks('CREATE TABLE t (a int, b int GENERATED ALWAYS AS (a * 2) STORED);', 'CREATE TABLE t (a int);')).to be_empty
       expect(risks('CREATE TABLE t (a int);', 'CREATE TABLE t PARTITION OF p DEFAULT;')).to be_empty
+    end
+
+    it 'flags a uuid that becomes a number or a date, and the other way round: there is no conversion' do
+      [%w[bigint uuid], %w[uuid integer], ['uuid', 'numeric(10,2)'], ['timestamp(6) without time zone', 'uuid']].each do |old_type, new_type|
+        expect(column_risks(old_type, new_type)).to eq(["destructive: changes column c from #{old_type} to #{new_type}"]), "#{old_type} to #{new_type}"
+      end
+      expect(column_risks('bigserial', 'uuid')).to eq(['destructive: drops the default of column c and its sequence, with the current value', 'destructive: changes column c from bigserial to uuid'])
+      [%w[text uuid], %w[uuid text], ['uuid', 'character varying(36)']].each { |old_type, new_type| expect(column_risks(old_type, new_type)).to eq([]) }
     end
 
     {
@@ -618,6 +839,13 @@ RSpec.describe BetterStructureSql::SchemaDiff do
       index = described_class.of('CREATE INDEX "by ""day""" ON t (a);', :postgresql)
 
       expect([index.named?('by "day"'), index.named?('"by ""day"""'), index.named?('by')]).to eq([true, true, false])
+    end
+
+    it 'names the views of newer MySQL versions' do
+      ['MATERIALIZED SQL SECURITY INVOKER ', 'MATERIALIZED ', 'ALGORITHM = MERGE SQL SECURITY INVOKER JSON RELATIONAL DUALITY ', 'JSON RELATIONAL DUALITY '].each do |words|
+        expect(described_class.of("CREATE OR REPLACE #{words}VIEW `v` AS SELECT 1;", :mysql)).to have_attributes(object_type: 'view', name: 'v'), words
+      end
+      expect(described_class.of('CREATE MATERIALIZED VIEW IF NOT EXISTS "v" AS SELECT 1;', :postgresql).object_type).to eq('materialized view')
     end
 
     it 'loads and works without Rails, ActiveRecord and ActiveSupport' do

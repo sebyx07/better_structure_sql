@@ -80,12 +80,12 @@ module BetterStructureSql
       private
 
       def text_lines(hunk)
-        lines = hunk.lines.map { |line| "#{PREFIXES.fetch(line.kind)}#{line.line}" }
+        lines = hunk.lines.map { |line| "#{PREFIXES.fetch(line.kind)}#{line.line.gsub("\r", '\r')}" }
         action == :changed ? [hunk.header, *lines] : lines
       end
 
       def diff_lines
-        return LineDiff.new(*[old_sql, new_sql].map { |sql| sql.to_s.lines(chomp: true) }).lines unless action == :changed && %w[table type].include?(object_type)
+        return LineDiff.new(*[old_sql, new_sql].map { |sql| sql.to_s.split("\n", -1) }).lines unless action == :changed && %w[table type].include?(object_type)
 
         old, new = [old_sql, new_sql].map { |sql| Definition.new(sql, dialect).in_lines }
         lines = LineDiff.new(old.lines, new.lines, keys: [old.line_keys, new.line_keys]).lines

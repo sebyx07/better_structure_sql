@@ -1,14 +1,25 @@
-# Database adapters
+# What is dumped
 
-What a dump contains, per database. The adapter follows from the connection:
+PostgreSQL is the primary target. MySQL, MariaDB and SQLite are supported and held to the same test.
 
-| Connection adapter | Database | Extra gem |
-|---|---|---|
-| `postgresql`, `postgis` | PostgreSQL, the primary target | none |
-| `mysql2`, `trilogy` | MySQL, MariaDB | the driver you use |
-| `sqlite3` | SQLite | `sqlite3` |
+The test: create an object, dump, load into an empty database, dump again. Both dumps must be byte-identical, and both databases must describe their objects the same way. The fixtures are in [`spec/fixtures/`](../../spec/fixtures), the servers and drivers tested in [`ci.yml`](../../.github/workflows/ci.yml).
 
-Every feature below is held by a round trip in the test suite: create it, dump, load into an empty database, dump again. Both dumps must be byte-identical and both databases must describe their objects the same way. The fixtures are in `spec/fixtures/`, the servers and drivers in [`ci.yml`](../../.github/workflows/ci.yml).
+| Object | PostgreSQL | MySQL, MariaDB | SQLite |
+|---|---|---|---|
+| Tables, columns, constraints, indexes, foreign keys | Yes | Yes | Yes |
+| Generated columns | Yes | Yes | Yes |
+| Views, triggers | Yes | Yes | Yes |
+| Partitions | Yes | Yes | - |
+| Functions, procedures | Yes, and aggregates | Yes | - |
+| Comments | Yes | Yes | - |
+| Sequences | Yes | MariaDB | - |
+| Extensions, domains, enum and other types, materialized views | Yes | - | - |
+| Row level security, rules, collations, text search, extended statistics | Yes | - | - |
+| Scheduled events | - | Yes | - |
+| Virtual tables, such as FTS5 and R-Tree | - | - | Yes |
+| Applied migrations | Yes | Yes | Yes |
+
+A dash means that the database has no such object, or keeps it inside the table. Rows of your tables, grants and roles are never dumped, and of the PostgreSQL schemas only `public`: [Known limits](../known-limits.md).
 
 To see what a dump of *your* database would miss, run [`rails db:schema:doctor`](../usage.md#check-what-a-dump-leaves-out). A catalog query that fails stops the dump; its objects never go missing in silence.
 
@@ -25,7 +36,7 @@ Definitions come from the server's own functions (`pg_get_viewdef`, `pg_get_inde
 | Domains | Collation, default, `NOT NULL`, every check |
 | Functions, procedures | As `pg_get_functiondef` writes them, SQL-standard bodies included |
 | Aggregates | Ordinary, ordered-set, hypothetical-set and moving ones, with their parallel options |
-| Sequences | Type, start, increment, limits, `CACHE`, `CYCLE`, `OWNED BY`. Never the current value |
+| Sequences | Type, start, increment, limits, `CACHE`, `CYCLE`, `OWNED BY`. Never the current value. The one of an auto-increment key is usually [part of its table](#auto-increment-keys) |
 | Tables | Columns with collation, default, identity and generated columns; primary, unique, check and exclusion constraints with `INCLUDE`, `DEFERRABLE` and storage parameters; `NOT VALID`; `UNLOGGED`; storage parameters |
 | Table settings | Column storage, compression, statistics target and options; `CLUSTER ON`; `REPLICA IDENTITY` |
 | Inheritance | `INHERITS`, with the child's own columns and overrides |
@@ -41,11 +52,21 @@ Definitions come from the server's own functions (`pg_get_viewdef`, `pg_get_inde
 
 Identifiers are double-quoted where the gem writes them. Type names use the short forms: `varchar`, `timestamp(6)`, `timestamptz`.
 
-What is left out, and why: [Known limits](../known-limits.md).
+### Auto-increment keys
 
-### Policies and roles
+A key is written as `bigserial`, `serial` or `smallserial` when its sequence is exactly the one PostgreSQL creates for it. `CREATE SEQUENCE`, `DEFAULT nextval(...)` and `OWNED BY` stay in the dump when anything is different:
 
-A policy names roles, and a dump does not create them. A role that is missing stops the load with `role "app_user" does not exist`. Create the roles first in every environment, CI included:
+- the sequence has another name, also after `ALTER TABLE ... RENAME` in plain SQL. `rename_table` of Rails renames the sequence too
+- it has another start, increment, limit, cache or type than PostgreSQL gives it, or `CYCLE`
+- the column does not own it, or allows `NULL`
+- the table needs something that uses the sequence: a default calling a function that reads it, a column with the row type of a view on it, or two tables that use each other's sequences
+- the key belongs to a partition that was attached with a sequence of its own: the partitioned table can use that sequence, and comes first
+
+Anything else that uses the sequence, such as a view or the default of another table, is created after the table with the key.
+
+### Row level security and roles
+
+A policy names roles, and a dump does not create them. A missing role stops the load with `role "app_user" does not exist`. Create the roles first in every environment, CI included:
 
 ```sql
 CREATE ROLE app_user NOLOGIN;
@@ -66,8 +87,8 @@ Object lists come from `information_schema`, definitions from `SHOW CREATE`.
 | Partitions | `PARTITION BY` and `SUBPARTITION BY` with every partition |
 | Check constraints | With `NOT ENFORCED`, on servers that have them |
 | Indexes | `UNIQUE`, `FULLTEXT`, `SPATIAL`, prefix lengths, `DESC`, functional key parts, `INVISIBLE` |
-| Foreign keys | In a section of their own, after all tables |
-| Views | Algorithm, `SQL SECURITY`, column lists, `CHECK OPTION`; in dependency order; without the database name |
+| Indexes, foreign keys | Inside `CREATE TABLE`, as `SHOW CREATE TABLE` writes them. The dump starts with `SET foreign_key_checks = 0`, so a table can come before the one its key refers to |
+| Views | Algorithm, `SQL SECURITY`, column lists, `CHECK OPTION`; in dependency order; without the database name. Also the materialized and JSON duality views of recent MySQL releases |
 | Procedures, functions | With their characteristics, and the `sql_mode` and collation their body was written under |
 | Triggers | In firing order |
 | Events | Schedule, time zone, status, comment. An event that is over leaves the dump, or stays in it as `DISABLE` when it was created with `ON COMPLETION PRESERVE` |
@@ -98,7 +119,3 @@ SQLite keeps the text of every `CREATE` statement, and the dump writes that text
 | PRAGMAs | `application_id`, `auto_vacuum` and `user_version`, when not zero: the settings stored in the file |
 
 The layout and quoting are those of whoever wrote the statement. There is no foreign key section, because the keys are part of each table. A virtual table stops the dump when its module is not loaded on the connection, or when SQLite is older than 3.37, which cannot tell shadow tables apart.
-
-## Add an object type
-
-For contributors: the skill [`add-schema-object`](../../.claude/skills/add-schema-object/SKILL.md) lists the steps, [`lib/CLAUDE.md`](../../lib/CLAUDE.md) the rules.

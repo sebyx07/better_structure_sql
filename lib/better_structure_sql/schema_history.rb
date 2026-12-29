@@ -36,7 +36,7 @@ module BetterStructureSql
     # @return [Boolean] Whether the object is older than the stored versions
     def in_oldest_version?
       walk unless @entries
-      @oldest_objects.any?
+      @in_oldest_version
     end
 
     # @return [Array<Integer>] Versions left out because their content does not match its hash: what a cut off
@@ -48,7 +48,7 @@ module BetterStructureSql
 
     private
 
-    # Holds the content of one version at a time, and the SQL of the object in two
+    # Holds two versions at a time
     def walk
       entries = []
       @damaged_version_ids = []
@@ -59,11 +59,12 @@ module BetterStructureSql
         next if version.nil? # deleted by retention meanwhile
         next @damaged_version_ids << id unless version.intact?
 
-        older = { id:, created_at:, objects: objects_in(version.content) }
+        older = { id:, created_at:, dump: SchemaDiff::ParsedDump.new(version.content, @dialect) }
         entries.concat(entries_between(older, newer)) if newer
         newer = older
       end
-      @oldest_objects = newer ? newer[:objects] : {}
+      # An object of the oldest version is one that an empty dump does not have
+      @in_oldest_version = !newer.nil? && changes(SchemaDiff::ParsedDump.new('', @dialect), newer[:dump]).any?
       # Last: after an error half way, the next call starts again
       @entries = entries
     end
@@ -72,31 +73,22 @@ module BetterStructureSql
       @versions.by_format('sql').order(created_at: :desc, id: :desc).pluck(:id, :created_at)
     end
 
-    def objects_in(content)
-      SchemaDiff.objects(mentioning_name(SchemaDiff.statements(content, @dialect)), @dialect).select { |key, _| wanted?(key) }
-    end
-
-    # Naming the object of every statement is the slow part, and few of them hold the first word of the
-    # name. In any case: "table users" is the name of a comment, COMMENT ON TABLE "users" its statement.
-    def mentioning_name(statements)
-      word = @name[/[[:word:]]+/]
-      word ? statements.grep(/#{word}/i) : statements
-    end
-
-    def wanted?(key)
-      (@object_type.nil? || key.object_type == @object_type) && key.named?(@name)
-    end
-
     def entries_between(older, newer)
-      keys = (older[:objects].keys | newer[:objects].keys).sort_by { |key| [key.object_type, key.name] }
-      keys.filter_map do |key|
-        old_sql = older[:objects][key]
-        new_sql = newer[:objects][key]
-        next if old_sql == new_sql
-
-        change = SchemaDiff::Change.between(key, old_sql, new_sql, @dialect)
+      changes(older[:dump], newer[:dump]).map do |change|
         Entry.new(version_id: newer[:id], previous_version_id: older[:id], created_at: newer[:created_at], change:)
       end
+    end
+
+    # What counts as a change is up to {SchemaDiff}: dumps of several versions of the gem spell the same schema differently
+    def changes(old_dump, new_dump)
+      SchemaDiff.new(old_dump, new_dump, dialect: @dialect, about: @name).changes.select { |change| wanted?(change) }
+    end
+
+    def wanted?(change)
+      return false unless @object_type.nil? || change.object_type == @object_type
+
+      object = SchemaDiff::ObjectKey.new(object_type: change.object_type, name: change.name)
+      object.named?(@name) || (object.migrations? && @name == 'schema_migrations')
     end
   end
 end

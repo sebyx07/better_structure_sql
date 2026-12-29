@@ -23,7 +23,7 @@ module BetterStructureSql
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
         # @return [Array<Hash>] See {BaseAdapter#fetch_undumped_objects}
         def fetch_undumped_objects(connection)
-          undumped_kinds(connection) + undumped_remote_tables(connection) + undumped_views(connection) +
+          undumped_kinds(connection) + undumped_libraries(connection) + undumped_remote_tables(connection) + undumped_views(connection) +
             unreadable_routines(connection) + undumped_triggers(connection) + finished_events(connection) + table_grants(connection)
         end
 
@@ -52,6 +52,24 @@ module BetterStructureSql
             WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE NOT IN (#{quoted_list(connection, DUMPED_ROUTINE_TYPES)})
           SQL
           rows.sort.map { |type, name| { type: type.downcase, name:, reason: 'not supported' } }
+        end
+
+        # Libraries for routines in JavaScript. A routine cannot be created before the library it uses.
+        def undumped_libraries(connection)
+          return [] if mariadb? || !version_at_least?(database_version, '9.2')
+
+          rows = connection.select_rows(<<~SQL.squish)
+            SELECT LIBRARY_NAME, EXISTS (
+              SELECT 1 FROM information_schema.ROUTINE_LIBRARIES used
+              WHERE used.ROUTINE_SCHEMA = DATABASE() AND used.LIBRARY_SCHEMA = DATABASE() AND used.LIBRARY_NAME = libraries.LIBRARY_NAME
+            )
+            FROM information_schema.LIBRARIES libraries
+            WHERE LIBRARY_SCHEMA = DATABASE()
+            ORDER BY LIBRARY_NAME
+          SQL
+          rows.map do |name, used|
+            { type: 'library', name:, reason: 'not supported', **(used == 1 ? { error: 'A routine uses it, so a load stops there' } : {}) }
+          end
         end
 
         # Tables {Tables#fetch_tables} skips. Never tell their options, which can hold the password.
@@ -103,8 +121,7 @@ module BetterStructureSql
         def finished_events(connection)
           names = connection.select_values(<<~SQL.squish)
             SELECT EVENT_NAME FROM information_schema.EVENTS
-            WHERE EVENT_SCHEMA = DATABASE() AND ON_COMPLETION = 'NOT PRESERVE'
-              AND COALESCE(EXECUTE_AT, ENDS) < CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', TIME_ZONE)
+            WHERE EVENT_SCHEMA = DATABASE() AND #{Events::IS_FINISHED}
             ORDER BY EVENT_NAME
           SQL
           names.map { |name| { type: 'finished event', name:, reason: 'the server would not create it again', fix: 'Drop it' } }
@@ -139,10 +156,6 @@ module BetterStructureSql
             SELECT 'SHOW_ROUTINE' FROM information_schema.TABLE_PRIVILEGES
             WHERE GRANTEE = #{grantee} AND TABLE_SCHEMA = 'mysql' AND TABLE_NAME = 'proc' AND PRIVILEGE_TYPE = 'SELECT'
           SQL
-        end
-
-        def quoted_list(connection, values)
-          values.map { |value| connection.quote(value) }.join(', ')
         end
       end
     end

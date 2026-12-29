@@ -25,4 +25,4 @@ UNION ALL
 SELECT 'trigger_clone ' || t.tgrelid::regclass::text || '.' || t.tgname || ' of ' || parent.tgrelid::regclass::text
 FROM pg_trigger t
 JOIN pg_trigger parent ON parent.oid = t.tgparentid
-WHERE NOT t.tgisinternal
+WHERE NOT t.tgisinternal AND t.tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace)

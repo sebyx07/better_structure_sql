@@ -12,10 +12,11 @@ EX_ENV=75
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# The private Postgres this repo owns. Override only to run a second instance.
+# The private Postgres this repo owns. Override only to run a second instance. Not the -alpine image: its
+# malloc (musl) makes the server take 1.6 times the CPU for the specs.
 BSS_PG_CONTAINER="${BSS_PG_CONTAINER:-bss-pg}"
 BSS_PG_PORT="${BSS_PG_PORT:-55432}"
-BSS_PG_IMAGE="${BSS_PG_IMAGE:-postgres:17-alpine}"
+BSS_PG_IMAGE="${BSS_PG_IMAGE:-postgres:17}"
 BSS_PG_SERVER_URL="postgresql://postgres:postgres@127.0.0.1:${BSS_PG_PORT}"
 DEFAULT_DATABASE_URL="${BSS_PG_SERVER_URL}/better_structure_sql_test"
 
@@ -82,10 +83,10 @@ use_ruby() {
   export PATH
 
   have="$(ruby --disable=gems -e 'print RUBY_VERSION' 2>/dev/null || true)"
-  [ -n "$have" ] ||
-    env_missing "ruby $want is not installed" "install mise (https://mise.jdx.dev) or rbenv, then run bin/setup"
-  [ "$have" = "$want" ] ||
-    env_missing "ruby $have is active but .ruby-version wants $want" "run bin/setup (installs it through mise or rbenv)"
+  [ "$have" = "$want" ] && return
+  command -v mise >/dev/null 2>&1 || command -v rbenv >/dev/null 2>&1 ||
+    env_missing "ruby $want is needed, found ${have:-none}" "install mise (https://mise.jdx.dev) or rbenv, then run bin/setup"
+  env_missing "ruby $want is needed, found ${have:-none}" "run bin/setup (installs it through mise or rbenv)"
 }
 
 # require_gems [dir] — exit 75 unless the bundle in dir (default: repo root) is installed.

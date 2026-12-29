@@ -41,7 +41,7 @@ RSpec.describe BetterStructureSql::Generators::InstallGenerator do
   end
 
   describe 'the initializer' do
-    it 'makes Rails dump and load through the gem, and changes no other default' do
+    it 'makes Rails dump and load through the gem, gives each object a file, and changes no other default' do
       install
 
       configured = configure(initializer.read)
@@ -50,8 +50,8 @@ RSpec.describe BetterStructureSql::Generators::InstallGenerator do
         configured.instance_variable_get(name) == defaults.instance_variable_get(name)
       end
 
-      expect(changed).to contain_exactly(:@replace_default_dump, :@replace_default_load)
-      expect(configured).to have_attributes(replace_default_dump: true, replace_default_load: true)
+      expect(changed).to contain_exactly(:@replace_default_dump, :@replace_default_load, :@file_layout)
+      expect(configured).to have_attributes(replace_default_dump: true, replace_default_load: true, file_layout: :per_object)
       expect { configured.validate! }.not_to raise_error
     end
 
@@ -149,6 +149,15 @@ RSpec.describe BetterStructureSql::Generators::InstallGenerator do
     expect(install('--schema-versions')).to include('skip')
     expect(initializer.read).to eq("# edited\n")
     expect(migrations.map(&:read)).to eq(["# edited\n"])
+  end
+
+  # The files of its schema directory would all get other names
+  it 'does not change the file layout of an application that has an initializer' do
+    initializer.dirname.mkpath
+    initializer.write("BetterStructureSql.configure do |config|\n  config.output_path = 'db/schema'\nend\n")
+
+    expect { install }.not_to change(initializer, :read)
+    expect(configure(initializer.read).file_layout).to eq(:chunked)
   end
 
   it 'prints the next two commands' do

@@ -10,12 +10,14 @@ namespace :db do
       map = BetterStructureSql::SchemaMap.new(tables: ENV.fetch('TABLES', '').split(',').map(&:strip)).to_s
 
       if ENV['OUT'].present?
-        Rails.root.join(ENV['OUT']).write(map)
+        file = Rails.root.join(ENV['OUT'])
+        file.dirname.mkpath
+        file.write(map)
         puts "Schema map written to #{ENV['OUT']}"
       else
         puts map
       end
-    rescue BetterStructureSql::Error => e
+    rescue BetterStructureSql::Error, SystemCallError => e
       abort "Error mapping the schema: #{e.message}"
     end
   end

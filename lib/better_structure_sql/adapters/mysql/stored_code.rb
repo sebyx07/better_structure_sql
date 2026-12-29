@@ -12,6 +12,20 @@ module BetterStructureSql
         # The account the code runs as (a MariaDB role has no host)
         DEFINER_CLAUSE = /DEFINER=#{Catalog::QUOTED_NAME}(?:@#{Catalog::QUOTED_NAME})? /
 
+        # The name and the comment of a routine or an event, before its body
+        PRINTED_NAME = /\ACREATE (?:#{DEFINER_CLAUSE})?(?:AGGREGATE )?(?:FUNCTION|PROCEDURE|EVENT|PACKAGE(?: BODY)?) \K#{Catalog::QUOTED_NAME}/
+        PRINTED_COMMENT = /
+          \A(?>#{Catalog::SQL_COMMENT}|#{TableDefinition::STRING}|#{Catalog::QUOTED_NAME}|(?!COMMENT\ ').)*+
+          COMMENT\ \K#{TableDefinition::STRING}
+        /mx
+
+        # Without ";" and whitespace at the end
+        STATEMENT = /\A.*[^;\s]/m
+
+        # As the servers escape a comment
+        COMMENT_ESCAPES = { "'" => "''", '\\' => '\\\\', "\0" => '\0', "\n" => '\n', "\r" => '\r' }.freeze
+        private_constant :PRINTED_NAME, :PRINTED_COMMENT, :STATEMENT, :COMMENT_ESCAPES
+
         # sql_mode of a server nobody configured
         MYSQL_DEFAULT_SQL_MODE = %w[
           ONLY_FULL_GROUP_BY STRICT_TRANS_TABLES NO_ZERO_IN_DATE NO_ZERO_DATE ERROR_FOR_DIVISION_BY_ZERO NO_ENGINE_SUBSTITUTION
@@ -31,21 +45,34 @@ module BetterStructureSql
 
         # @return [Object] Result of the block; the code may have changed since the last dump
         def with_dump_session(...)
-          @stored_collations = nil
+          @stored_collations = @skipped_views = nil
           super
         end
+
+        private
 
         # Sets the collation most of the code was created under; {#stored_settings} writes the exceptions
         #
         # Nothing for code that has the server's default, which is what SchemaLoader starts from.
         #
-        # @return [String, nil] SQL statement
-        def dump_header
+        # @return [Array<String>] SQL statements
+        def stored_code_settings(connection)
           collation = usual_collation(connection)
-          "SET collation_connection = #{quote_string(collation)};" unless collation == default_collation_connection(connection)
+          collation == default_collation_connection(connection) ? [] : ["SET collation_connection = #{quote_string(collation)};"]
         end
 
-        private
+        # The CREATE statement of a routine, trigger or event as its author wrote it
+        #
+        # The servers drop ";" and whitespace at the end of a statement before they store its body, but not in front of
+        # a comment. The query log tag that Rails adds in development is one, so both can be left over once it is gone.
+        #
+        # @param show [String] SHOW CREATE statement
+        # @param column [Integer] See {Catalog#show_create}
+        # @param sql_mode [String] The one stored with the object
+        # @return [String] CREATE statement without a trailing ";"
+        def stored_statement(connection, show, column, sql_mode)
+          QueryLogTags.strip(show_create(connection, show, column), dialect: :mysql, sql_mode:)[STATEMENT]
+        end
 
         # Complete the CREATE statement of a routine, trigger or event so that a load gives it the meaning it has now
         #
@@ -57,6 +84,22 @@ module BetterStructureSql
         # @return [String] Statement ending in ";", between two SET statements when it depends on any setting
         def loadable_statement(statement, settings)
           in_session(terminate(statement.sub(/\ACREATE \K#{DEFINER_CLAUSE}/o, '')), settings)
+        end
+
+        # The statement of a routine or an event with its name and comment as they are in the catalog
+        #
+        # SHOW CREATE converts both once too often when they came over a connection of another character set than
+        # UTF-8, and it escapes the comment also for a sql_mode that has no escapes.
+        #
+        # @param statement [String] Text from SHOW CREATE
+        # @param comment [String] Comment of the object, empty without one
+        # @return [String]
+        def with_catalog_text(statement, name, comment, sql_mode)
+          statement = statement.sub(PRINTED_NAME) { |printed| requote(printed, name) }
+          return statement if comment.empty?
+
+          escapes = sql_mode.include?('NO_BACKSLASH_ESCAPES') ? COMMENT_ESCAPES.slice("'") : COMMENT_ESCAPES
+          statement.sub(PRINTED_COMMENT) { "'#{comment.gsub(Regexp.union(escapes.keys), escapes)}'" }
         end
 
         # Session settings of one object that differ from what the dump counts on
@@ -88,14 +131,17 @@ module BetterStructureSql
           counts.max_by { |name, count| [count, name == default ? 1 : 0, name] }&.first || default
         end
 
+        # Only what the dump holds counts, or the header would be another one after a load
+        #
         # @return [Hash<String, Integer>] Connection collation => number of views, routines, triggers and events
         def stored_collations(connection)
           @stored_collations ||= connection.select_rows(<<~SQL.squish).to_h
             SELECT COLLATION_CONNECTION, COUNT(*) FROM (
-              SELECT COLLATION_CONNECTION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = DATABASE()
+              SELECT COLLATION_CONNECTION FROM information_schema.VIEWS
+              WHERE TABLE_SCHEMA = DATABASE()#{" AND TABLE_NAME NOT IN (#{quoted_list(connection, skipped_views(connection))})" if skipped_views(connection).any?}
               UNION ALL SELECT COLLATION_CONNECTION FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE()
               UNION ALL SELECT COLLATION_CONNECTION FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE()
-              UNION ALL SELECT COLLATION_CONNECTION FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE()
+              UNION ALL SELECT COLLATION_CONNECTION FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE() AND NOT (#{Events::IS_FINISHED})
             ) code
             GROUP BY COLLATION_CONNECTION
             ORDER BY COLLATION_CONNECTION
@@ -105,16 +151,6 @@ module BetterStructureSql
         # @return [String] What "encoding: utf8mb4" without a "collation:" gives a connection to this server
         def default_collation_connection(connection)
           @default_collation_connection ||= connection.select_value("SELECT COLLATION(CONVERT('' USING utf8mb4))")
-        end
-
-        # Rows in the byte order of a name, which is how MySQL sorts them unless lower_case_table_names is set.
-        # MariaDB has one order whatever that setting is.
-        #
-        # @yield [row] Returns the name
-        def in_name_order(rows)
-          return rows if mariadb?
-
-          rows.sort_by.with_index { |row, index| [yield(row), index] }
         end
 
         # A body may end in a line comment, which would swallow a ";" on the same line. Whether "#" or "--"

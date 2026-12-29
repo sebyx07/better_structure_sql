@@ -1,14 +1,33 @@
 name: Canary
 
-# Monthly look ahead: Ruby head, Rails edge (rails/rails main) and the newest
+# Weekly look ahead: Ruby head, Rails edge (rails/rails main) and the newest
 # PostgreSQL, MySQL and MariaDB images, innovation releases included. Not part of
-# "CI OK", so an upstream break never blocks a pull request; the developerz.ai
-# monthly improve checkup reads the latest run and fixes what it finds before the
-# next release ships it. A version that is released moves into ci.yml's matrices.
+# "CI OK", so an upstream break never blocks a pull request. A version that is
+# released moves into ci.yml's matrices.
+#
+# When it is red:
+# 1. Is it still? Start a run on main (gh workflow run canary.yml) and read that one.
+#    Only a newer run ends a red one, whatever was fixed since. In December 2026 one
+#    red run, whose cause was fixed the same day, got seven more repair tasks: each
+#    found nothing to change, none ran the canary, and four new failures stayed unseen.
+# 2. Fix every failure of that run in one pull request that contains nothing else.
+#    Prove it with gh workflow run canary.yml --ref <branch>, and link that run.
+# 3. After the merge, start a run on main again.
+# 4. Broken upstream: one issue that links the report there, no workaround in lib/.
 on:
   schedule:
-    - cron: '0 4 1 * *' # 04:00 UTC on the 1st
+    - cron: '17 4 * * 0' # Sunday 04:17 UTC, before Monday's release-due checkup
+  # Its own files: nothing else shows that a change to them works
+  pull_request:
+    paths: ['.github/workflows/canary.yml', 'Gemfile', 'gemfiles/matrix.gemfile']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/canary.yml', 'Gemfile', 'gemfiles/matrix.gemfile']
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -33,16 +52,17 @@ jobs:
       BUNDLE_GEMFILE: ${{ github.workspace }}/gemfiles/matrix.gemfile
       RAILS_VERSION: ${{ matrix.rails }}
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/better_structure_sql_test
-      # Random schemas and merges; a pull request checks fixed seeds only
+      # Random schemas and merges; ci.yml checks fixed seeds only. A failure prints how to repeat it
       BSS_FUZZ_RUNS: '200'
       BSS_MERGE_ROUNDS: '5000'
+      BSS_MERGE_RUNS: '200'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Start PostgreSQL
         run: .github/scripts/database.sh start 5432=postgres:latest
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
@@ -76,7 +96,7 @@ jobs:
           persist-credentials: false
       - name: Start the servers
         run: xargs .github/scripts/database.sh start <<<"$SERVERS"
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true

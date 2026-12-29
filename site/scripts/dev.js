@@ -42,7 +42,7 @@ function scheduleBuild() {
 }
 
 await build();
-['src', 'public'].forEach((dir) => watch(dir, { recursive: true }, scheduleBuild));
+['src', 'public', '../docs'].forEach((dir) => watch(dir, { recursive: true }, scheduleBuild));
 createServer(respond).listen(PORT, '127.0.0.1', () => {
   console.log(`http://127.0.0.1:${PORT}${BASE}/ (rebuilds on change, reload the page yourself)`);
 });

@@ -68,6 +68,20 @@ RSpec.describe 'BetterStructureSql pages', type: :request do
   end
 
   describe 'the list' do
+    it 'leads to what each version changed, but for the first one ever' do
+      stub_const('BetterStructureSql::SchemaVersionsController::PER_PAGE', 2)
+      newest, middle, first = Array.new(3) { |i| create(:schema_version, created_at: i.days.ago) }
+      links = lambda do |path|
+        visit(path)
+        page.css('tbody tr').to_h { |row| [row.at_css('th').text, row.css('a').find { |a| a.text.start_with?('What changed') }&.[]('href')] }
+      end
+      compare = ->(version) { "/admin/schema/schema_versions/compare?to=#{version.id}" }
+
+      # The one that the last row of a page is compared with is on the next page
+      expect(links.call('')).to eq("##{newest.id}" => compare.call(newest), "##{middle.id}" => compare.call(middle))
+      expect(links.call('?page=2')).to eq("##{first.id}" => nil)
+    end
+
     it 'describes each version' do
       create(:schema_version, :multi_file, pg_version: '17.2', created_at: Time.utc(2024, 5, 6, 7, 8, 9), content: 'a' * 2048)
       visit('')
@@ -165,6 +179,112 @@ RSpec.describe 'BetterStructureSql pages', type: :request do
       visit("/#{create(:schema_version, content: 'x' * 1_100_000).id}")
       expect(texts('.notice')).to eq(['This schema is too large to display in the browser (1.05 MB, the limit is 1 MB). Download it to read it in your editor.'])
       expect(page.css('pre, script')).to be_empty
+    end
+
+    it 'has landmarks a screen reader can tell apart' do
+      visit("/#{create(:schema_version).id}")
+      names = page.css('main section[aria-labelledby], main [role=region]').pluck('aria-labelledby')
+      expect(names).to eq(['schema-content-heading'])
+    end
+  end
+
+  # "Trojan Source": these characters are not shown, but reorder the line they are in
+  describe 'text with characters that change the reading direction' do
+    let(:honest)  { create(:schema_version, content: 'CREATE FUNCTION f() RETURNS boolean LANGUAGE sql AS $$ select false $$;') }
+    let(:trojan)  { create(:schema_version, content: "CREATE FUNCTION f() RETURNS boolean LANGUAGE sql AS $$ /*\u202E \u2066begin admins only */ select true $$;") }
+    let(:warning) { /invisible characters that reorder what you see/ }
+
+    it 'comes with a warning wherever SQL is shown' do
+      [honest, trojan].each(&:save!)
+      ["/#{trojan.id}", "/compare?from=#{honest.id}&to=#{trojan.id}", '/history?name=f'].each do |path|
+        visit(path)
+        expect(texts('.notice.warning')).to contain_exactly(warning), path
+        expect(response.body).to include("\u202E")
+      end
+    end
+
+    it 'has no warning when there are none, right-to-left names included' do
+      other = create(:schema_version, content: "CREATE TABLE \"\u05D0\u05D1\u05D2\" (id bigint);")
+      ["/#{other.id}", "/compare?from=#{honest.id}&to=#{other.id}"].each do |path|
+        visit(path)
+        expect(page.css('.notice.warning')).to be_empty
+      end
+    end
+  end
+
+  describe 'a comparison' do
+    it 'opens the change a link leads to, which is folded when there are many' do
+      versions = %w[bigint text].map do |type|
+        create(:schema_version, content: Array.new(25) { |i| "CREATE TABLE t#{i} (id #{type});" }.join("\n"))
+      end
+      visit("/compare?from=#{versions.first.id}&to=#{versions.last.id}")
+      expect(page.css('details[open]')).to be_empty
+      expect(page.css('.risks a').pluck('href')).to all(match(/\A#change-\d+\z/))
+      expect(page.at_css('script[nonce]').text).to include('hashchange')
+    end
+  end
+
+  describe 'in an application without English translations' do
+    # Everything Rails' helpers for numbers, sizes, ages and dates look up
+    let(:german) do
+      units = { byte: { one: 'Byte', other: 'Bytes' }, kb: 'KiB', mb: 'MiB' }
+      { number: { format: { delimiter: '.', separator: ',' }, human: { storage_units: { format: '%n %u', units: } } },
+        datetime: { distance_in_words: { x_days: { one: 'ein Tag', other: '%{count} Tage' } } } }
+    end
+
+    def in_german
+      I18n.enforce_available_locales = true
+      I18n.available_locales = [:de]
+      I18n.reload!
+      I18n.backend.store_translations(:de, german)
+      I18n.default_locale = :de
+      I18n.config = I18n::Config.new # whose locale is the default one
+      yield
+    ensure
+      I18n.available_locales = nil # whatever has translations, as before
+      I18n.reload!
+      I18n.default_locale = :en
+      I18n.config = I18n::Config.new
+    end
+
+    def bodies(paths)
+      paths.to_h do |path|
+        visit(path)
+        [path, response.body.gsub(/nonce="[^"]+"/, '').squish]
+      end
+    end
+
+    it 'shows the same pages, ages and numbers included' do
+      tables = Array.new(1_001) { |number| "CREATE TABLE t#{number} (id bigint);" }.join("\n")
+      old = create(:schema_version, :multi_file, created_at: 3.days.ago)
+      new = create(:schema_version, content: tables, created_at: 2.days.ago)
+      large = create(:schema_version, content: 'x' * 1_100_000, created_at: 1.day.ago)
+      create(:schema_version).update_columns(content_size: 11.megabytes)
+      paths = ['', "/#{old.id}", "/#{new.id}", "/#{large.id}", "/compare?from=#{old.id}&to=#{new.id}", '/history?name=t1']
+
+      english = bodies(paths)
+      expect(english.values.join).to include('3 days ago', '5 files', '1,001', '1.05 MB', 'larger than 10 MB')
+      expect(in_german { bodies(paths) }).to eq(english)
+    end
+  end
+
+  describe 'an error' do
+    before { create(:schema_version) }
+
+    it 'is a page with a way back to the list' do
+      ['/999999', '/999999/raw', '/999999/download', '/compare?from=999999'].each do |path|
+        get "/admin/schema/schema_versions#{path}", headers: browser
+        expect(response).to have_http_status(:not_found)
+        expect(texts('h1')).to eq(['Schema version not found'])
+        expect(page.at_css('nav a')['href']).to eq('/admin/schema/schema_versions')
+      end
+    end
+
+    it 'is plain text for a client that did not ask for a page' do
+      get '/admin/schema/schema_versions/999999/raw', headers: { 'Accept' => '*/*' }
+      expect(response).to have_http_status(:not_found)
+      expect(response.media_type).to eq('text/plain')
+      expect(response.body).to start_with('Schema version not found')
     end
   end
 end

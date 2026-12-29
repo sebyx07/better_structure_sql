@@ -25,10 +25,8 @@ estimate, and is left out of the total.
    files to read, the invariants and the commands. Fails when it is missing, a placeholder, or
    names a command or path the repository does not have.
 5. **Direction page.** `docs/idea/direction.md` says what the product is for, what better means
-   here, and what is out of bounds. Fails when it is missing or empty. Its handoff asks for a first
-   draft from the README, the CHANGELOG and what merged recently, marked a draft for the maintainer
-   to correct, and never invents a direction. A page still marked draft passes, and the report
-   says it awaits the owner.
+   here, and what is out of bounds. Fails when it is missing or empty. Its handoff asks for a
+   draft from the README, the changelog and what merged recently, and never invents a direction.
 6. **No tracked secret or build artifact.** Fails on a committed secret, token, private key or
    filled environment file, and on a committed `*.gem`, `pkg/`, `coverage/`, `vendor/bundle/`,
    `node_modules/` or the docs site's build output under `site/`. The schema dumps under

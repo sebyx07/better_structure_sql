@@ -49,7 +49,7 @@ module BetterStructureSql
           unattached.reject { |row| row['from_constraint'] }.map do |row|
             next build_index_tree(row, attached, definitions) if listed.key?(row['oid'])
 
-            build_index(row, row['indexdef'].sub(ON_ONLY, '\1'))
+            build_index(row).then { |index| index.merge(definition: index[:definition].sub(ON_ONLY, '\1')) }
           end
         end
 
@@ -194,7 +194,7 @@ module BetterStructureSql
           SQL
         end
 
-        def build_index(row, definition)
+        def build_index(row, definition = row['indexdef'])
           {
             schema: row['schemaname'],
             table: row['tablename'],

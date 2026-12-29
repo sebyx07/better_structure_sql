@@ -2,8 +2,12 @@
 
 require_relative '../section'
 require_relative '../sql_lexer'
+require_relative '../schema_diff/definition'
+require_relative '../schema_diff/inline_keys'
+require_relative '../schema_diff/line_breaks'
 require_relative '../schema_diff/object_key'
 require_relative '../schema_diff/session_block'
+require_relative 'markers'
 
 module BetterStructureSql
   class SchemaMerge
@@ -12,14 +16,24 @@ module BetterStructureSql
       # A statement
       #
       # key:      the object it is about, the one it is a part of, and which of the statements about it this is
+      # text:     the statement; ours and theirs when they are in conflict, nil for the side that has none
       # title:    the section title it stands under, gap: the text before it
       # position: sortable among the statements of a section
-      Entry = Data.define(:key, :text, :title, :gap, :position) do
+      # inline:   whether it is a key that stands in its table, in a MySQL dump
+      Entry = Data.define(:key, :text, :title, :gap, :position, :inline) do
+        def initialize(inline: false, **) = super
+
         # @return [SchemaDiff::ObjectKey]
         def object = key.first
 
         # @return [Boolean] Whether it stands with the object before it: a partition, a setting of a table, ...
         def part? = !key[1].nil?
+
+        # @return [Boolean]
+        def conflict? = text.is_a?(Array)
+
+        # @return [String]
+        def to_s = conflict? ? Markers.around(*text) : text
       end
 
       SEPARATORS = Section::LAYOUT.values.to_h.freeze
@@ -48,7 +62,19 @@ module BetterStructureSql
       # Comments are listed by what they are about
       COMMENTED = %w[table column index view function procedure type attribute domain aggregate sequence constraint trigger].each_with_index.to_h.freeze
 
+      # What can stand in a table of MySQL. Without the first setting, the server refuses a foreign key to a table that comes later
+      KEYS = { 'index' => '-- Indexes', 'foreign key' => '-- Foreign Keys' }.freeze
+      KEY_SETTINGS = SchemaDiff::InlineKeys::SETTINGS.map { |name| SchemaDiff::ObjectKey.new('setting', name) }.freeze
+      LATER_TABLES = KEY_SETTINGS.first
+
+      # When a trigger of MySQL fires, in the order of a dump
+      TIMINGS = %w[BEFORE AFTER].freeze
+      EVENTS = %w[INSERT UPDATE DELETE].freeze
+
       PARTITION = /\A[^(]*? PARTITION OF /
+      # Read behind the last statement. A statement, string or function that is cut off takes it in
+      SENTINEL = 'END OF DUMP;'
+
       # The first statement, whatever comments and line breaks stand before it
       START = /\A(?:\s|--[^\n]*\n)*/
 
@@ -66,7 +92,7 @@ module BetterStructureSql
 
         # The file may be a part of a dump
         case dumps.join("\n")
-        when /^(?:CREATE|ALTER|INSERT)\b[^\n"'(]*`/, /^SET (?:@saved_|collation_connection\b)/ then :mysql
+        when /^(?:CREATE|ALTER|INSERT)\b[^\n"'(]*`/, /^SET (?:@saved_|collation_connection\b|foreign_key_checks\b)/ then :mysql
         when /^CREATE VIRTUAL TABLE\b/, /^CREATE (?:TEMP(?:ORARY)? )?TRIGGER\b[^;$]*\bBEGIN\b/ then :sqlite
         else :postgresql
         end
@@ -85,24 +111,42 @@ module BetterStructureSql
       # @param dialect [Symbol]
       # @param path [String]
       def initialize(sql, dialect:, path:)
-        @windows = sql.include?("\r\n") && !sql.match?(/(?<!\r)\n/)
-        @sql = @windows ? sql.gsub("\r\n", "\n") : sql
+        @windows = SchemaDiff::LineBreaks.windows?(sql)
+        @sql = @windows ? SchemaDiff::LineBreaks.unix(sql) : sql
         @dialect = dialect
         @directory = path[%r{(\d\d_\w+)/[^/]+\z}, 1]
-        @problem = "a #{File.extname(path)} file, which is not part of a dump" unless File.extname(path) == '.sql'
+        @problem = if File.extname(path) != '.sql' then "a #{File.extname(path)} file, which is not part of a dump"
+                   elsif Markers.left_in?(@sql, dialect:) then 'it still has the markers of an earlier conflict'
+                   end
         @entries = @problem ? [] : read
       end
 
       # @return [Boolean] Whether every line ends as on Windows, those of strings and functions too
       def windows? = @windows
 
+      # @return [Boolean] Whether it lists the versions of schema_migrations, which every migrated database has
+      def migrations? = entries.any? { |entry| entry.object.migrations? }
+
+      # @return [Boolean] Whether it is a MySQL dump with its keys in the tables, as from 1.0 on
+      def inline_keys? = entries.any? { |entry| entry.object == LATER_TABLES }
+
+      # Of a dump before 1.0 the order of the keys says nothing, and in a table without a primary key it means something
+      #
+      # @param base [Dump]
+      # @return [Array<Entry>] The entries, with the keys that the base has in the order of the base
+      def entries_in_order_of(base)
+        places = base.entries.select { |entry| entry.object.object_type == 'index' }.each_with_index.to_h { |entry, index| [entry.key, index] }
+        sorted = entries.select { |entry| places.key?(entry.key) }.sort_by { |entry| places[entry.key] }
+        entries.map { |entry| places.key?(entry.key) ? sorted.shift : entry }
+      end
+
       # @param entries [Array<Entry>] Merged entries
       # @param other [Dump] The other side, which may be the one with the comment at the top of a file
       # @return [String]
       def render(entries, other:)
         previous = nil
-        statements = entries.map do |entry|
-          "#{gap(previous, entry)}#{entry.text}".tap { previous = entry }
+        statements = with_inline_keys(entries).map do |entry|
+          "#{gap(previous, entry)}#{entry}".tap { previous = entry }
         end
         with_line_breaks([generated_comment || other.generated_comment, statements.join].compact.join("\n\n") + sql[/\s*\z/])
       end
@@ -123,7 +167,7 @@ module BetterStructureSql
         root = nil
         @late = @directory == '08_views'
         copies = Hash.new(0)
-        statements.map do |gap, text, object|
+        with_statements_for_keys(statements).map do |gap, text, object, key_title|
           if (section = known_title(gap))
             title = section
             root = nil
@@ -133,20 +177,62 @@ module BetterStructureSql
           root = object unless part
           @late ||= object.object_type == 'table'
           key = [object, (root if part)]
-          Entry.new(key: [*key, copies[key] += 1], text:, title: (title unless object.object_type == 'setting'), gap:, position: position(object, part))
+          Entry.new(key: [*key, copies[key] += 1], text:, title: key_title || (title unless object.object_type == 'setting'), gap:, position: position(object, part, text), inline: !key_title.nil?)
         end
       end
 
-      # @return [Array<Array(String, String, SchemaDiff::ObjectKey)>] Text before a statement, the statement, its
-      #   object. MySQL code created under other session settings is one statement with the SET around it
-      def statements
-        fragments = SqlLexer.new(sql, dialect: @dialect).fragments
-        fragments.map(&:first).each { |gap| check_gap(gap) }
+      # A key in a table is an object like one with a statement of its own, and those stand behind all tables
+      def with_statements_for_keys(statements)
+        return statements unless @dialect == :mysql
 
-        SchemaDiff::SessionBlock.group(fragments.select(&:last)) { |_gap, statement| statement.text }.map do |group|
+        keys = Hash.new { |found, type| found[type] = [] }
+        statements = statements.map do |gap, text, object|
+          next [gap, text, object] unless object.object_type == 'table'
+
+          table, *others = SchemaDiff::InlineKeys.take_out(text)
+          others.map { |sql| [sql, SchemaDiff::ObjectKey.of(sql, @dialect)] }.each { |sql, key| keys[key.object_type] << ['', sql, key, KEYS.fetch(key.object_type)] }
+          [gap, table, object]
+        end
+        KEYS.each_key { |type| statements.insert(place_of_keys(statements, type), *keys[type]) }
+        statements
+      end
+
+      def place_of_keys(statements, type)
+        types = ['table', *KEYS.keys.take_while { |other| other != type }]
+        (statements.rindex { |_gap, _text, object| types.include?(object.object_type) } || -1) + 1
+      end
+
+      # Back into the tables with the keys that stood there, and with all of them in a dump that is written that way
+      def with_inline_keys(entries)
+        return entries unless @dialect == :mysql
+
+        all = entries.any? { |entry| entry.object == LATER_TABLES }
+        tables = entries.select { |entry| entry.object.object_type == 'table' }.to_set(&:object)
+        keys = entries.select { |entry| KEYS.key?(entry.object.object_type) && !entry.conflict? && (all || entry.inline) }.group_by { |key| table_of(key) }.slice(*tables)
+        moved = keys.values.flatten(1).to_set(&:key)
+        entries.reject { |entry| moved.include?(entry.key) }.map do |entry|
+          own = keys[entry.object]&.map(&:text) or next entry
+          entry.with(text: entry.conflict? ? entry.text.map { |sql| sql && SchemaDiff::InlineKeys.put_back(sql, own) } : SchemaDiff::InlineKeys.put_back(entry.text, own))
+        end
+      end
+
+      def table_of(key) = SchemaDiff::ObjectKey.new('table', key.object.name.split(' on ', 2).last)
+
+      # @return [Array<Array(String, String, SchemaDiff::ObjectKey)>] Text before a statement, the statement, its
+      #   object. MySQL code created under other session settings is one statement with the SET around it, and so are
+      #   the INSERTs of schema_migrations: together they are one list
+      def statements
+        *fragments, (end_gap, sentinel), _nothing = SqlLexer.new("#{sql}\n#{SENTINEL}", dialect: @dialect).fragments
+        @problem ||= 'the last statement has no end: the file is cut off' if sentinel.text != SENTINEL
+        [*fragments.map(&:first), end_gap].each { |gap| check_gap(gap) }
+
+        found = SchemaDiff::SessionBlock.group(fragments) { |_gap, statement| statement.text }.map do |group|
           text = group.map { |_gap, statement| statement.text }.join("\n")
           @problem ||= 'session settings that are not restored' if group.one? && text.start_with?('SET @saved_')
           [group.first.first, text, SchemaDiff::ObjectKey.of(text, @dialect)]
+        end
+        found.chunk_while { |*pair| pair.all? { |_gap, _text, object| object.migrations? } }.map do |(first, *others)|
+          others.empty? ? first : [first[0], [first[1], *others.flat_map { |gap, text, _object| [gap, text] }].join, first[2]]
         end
       end
 
@@ -171,27 +257,28 @@ module BetterStructureSql
       end
 
       # By table, then by name. For columns the dump has an order of its own, which nothing here tells
-      def position(object, part)
+      def position(object, part, text)
         type = object.object_type
-        return [PARTS.index(type), name_order(object.name)] if part
+        return [PARTS.index(type), object.name.delete('"')] if part
         return comment_position(object.name) if type == 'comment'
 
         name, table = object.name.split(' on ', 2)
         section, index = RANKS.fetch(type, [0, 0])
         section = LATE if @late && section < RANKS['table'].first
-        [section, (table || name).delete('"'), index, name_order(name)]
+        [section, (table || name).delete('"'), index, *(firing(text) if type == 'trigger' && @dialect == :mysql), name.delete('"')]
       end
 
       def comment_position(subject)
         type, name = subject.split(' ', 2)
         parent = type == 'index' ? name : name[/(?<= ON ).*|.*(?=\.)/] || name
-        [*RANKS['comment'], COMMENTED.fetch(type, COMMENTED.size), parent.delete('"'), (name_order(name) unless %w[column attribute].include?(type)).to_a]
+        [*RANKS['comment'], COMMENTED.fetch(type, COMMENTED.size), parent.delete('"'), *(name.delete('"') unless %w[column attribute].include?(type))]
       end
 
-      # Tables stand in the order of bytes everywhere, MySQL ignores case for what they have
-      def name_order(name)
-        bare = name.delete('"')
-        @dialect == :mysql ? [bare.downcase, bare] : [bare]
+      # @return [Array<Integer>] Triggers of one table stand by timing and event. MariaDB has some for several events
+      def firing(sql)
+        _name, header, _table = SchemaDiff::ObjectKey.trigger(sql)
+        words = header.to_s.upcase.scan(/\w+/)
+        [TIMINGS, EVENTS].map { |list| list.index { |word| words.include?(word) } || list.size }
       end
 
       # The title moves to whichever statement now opens the section

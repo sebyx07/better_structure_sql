@@ -11,14 +11,14 @@
 
 <% if @searched_count < @total_count %>
   <p class="notice">
-    Searched only the newest <%= @searched_count %> of <%= number_with_delimiter(@total_count) %> SQL versions, to keep this page fast.
+    Searched only the newest <%= @searched_count %> of <%= delimited(@total_count) %> SQL versions, to keep this page fast.
     This searches all of them: <code>rails "db:schema:history[NAME]"</code>
   </p>
 <% end %>
 <% if @too_large_count.positive? %>
   <p class="notice">
-    Skipped <%= pluralize(number_with_delimiter(@too_large_count), 'version') %> larger than
-    <%= number_to_human_size(BetterStructureSql::SchemaVersionsController::MAX_COMPARE_SIZE) %>.
+    Skipped <%= counted(@too_large_count, 'version') %> larger than
+    <%= BetterStructureSql::SchemaVersionsController::MAX_COMPARE_SIZE / 1.megabyte %> MB.
     What happened in them is unknown here: a change between the versions before and after them may be theirs, and one that was taken back is not listed.
   </p>
 <% end %>
@@ -40,7 +40,7 @@
   <% end %>
 <% end %>
 <% if entries.size > limit %>
-  <p class="muted">Only the newest <%= limit %> of <%= number_with_delimiter(entries.size) %> changes are listed.</p>
+  <p class="muted">Only the newest <%= limit %> of <%= delimited(entries.size) %> changes are listed.</p>
 <% end %>
 
 <% if @history.in_oldest_version? %>

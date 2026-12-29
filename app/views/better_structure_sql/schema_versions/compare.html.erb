@@ -46,7 +46,7 @@
       <h2 id="risks-heading">Check these first</h2>
       <%= risk_list(risky.first(limit)) %>
       <% if risky.size > limit %>
-        <p class="muted">Only the first <%= limit %> of <%= number_with_delimiter(risky.size) %> objects are listed.</p>
+        <p class="muted">Only the first <%= limit %> of <%= delimited(risky.size) %> objects are listed.</p>
       <% end %>
     </section>
   <% end %>
@@ -69,10 +69,17 @@
       <% end %>
       <% if group.size > limit %>
         <p class="muted">
-          Only the first <%= limit %> of <%= number_with_delimiter(group.size) %> are listed.
+          Only the first <%= limit %> of <%= delimited(group.size) %> are listed.
           This prints all of them: <code>rails "db:schema:diff[<%= @from.id %>,<%= @to.id %>]"</code>
         </p>
       <% end %>
     </section>
+  <% end %>
+
+  <%= javascript_tag nonce: true do %>
+    // A link of "Check these first" leads to a change that may be folded
+    const unfold = () => document.getElementById(location.hash.slice(1))?.setAttribute('open', '');
+    addEventListener('hashchange', unfold);
+    unfold();
   <% end %>
 <% end %>

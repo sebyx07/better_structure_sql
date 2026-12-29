@@ -115,6 +115,70 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Tables do
     SQL
   end
 
+  # PARTITION OF with a primary key gives the NOT NULL of its columns a generated name
+  it 'creates a partition as a table of its own only when its primary key would lose a chosen NOT NULL name' do
+    skip 'NOT NULL has a name from PostgreSQL 18 on' if server_version < 180_000
+
+    connection.execute(<<~SQL)
+      CREATE TABLE tables_plain (id integer NOT NULL, kind text CONSTRAINT "Chosen kind" NOT NULL) PARTITION BY LIST (kind);
+      CREATE TABLE tables_plain_1 PARTITION OF tables_plain FOR VALUES IN ('1');
+      ALTER TABLE tables_plain_1 ADD PRIMARY KEY (id);
+      CREATE TABLE tables_keyed (id integer CONSTRAINT "Chosen key" NOT NULL PRIMARY KEY) PARTITION BY LIST (id);
+      CREATE TABLE tables_keyed_1 PARTITION OF tables_keyed FOR VALUES IN (1);
+      CREATE TABLE tables_named (id integer CONSTRAINT "Chosen" NOT NULL, kind text) PARTITION BY LIST (kind);
+      CREATE TABLE tables_named_1 PARTITION OF tables_named FOR VALUES IN ('1');
+      ALTER TABLE tables_named_1 ADD PRIMARY KEY (id);
+      CREATE TABLE tables_unique (id integer CONSTRAINT "Chosen id" NOT NULL, UNIQUE (id)) PARTITION BY LIST (id);
+      CREATE TABLE tables_unique_1 (LIKE tables_unique);
+      ALTER TABLE tables_unique_1 ADD PRIMARY KEY (id);
+      ALTER TABLE tables_unique ATTACH PARTITION tables_unique_1 FOR VALUES IN (1);
+    SQL
+
+    expect(table_sql('tables_plain')).to eq(<<~SQL.strip)
+      CREATE TABLE IF NOT EXISTS "tables_plain" (
+        "id" integer NOT NULL,
+        "kind" text CONSTRAINT "Chosen kind" NOT NULL
+      ) PARTITION BY LIST (kind);
+
+      CREATE TABLE IF NOT EXISTS "tables_plain_1" PARTITION OF "tables_plain" (
+        PRIMARY KEY ("id")
+      ) FOR VALUES IN ('1');
+    SQL
+    expect(table_sql('tables_keyed')).to eq(<<~SQL.strip)
+      CREATE TABLE IF NOT EXISTS "tables_keyed" (
+        "id" integer CONSTRAINT "Chosen key" NOT NULL,
+        PRIMARY KEY ("id")
+      ) PARTITION BY LIST (id);
+
+      CREATE TABLE IF NOT EXISTS "tables_keyed_1" PARTITION OF "tables_keyed" FOR VALUES IN (1);
+    SQL
+    expect(table_sql('tables_named')).to eq(<<~SQL.strip)
+      CREATE TABLE IF NOT EXISTS "tables_named" (
+        "id" integer CONSTRAINT "Chosen" NOT NULL,
+        "kind" text
+      ) PARTITION BY LIST (kind);
+
+      CREATE TABLE IF NOT EXISTS "tables_named_1" (
+        "id" integer CONSTRAINT "Chosen" NOT NULL,
+        "kind" text,
+        PRIMARY KEY ("id")
+      );
+
+      ALTER TABLE ONLY "tables_named" ATTACH PARTITION "tables_named_1" FOR VALUES IN ('1');
+    SQL
+    # A later ALTER TABLE adds this key, and that keeps the name
+    expect(table_sql('tables_unique')).to eq(<<~SQL.strip)
+      CREATE TABLE IF NOT EXISTS "tables_unique" (
+        "id" integer CONSTRAINT "Chosen id" NOT NULL,
+        CONSTRAINT "tables_unique_id_key" UNIQUE (id)
+      ) PARTITION BY LIST (id);
+
+      CREATE TABLE IF NOT EXISTS "tables_unique_1" PARTITION OF "tables_unique" FOR VALUES IN (1);
+
+      ALTER TABLE "tables_unique_1" ADD CONSTRAINT "tables_unique_1_pkey" PRIMARY KEY ("id");
+    SQL
+  end
+
   # Every server we test with stamps each column with pg_attver=<number>, another one in every database
   it 'dumps the planner options of a column without the version stamp of the server' do
     connection.execute(<<~SQL)
@@ -203,7 +267,7 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Tables do
     SQL
 
     expect(count_queries.call).to eq(before)
-    expect(before).to eq(6)
+    expect(before).to eq(7)
   end
 
   it 'names a column that a parent generates and the child does not: a load would make it a generated one' do
@@ -255,6 +319,47 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Tables do
     connection.execute("DROP TABLE tables_wide; #{sql}")
     expect(table_sql('tables_wide')).to eq(sql)
     expect(connection.select_value('SELECT last_value FROM tables_wide_id_seq')).to eq(3_000_000_000)
+  end
+
+  it 'names the column whose default the server returns as invalid text' do
+    skip 'only PostgreSQL 14 stores half a character in a "char"' if server_version >= 150_000
+
+    connection.execute(%(CREATE TABLE tables_letters (letter "char" DEFAULT 'é')))
+
+    expect { table_sql('tables_letters') }
+      .to raise_error(BetterStructureSql::IntrospectionError, /for column "tables_letters"\."letter": '\?'::"char"/)
+  end
+
+  it 'restores an identity sequence that is logged when its table is not' do
+    skip 'sequences can be unlogged from PostgreSQL 15 on' if server_version < 150_000
+
+    connection.execute(<<~SQL)
+      CREATE UNLOGGED TABLE tables_unlogged (id bigint GENERATED ALWAYS AS IDENTITY);
+      ALTER SEQUENCE tables_unlogged_id_seq SET LOGGED;
+    SQL
+
+    expect(table_sql('tables_unlogged').lines.last).to eq('ALTER SEQUENCE "tables_unlogged_id_seq" SET LOGGED;')
+  end
+
+  # PostgreSQL 14 cannot do anything else, and does not know SET LOGGED
+  it 'says nothing about the identity sequence of an unlogged table' do
+    connection.execute('CREATE UNLOGGED TABLE tables_unlogged (id bigint GENERATED ALWAYS AS IDENTITY)')
+
+    expect(table_sql('tables_unlogged')).not_to include('ALTER SEQUENCE')
+  end
+
+  it 'lists the columns of a child in the order a reload gives them: those of the parents first, in their order' do
+    connection.execute(<<~SQL)
+      CREATE TABLE tables_first (a integer, b integer);
+      CREATE TABLE tables_second (c integer, b integer);
+      CREATE TABLE tables_heir (own integer, c integer, b integer, a integer);
+      CREATE TABLE tables_heir_of_heir (a integer, late integer, own integer, b integer, c integer);
+      ALTER TABLE tables_heir INHERIT tables_first, INHERIT tables_second;
+      ALTER TABLE tables_heir_of_heir INHERIT tables_heir;
+    SQL
+    columns = adapter.fetch_tables(connection).to_h { |table| [table[:name], table[:columns].pluck(:name)] }
+
+    expect(columns).to include('tables_heir' => %w[a b c own], 'tables_heir_of_heir' => %w[a b c own late])
   end
 
   it 'keeps the constraints of a child whose parent dropped them with the column, though PostgreSQL marks them as inherited' do

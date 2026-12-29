@@ -4,7 +4,7 @@ import Document from './components/Document.jsx';
 import { parsePage } from './markdown.jsx';
 import Home, { page as home, LEGACY_HASH_REDIRECT } from './pages/Home.jsx';
 import NotFound, { page as notFound } from './pages/NotFound.jsx';
-import { BASE, pageUrl, SITE_URL, SLUGS } from './site.js';
+import { BASE, MOVED, PAGES, pageUrl, SITE_URL, SLUGS } from './site.js';
 
 const absolute = (slug) => SITE_URL + pageUrl(slug).slice(BASE.length);
 
@@ -12,7 +12,7 @@ const absolute = (slug) => SITE_URL + pageUrl(slug).slice(BASE.length);
 // (scripts/sources.js), `assets` what esbuild bundled (scripts/build.js).
 export function renderSite({ sources, assets }) {
   const { version, markdown, samples, llms } = sources;
-  const pages = new Map(SLUGS.map((slug) => [slug, parsePage(slug, markdown[slug])]));
+  const pages = new Map(PAGES.map((page) => [page.slug, parsePage(page, markdown[page.slug])]));
   const html = (page, body, props) =>
     '<!doctype html>' +
     renderToStaticMarkup(
@@ -29,18 +29,40 @@ export function renderSite({ sources, assets }) {
       [`${page.slug}/index.html`, html(page, <DocPage page={page} pages={pages} />)],
       [`${page.slug}.md`, markdownCopy(page)],
     ]),
+    ...Object.entries(MOVED).flatMap(([from, to]) => [
+      [`${from}/index.html`, movedPage(`${SITE_URL}/${to}`)],
+      [`${from}.md`, `This page has moved: ${SITE_URL}/${to.replace(/\/#.*/, '.md')}\n`],
+    ]),
     [assets.searchIndex.slice(BASE.length + 1), searchIndex(pages)],
     ['sitemap.xml', sitemap()],
     ['llms.txt', llmsTxt(llms, pages)],
   ];
 }
 
-// The page source for coding agents: links lead to the other Markdown copies
-function markdownCopy({ title, description, body }) {
-  const linked = body
-    .replace(/\]\(\/([\w/-]+)\/(#[\w-]+)?\)/g, `](${SITE_URL}/$1.md)`)
-    .replaceAll('](/)', `](${SITE_URL}/)`);
-  return `# ${title}\n\n> ${description}\n${linked}`;
+// The page for coding agents: links lead to the other Markdown copies
+function markdownCopy({ title, body }) {
+  const linked = body.replace(/\]\(\/([\w/-]+)\/(#[\w-]+)?\)/g, `](${SITE_URL}/$1.md)`);
+  return `# ${title}\n${linked}`;
+}
+
+// GitHub Pages cannot answer with a redirect
+function movedPage(url) {
+  return (
+    '<!doctype html>' +
+    renderToStaticMarkup(
+      <html lang="en">
+        <head>
+          <meta charSet="utf-8" />
+          <title>This page has moved</title>
+          <link rel="canonical" href={url} />
+          <meta httpEquiv="refresh" content={`0; url=${url}`} />
+        </head>
+        <body>
+          <a href={url}>This page has moved</a>
+        </body>
+      </html>,
+    )
+  );
 }
 
 function searchIndex(pages) {

@@ -19,13 +19,13 @@ Paths are under `lib/better_structure_sql/`.
 | Sections | `section.rb`, `section_builder.rb` | `SectionBuilder#build` is the only place that decides what a dump contains and in which order. A `Section` has a kind (`Section::LAYOUT`: title, spacing), a directory and `Statement`s (name, SQL, level) |
 | Ordering | `creation_order.rb`, `dependency_resolver.rb`, `detached_parts.rb` | See below |
 | Dumper | `dumper.rb` | Renders the sections as one file (`Section#to_sql` has the titles and blank lines), or by directory through `FileWriter` |
-| FileWriter | `file_writer.rb` | `SECTION_DIRECTORIES`, both `file_layout`s, atomic writes, removal of files an earlier dump wrote. A per-object file name depends on nothing but its object and level |
+| FileWriter | `file_writer.rb` | `SECTION_DIRECTORIES`, both `file_layout`s, removal of files an earlier dump wrote. A dump that is killed leaves a complete directory or one that does not load: all files are written under temporary names first, and `_header.sql` says "interrupted" until the last one is in place. A per-object file name depends on nothing but its object and level |
 | Loader | `schema_loader.rb`, `sql_lexer.rb` | Splits a dump into statements and executes them; an error names file, line and statement. Load order is byte order of directory, then file name |
 | Diff | `schema_diff.rb`, `schema_diff/`, `schema_history.rb` | Compares two dumps by object key, never by position. Behind `verify`, `diff`, `history` and the web UI's compare page |
 | Merge | `schema_merge.rb`, `schema_merge/`, `exe/better_structure_sql` | Git merge driver. Runs without Rails and without a database: keep its requires to the standard library, ActiveSupport and this gem's own files |
 | Doctor | `doctor.rb`, `adapters/*/coverage.rb` | What a dump leaves out. A kind of object that starts to be dumped leaves `coverage.rb` |
 | Map | `schema_map.rb` | `db:schema:map` |
-| Tasks | `tasks.rb`, `schema_diff/tasks.rb`, `lib/tasks/*.rake` | Methods do the work; the rake files declare, print and set the exit status. Exit 0 done or nothing to do, 1 could not (`abort` with the next step); `verify` / `diff` use 1 for a difference, 2 for could not compare; `history` uses 2 for not found; `doctor` uses 1 for an error it found (`STRICT=1`: or a warning). Only the errors in `NO_ANSWER` count as no database, the rest raise |
+| Tasks | `tasks.rb`, `schema_diff/tasks.rb`, `lib/tasks/*.rake` | Methods do the work; the rake files declare, print and set the exit status. Exit 0 done or nothing to do, 1 could not (`abort` with the next step); `verify` / `diff` use 1 for a difference, `doctor` for an error it found (`STRICT=1`: or a warning), and like `history` 2 for everything else (`Tasks.attempt`): no answer, a missing privilege, a bug with its backtrace |
 | Events | `instrumentation.rb` | `dump`, `load`, `store` `.better_structure_sql`. A payload key is public API |
 | ZIP | `zip_generator.rb` | Checks `MAX_FILES_IN_ZIP`, `MAX_UNCOMPRESSED_SIZE` and entry names before writing the first file. Loosening any of them needs a spec with a hostile archive |
 | Versions | `schema_versions.rb`, `schema_version.rb`, `store_result.rb` | See below |
@@ -52,22 +52,22 @@ Paths are under `lib/better_structure_sql/`.
 
 ## Ordering
 
-- `CreationOrder.for(adapter, connection)` asks `adapter.fetch_dependencies` once: what the server checks when the object is created, not what a body names (`adapters/postgresql/dependencies.rb`, `adapters/mysql/views.rb`). The exception: creating a materialized view runs its functions, so what their string bodies name is a hint for its place. It never overrules a recorded dependency. Keys: `relation:`, `function:`, `type:`, `collation:`, `text_search_*:`, `index:`, `statistics:`, and `default:` / `check:` for parts of a table.
+- `CreationOrder.for(adapter, connection)` asks `adapter.fetch_dependencies` once: what the server checks when the object is created, not what a body names (`adapters/postgresql/dependencies.rb`, `adapters/mysql/views.rb`). Exception: creating a materialized view runs its functions, so names in their string bodies are a hint for its place, never above a recorded dependency. The sequence of a serial or identity column counts as its table; in a dump `fetch_dependencies` runs before `fetch_sequences`. Keys: `relation:`, `function:`, `type:`, `collation:`, `text_search_*:`, `index:`, `statistics:`, and for parts of an object `default:`, `check:` (table or domain), `view_index:`, `view_statistics:` (materialized view).
 - `type_sections` (`02_types`): collations, text search, types that need no routine and no relation. `early_sections` (`03_functions`): functions that need no relation, types that need a routine. `late_sections` (`08_views`): views, materialized views and everything that needs a relation.
-- `with_needed`: a table or an index that needs a late object pulls it into its own directory, right before itself. Nothing is pulled in a schema that the fixed order can load.
-- A default or check whose function needs its own table is `detached?`: `DetachedParts` takes it out of the table or partition, `TablePartGenerator` writes it as `ALTER TABLE` after the function. The same for a view default whose function reads the view (`split_views`, `ViewGenerator`). Partitions and children with another default get theirs back after it.
+- `with_needed`: a table or an index that needs a late object pulls it into its own directory, right before itself. Nothing is pulled when the fixed order can load.
+- A part whose function needs its own object is `detached?`: `DetachedParts` takes it out, and it follows as a statement of its own after the function. Defaults, checks and exclusion constraints of a table (`TablePartGenerator`), defaults of a view, checks of a domain, indexes and statistics of a materialized view (`split_views`, `split_domains`, `split_materialized_views`). Partitions and children with another default get theirs back after it.
 - `DependencyResolver` never recurses and is linear. A cycle does not raise: `cycles` names its members, the dump logs them, the doctor lists them.
 - `Statement#level` is the longest dependency path inside the directory. Contract: sorting a directory by (level, name) is a valid load order. `section_builder_spec.rb` proves it on random schemas.
-- `sort_tables` sorts by name; `ordered_tables` then moves an inheritance child (`:inherits`) right after its last parent.
+- `ordered_tables` sorts by name (`config.sort_tables` is accepted and ignored: old installers wrote it), then moves an inheritance child (`:inherits`) right after its last parent.
 - Every adapter dumps the `schema_migrations` table and its INSERT; without them a loaded dump leaves every migration pending.
 
 ## Schema versions
 
 - Table `better_structure_sql_schema_versions` (model `SchemaVersion`). `content_hash` is the MD5 of exactly the stored content.
 - `SchemaVersions.store_current`: read the dump from disk -> hash -> **skip** when the latest version has the same hash and could be restored -> else store, then retention `cleanup!`. Cleanup runs only after a real store, never on a skip. Returns `StoreResult`.
-- Multi-file: content is the concatenation in load order, plus a ZIP of the directory. Storing never modifies the schema on disk.
+- Multi-file: content is the concatenation in load order, plus a ZIP of the directory. Storing never changes the files on disk.
 - `Dumper#dump(store_version: nil)`: `nil` follows `config.enable_schema_versions`; storing failures propagate. Rake and the Rails dump hook pass `store_version: false`.
-- `SchemaVersions.restore(version, db_config:)` (task `db:schema:restore`, needs `CONFIRM=1`) purges the database first. Stored versions in that database are lost.
+- `SchemaVersions.restore(version, db_config:)` (`db:schema:restore`, `CONFIRM=1`) checks, then purges, stored versions included. PostgreSQL and SQLite load it into a temporary database first, unless it matches `REACHES_OUT`. **Never on MySQL**: a statement there can name the real database. A refused restore must leave the real database as it was. The version is in a file before the purge and stays there after any error or signal. "Dropped" only when that is known: a server can finish a purge alone.
 - Changing what is hashed, or when cleanup runs, needs a spec (`spec/integration/schema_version_deduplication_spec.rb`).
 
 ## Rails integration

@@ -165,6 +165,86 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       expect(connection.select_value('SELECT count(*) FROM schema_migrations')).to eq(0)
     end
 
+    it 'looks for the tables in the schema where the search_path of the file creates them, not in that of the connection' do
+      connection.execute('CREATE SCHEMA tenant; CREATE TABLE public.users (old int)')
+      SchemaLoaderSpecRecord.establish_connection(SchemaLoaderSpecRecord.connection_db_config.configuration_hash.merge(schema_search_path: 'tenant'))
+      connection = SchemaLoaderSpecRecord.connection
+      allow(BetterStructureSql).to receive(:connection).and_return(connection)
+      dump = write('structure.sql', "SET search_path TO \"$user\", public;\nCREATE TABLE IF NOT EXISTS \"users\" (\"id\" int, \"n\" int);\n")
+
+      expect(load_error(dump)&.message).to start_with('The database has tables of this schema already: public.users. ')
+
+      connection.execute('DROP TABLE public.users; CREATE TABLE tenant.users (old int)')
+      loader.load(dump)
+      columns = "SELECT table_schema || '.' || column_name FROM information_schema.columns WHERE table_name = 'users' ORDER BY 1"
+      expect(connection.select_values(columns)).to eq(%w[public.id public.n tenant.old])
+      expect(connection.select_value('SHOW search_path')).to eq('tenant')
+
+      # Without a path of its own the file means the one of the connection
+      expect(load_error(write('own.sql', "CREATE TABLE IF NOT EXISTS users (id int);\n"))&.message).to include('already: users. ')
+    end
+
+    it 'follows every search_path a file sets, also to the schema of the user and to one it creates itself' do
+      user = connection.select_value('SELECT current_user')
+      connection.execute(%(CREATE SCHEMA "#{user}"; CREATE TABLE "#{user}".users (old int); CREATE SCHEMA tenant; CREATE TABLE tenant.posts (old int)))
+      dump = ->(path, table) { write('structure.sql', "SET search_path TO public;\nCREATE TABLE IF NOT EXISTS a (id int);\n#{path}\nCREATE TABLE IF NOT EXISTS #{table} (id int);\n") }
+
+      expect(load_error(dump.call('SET search_path TO "$user", public;', 'users'))&.message).to include('already: users. ') # as the connection means it
+      expect(load_error(dump.call('set session search_path = tenant;', 'posts'))&.message).to include('already: tenant.posts. ')
+      expect(load_error(dump.call("SELECT 1;\nSET search_path TO nope nope;", 'posts'))&.message).to include('structure.sql:4: ', 'Statement: SET search_path TO nope nope;')
+      expect(tables).to eq([])
+
+      loader.load(dump.call("CREATE SCHEMA own;\nSET search_path TO own;", 'posts'))
+      expect(connection.select_value("SELECT to_regclass('own.posts')")).to eq('own.posts')
+    end
+
+    it 'finds whatever else has the name of a table: the server would skip the table' do
+      connection.execute('CREATE SEQUENCE users; CREATE TYPE posts AS (id int)')
+
+      expect(load_error(write('structure.sql', "CREATE TABLE IF NOT EXISTS users (id int);\nCREATE TABLE IF NOT EXISTS posts (id int);\n"))&.message).to include('already: users, posts. ')
+    end
+
+    it 'leaves a file alone that makes room for its tables itself, by name' do
+      connection.execute('CREATE SEQUENCE a; CREATE TABLE b (old int); CREATE TABLE c (old int)')
+
+      loader.load(write('structure.sql', "DROP SEQUENCE a;\nCREATE TABLE IF NOT EXISTS a (x int);\nALTER TABLE b RENAME TO old_b;\nCREATE TABLE IF NOT EXISTS b (x int);\n"))
+      expect(tables).to eq(%w[a b c old_b])
+
+      expect(load_error(write('structure.sql', "DROP TABLE IF EXISTS d;\nCREATE TABLE IF NOT EXISTS c (x int);\n"))&.message).to include('already: c. ')
+      loader.load(write('structure.sql', "DROP TABLE IF EXISTS d,public.c, old_b CASCADE;\nCREATE TABLE IF NOT EXISTS public.c (x int);\nCREATE TABLE IF NOT EXISTS public.c (x int);\n"))
+      expect(connection.select_value("SELECT attname FROM pg_attribute WHERE attrelid = 'c'::regclass AND attnum = 1")).to eq('x')
+    end
+
+    # The server skips the table without an error, and the migrations of the file are recorded as run
+    it 'takes nothing else for a statement that makes room, whatever words it has' do
+      connection.execute('CREATE TABLE users (id int); CREATE SCHEMA tenant')
+      names = %w[users public.users]
+
+      ['DROP TABLE IF EXISTS public.legacy;', 'SELECT count(*) FROM users;', 'DO $$ BEGIN PERFORM count(*) FROM users; END $$;', 'ALTER TABLE users ADD x int;'].each do |before|
+        names.each do |name|
+          file = write('structure.sql', "#{before}\nCREATE TABLE IF NOT EXISTS #{name} (id int, email varchar(9));\n")
+          expect([before, name, load_error(file)&.message]).to match([before, name, /already: (?:public\.)?users\. /])
+        end
+      end
+    end
+
+    it 'lets the server say when a statement that names the table made no room for it' do
+      connection.execute('CREATE TABLE users (id int); CREATE SCHEMA tenant')
+
+      [
+        'DROP TABLE IF EXISTS tenant.users;', 'DROP SCHEMA IF EXISTS users;', 'CREATE TABLE a (id int); ALTER TABLE a RENAME COLUMN id TO users;', 'CREATE TEMPORARY TABLE users (z int); DROP TABLE users;',
+        'ALTER TABLE users RENAME TO users_old; ALTER TABLE users_old RENAME TO users;', "ALTER TABLE users ADD note varchar(30) DEFAULT 'rename to x';", "SET SCHEMA 'tenant'; DROP TABLE IF EXISTS users; SET SCHEMA 'public';",
+        'START TRANSACTION; DROP TABLE users; ROLLBACK;'
+      ].each do |before|
+        file = write('structure.sql', "#{before}\nCREATE TABLE IF NOT EXISTS users (id int, email varchar(9));\nCREATE TABLE IF NOT EXISTS users (id int);\n")
+        expect([before, load_error(file)&.message]).to match([before, /structure\.sql:2: .*relation "users" already exists/m])
+      end
+
+      connection.execute('DROP TABLE users; CREATE SEQUENCE users')
+      loader.load(write('structure.sql', "DROP SEQUENCE public.users;\nCREATE TABLE IF NOT EXISTS users (id int);\n"))
+      expect(tables).to include('users')
+    end
+
     it 'loads tables whose names only look like existing ones, and those Rails creates before a load' do
       connection.execute('CREATE TABLE users (id int); CREATE TABLE schema_migrations (version text); CREATE SCHEMA audit')
       file = write('structure.sql', <<~SQL)
@@ -244,8 +324,50 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       expect(schema.call).to eq('extra')
     end
 
-    it 'refuses a file that ends within a comment' do
-      expect(load_error(write('structure.sql', "CREATE TABLE a (id int);\n/* cut off")).message).to include('structure.sql:2: ', 'the file ends within a comment')
+    it 'refuses a file that ends within a comment or a string' do
+      { '/* cut off' => 'a comment', "COMMENT ON TABLE a IS 'cut" => "a string or name after '", 'DO $x$ BEGIN' => 'a string or name after $x$' }.each do |statement, inside|
+        message = load_error(write('structure.sql', "CREATE TABLE a (id int);\n#{statement}")).message
+
+        expect(message).to end_with("structure.sql:2: the file ends within #{inside}, it may be cut off")
+      end
+      expect(tables).to eq([])
+    end
+
+    it 'refuses COPY FROM stdin: the server waits for rows, and the end of the transaction then undoes it without an error' do
+      ["\n", "1\n2\n\\.\n\nCREATE TABLE b (id int);\n", "it's; \\N\n\\.\n"].each do |rows|
+        file = write('structure.sql', "CREATE TABLE a (id int);\nCOPY public.a (id)\n FROM stdin;\n#{rows}")
+
+        expect(load_error(file)&.message).to include('structure.sql:2: COPY ... FROM stdin reads rows that only psql can send')
+      end
+      expect(tables).to eq([])
+      loader.load(write('structure.sql', "CREATE TABLE a (id int);\nCOMMENT ON TABLE a IS 'COPY a FROM stdin';\n"))
+      expect(tables).to eq(['a'])
+    end
+
+    it 'loads what a dump of pg_dump, an editor on Windows and one on an old Mac write' do
+      loader.load(write('structure.sql', <<~SQL))
+        \uFEFF--
+        -- PostgreSQL database dump
+        --
+
+        \\restrict aCuuczCuVz2exB1zpeeJpJ9C
+
+        CREATE TABLE a (id int);\r
+        -- one\rCREATE TABLE b (id int);\r-- two\rCREATE TABLE c (id int);\r
+
+        \\unrestrict aCuuczCuVz2exB1zpeeJpJ9C
+      SQL
+
+      expect(tables).to eq(%w[a b c])
+    end
+
+    it 'names the line of a statement that is no UTF-8 text or has a NUL character' do
+      reasons = { "\xE9" => 'is not UTF-8 text', "\0" => 'has a NUL character, and the server would read only what stands before it' }
+      reasons.each do |character, reason|
+        file = write('structure.sql', "-- \xE9\nCREATE TABLE a (id int);\n\nCREATE TABLE b (id int DEFAULT '#{character}');\n")
+
+        expect(load_error(file).message).to end_with("structure.sql:4: the statement #{reason}")
+      end
       expect(tables).to eq([])
     end
 
@@ -396,11 +518,19 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     end
 
     it 'leaves a database that has tables of the schema alone, although the server keeps what comes before an error' do
+      connection.execute('CREATE TABLE ar_internal_metadata (id int)')
       connection.execute('CREATE TABLE users (id int)')
-      file = write('structure.sql', "CREATE TABLE IF NOT EXISTS `posts` (id int);\nCREATE TABLE IF NOT EXISTS `users` (id int, email text);\n")
+      file = write('structure.sql', %w[ar_internal_metadata posts users].map { |name| "CREATE TABLE IF NOT EXISTS `#{name}` (id int, email text);\n" }.join)
 
       expect(load_error(file).message).to include('has tables of this schema already: users.')
-      expect(connection.tables).to eq(['users'])
+      expect(connection.tables.sort).to eq(%w[ar_internal_metadata users])
+    end
+
+    it 'refuses a file with the line ends of old Macs, which a comment hides up to the next line feed' do
+      file = write('structure.sql', "-- Tables\rCREATE TABLE a (id int);\r")
+
+      expect(load_error(file)&.message).to match(/structure\.sql:2: .*carriage return.*CREATE TABLE a/m)
+      expect(connection.tables).to eq([])
     end
 
     it 'restores the checks that hand-written SQL switches off' do
@@ -408,6 +538,131 @@ RSpec.describe BetterStructureSql::SchemaLoader do
 
       expect(load_error(file)).to be_present
       expect(connection.select_rows('SELECT @@foreign_key_checks, @@unique_checks')).to eq([[1, 1]])
+    end
+
+    it 'puts foreign_key_checks back after a dump that switches it off, and names the keys whose table is missing' do
+      allow(Rails).to receive(:logger).and_return(instance_double(ActiveSupport::Logger, warn: nil, debug: nil))
+      tables = <<~SQL
+        CREATE TABLE IF NOT EXISTS a (id int PRIMARY KEY, b_id int, CONSTRAINT to_b FOREIGN KEY (b_id) REFERENCES b (id));
+        CREATE TABLE IF NOT EXISTS b (id int PRIMARY KEY, c_id int, CONSTRAINT to_c FOREIGN KEY (c_id) REFERENCES c (id));
+      SQL
+      schema = write('structure.sql', "SET @saved_foreign_key_checks = @@foreign_key_checks, foreign_key_checks = 'OFF';\n#{tables}")
+
+      sentence = "Foreign keys refer to tables that do not exist: b.to_c to c (#{schema}:3). The server refuses rows with values in such a key"
+
+      # Whoever runs the task has to see it: it is also what a wrong merge of two branches looks like
+      expect { loader.load(schema) }.to output("#{sentence}\n").to_stderr
+      expect(Rails.logger).to have_received(:warn).once.with(sentence)
+      expect(connection.select_value('SELECT @@foreign_key_checks')).to eq(1)
+      connection.execute('CREATE TABLE c (id int PRIMARY KEY)')
+      expect { loader.load(write('none.sql', "SET foreign_key_checks = 0;\nCREATE TABLE d (id int);\n")) }.not_to output.to_stderr
+      expect(Rails.logger).to have_received(:warn).once
+    end
+
+    context 'when a key does not fit the table it refers to' do
+      let(:mariadb) { connection.select_value('SELECT version()').include?('MariaDB') }
+      let(:child)   { 'CREATE TABLE IF NOT EXISTS a (id int, x int, KEY k (id), CONSTRAINT fk FOREIGN KEY (id) REFERENCES b (id));' }
+
+      before { allow(Rails).to receive(:logger).and_return(instance_double(ActiveSupport::Logger, warn: nil, debug: nil)) }
+
+      def dump(*statements)
+        write('structure.sql', "SET foreign_key_checks = 0;\n#{statements.join("\n")}\n")
+      end
+
+      def load_and_clear(*statements)
+        file = dump(*statements)
+        output = +''
+        allow($stderr).to receive(:puts) { |line| output << line }
+        error = load_error(file)
+        connection.execute('SET foreign_key_checks = 0')
+        connection.execute('DROP TABLE IF EXISTS a, b')
+        connection.execute('DROP VIEW IF EXISTS b')
+        connection.execute('SET foreign_key_checks = 1')
+        error ? error.message : output
+      end
+
+      it 'says so on MariaDB, which creates it when the other table comes later, and stops on MySQL, which refuses it' do
+        parents = {
+          'another type' => 'id bigint PRIMARY KEY', 'no index' => 'id int', 'not first in the index' => 'id int, n int, KEY k (n, id)', 'unsigned' => 'id int unsigned PRIMARY KEY', 'no column' => 'n int PRIMARY KEY'
+        }
+        expected = mariadb ? /\AForeign keys do not fit the table they refer to: a\.fk to b \(.*structure\.sql:2\)\. / : /structure\.sql:3: Mysql2::Error|structure\.sql:3: Trilogy/
+
+        parents.each { |kind, columns| expect([kind, load_and_clear(child, "CREATE TABLE IF NOT EXISTS b (#{columns});")]).to match([kind, expected]) }
+      end
+
+      it 'says nothing about a key that works, whatever index it uses, and about one to itself' do
+        connection.execute('SET restrict_fk_on_non_standard_key = OFF') if connection.show_variable('restrict_fk_on_non_standard_key')
+        ['id int PRIMARY KEY', 'id int, UNIQUE KEY u (id)', 'id int, n int, KEY k (id, n)'].each do |columns|
+          expect(load_and_clear(child, "CREATE TABLE IF NOT EXISTS b (#{columns});")).to eq('')
+        end
+        expect(load_and_clear('CREATE TABLE IF NOT EXISTS a (id int PRIMARY KEY, x int, KEY k (x), CONSTRAINT fk FOREIGN KEY (x) REFERENCES a (id));')).to eq('')
+      end
+
+      it 'says so when it refers to a view, or to a table of another engine that no row can refer to' do
+        expect(load_and_clear(child, 'CREATE VIEW b AS SELECT 1 AS id;')).to include('do not fit the table they refer to: a.fk to b (')
+
+        myisam = 'CREATE TABLE IF NOT EXISTS b (id int PRIMARY KEY) ENGINE=MyISAM;'
+        connection.execute('SET foreign_key_checks = 0')
+        [myisam, child].each { |sql| connection.execute(sql) }
+        connection.execute('SET foreign_key_checks = 1')
+        connection.execute('INSERT INTO b VALUES (1)')
+        usable = begin
+          connection.execute('INSERT INTO a VALUES (1, 1)')
+          true
+        rescue ActiveRecord::InvalidForeignKey
+          false # up to MySQL 9.5, and MariaDB: InnoDB checks the keys
+        end
+        connection.execute('DROP TABLE a, b')
+
+        expect(load_and_clear(myisam, child)).to(usable ? eq('') : include('do not fit the table they refer to: a.fk to b ('))
+      end
+
+      it 'names file, line and statement of a key the server refuses, with its own words: those of Rails name a table IF' do
+        { 'id bigint PRIMARY KEY' => 'b (id)', 'id int PRIMARY KEY' => 'b (idx)' }.each do |columns, target|
+          key = "CREATE TABLE IF NOT EXISTS a (id int, KEY k (id), CONSTRAINT fk FOREIGN KEY (id) REFERENCES #{target});"
+          message = load_and_clear("CREATE TABLE IF NOT EXISTS b (#{columns});", key)
+
+          expect(message).to match(/structure\.sql:3: (?:Mysql2::Error|Trilogy::\w+): .*foreign key constraint/i).and end_with("Statement: #{key}")
+          expect(message).not_to match(/table `IF`|No such column/)
+        end
+      end
+    end
+
+    it 'leaves a table alone that the file drops or renames itself, and no other one' do
+      connection.execute('CREATE TABLE a (old int)')
+      ['DROP TABLE IF EXISTS `b`,`a`;', 'RENAME TABLE b TO c, a TO d;'].each do |before|
+        connection.execute('CREATE TABLE b (old int)')
+        loader.load(write('structure.sql', "#{before}\nCREATE TABLE IF NOT EXISTS a (x int);\n"))
+        expect(connection.columns('a').map(&:name)).to eq(['x'])
+      end
+
+      ['DROP INDEX a ON b;', 'RENAME TABLE a TO old_a, b TO a;', 'CREATE TEMPORARY TABLE a (z int); DROP TABLE a;', 'DROP VIEW IF EXISTS a;'].each do |before|
+        connection.execute('DROP TABLE IF EXISTS a, b, old_a')
+        connection.execute('CREATE TABLE a (old int)')
+        connection.execute('CREATE TABLE b (old int, KEY a (old))')
+        expect([before, load_error(write('structure.sql', "#{before}\nCREATE TABLE IF NOT EXISTS a (x int, y int);\n"))&.message]).to match([before, /structure\.sql:2: .*Table 'a' already exists/m])
+      end
+
+      ["DROP TABLE IF EXISTS `#{database}`.`legacy`;", 'SELECT count(*) FROM a;', '/*!40000 ALTER TABLE a DISABLE KEYS */;'].each do |before|
+        expect([before, load_error(write('structure.sql', "#{before}\nCREATE TABLE IF NOT EXISTS `#{database}`.`a` (x int, y int);\n"))&.message]).to match([before, /tables of this schema already: /])
+      end
+    end
+
+    it 'names such a key also when the checks are off for the connection, and the file does not say so' do
+      connection.execute('SET foreign_key_checks = 0')
+      schema = write('structure.sql', "CREATE TABLE a (id int PRIMARY KEY, c_id int, CONSTRAINT to_c FOREIGN KEY (c_id) REFERENCES c (id));\n")
+
+      expect { loader.load(schema) }.to output(/do not exist: a\.to_c to c \(/).to_stderr
+    end
+
+    it 'names the database of a missing table that belongs to another one' do
+      connection.execute('CREATE TABLE c (id int PRIMARY KEY)')
+      schema = write('structure.sql', <<~SQL)
+        SET foreign_key_checks = 0;
+        CREATE TABLE IF NOT EXISTS b (id int PRIMARY KEY, c_id int, CONSTRAINT to_c FOREIGN KEY (c_id) REFERENCES #{database}_gone.c (id));
+      SQL
+
+      expect { loader.load(schema) }.to output(/exist: b\.to_c to #{database}_gone\.c \(/).to_stderr
     end
 
     it 'restores the variables that hand-written SQL sets, however it spells that' do
@@ -448,6 +703,41 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       expect(load_error(temp_dir.join('schema')).message).to include('schema/05_tables/c.sql:3: ', "Statement: BROKEN 'x';")
       expect(connection.tables.sort).to eq(%w[a b c])
       expect(connection.columns('a').first.default).to eq('C:\\')
+    end
+
+    it 'executes nothing of a file that ends within a string: the server would keep what comes before it' do
+      file = write('structure.sql', "CREATE TABLE a (id int);\nCREATE TABLE b (id int) COMMENT 'cut")
+
+      expect(load_error(file).message).to include("structure.sql:2: the file ends within a string or name after '")
+      expect(connection.tables).to eq([])
+    end
+
+    it 'creates the tables that InnoDB accepts with a warning only: they were created before its strict mode, or without it' do
+      before = connection.select_value('SELECT @@SESSION.innodb_strict_mode')
+      columns = Array.new(33) { |number| "c#{number} char(255)" }.join(', ')
+      file = write('structure.sql', "CREATE TABLE wide (#{columns}) ENGINE=InnoDB DEFAULT CHARSET=latin1 ROW_FORMAT=COMPACT;\n")
+
+      loader.load(file)
+
+      expect(connection.columns('wide').size).to eq(33)
+      expect(connection.select_value('SELECT @@SESSION.innodb_strict_mode')).to eq(before)
+    end
+
+    it 'loads for an account that may not switch the strict mode off' do
+      name = "bss_#{SecureRandom.hex(6)}"
+      admin = connection
+      admin.execute("CREATE USER '#{name}'@'%' IDENTIFIED BY 'secret'")
+      admin.execute("GRANT ALL ON #{database}.* TO '#{name}'@'%'")
+      uri = URI.parse(ENV.fetch('BSS_MYSQL_URL'))
+      SchemaLoaderSpecRecord.establish_connection("#{uri.scheme}://#{name}:secret@#{uri.host}:#{uri.port}/#{database}")
+      allow(BetterStructureSql).to receive(:connection).and_return(SchemaLoaderSpecRecord.connection)
+
+      loader.load(write('structure.sql', "CREATE TABLE a (id int);\n"))
+
+      expect(SchemaLoaderSpecRecord.connection.tables).to eq(['a'])
+    ensure
+      SchemaLoaderSpecRecord.establish_connection(ENV.fetch('BSS_MYSQL_URL'))
+      SchemaLoaderSpecRecord.connection.execute("DROP USER '#{name}'@'%'")
     end
 
     it 'finds a table that exists under its qualified name' do
@@ -625,12 +915,84 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       expect(objects).to eq(['users'])
     end
 
+    context 'when the dump repeats the statements of SQLite, which have no IF NOT EXISTS' do
+      let(:dump) do
+        write('structure.sql', <<~SQL)
+          CREATE TABLE "ar_internal_metadata" ("key" varchar NOT NULL PRIMARY KEY, "value" varchar);
+          CREATE TABLE "posts" ("id" integer PRIMARY KEY);
+          CREATE TABLE "schema_migrations" ("version" varchar NOT NULL PRIMARY KEY);
+          CREATE VIRTUAL TABLE search USING fts5(title);
+          INSERT INTO "schema_migrations" (version) VALUES ('1');
+        SQL
+      end
+
+      def stored
+        connection.select_rows('SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name').to_h
+      end
+
+      it 'names the tables that are there already, and not those of Rails, when it is loaded a second time' do
+        loader.load(dump)
+        before = stored
+
+        expect(load_error(dump).message).to start_with('The database has tables of this schema already: posts, search. ')
+        expect(stored).to eq(before)
+      end
+
+      it 'loads into a database that has only the tables of Rails' do
+        dump.readlines.grep(/\ACREATE TABLE "(?:ar_|schema_)/).each { |sql| connection.execute(sql) }
+        before = stored
+
+        loader.load(dump)
+
+        expect(stored).to include(before)
+        expect(stored.keys).to include('posts', 'search')
+        expect(connection.select_values('SELECT version FROM schema_migrations')).to eq(['1'])
+      end
+
+      it 'leaves a file alone that replaces a table itself' do
+        connection.execute('CREATE TABLE posts (id int)')
+
+        loader.load(write('structure.sql', "DROP TABLE IF EXISTS posts;\nCREATE TABLE posts (id int, title text);\n"))
+        loader.load(write('structure.sql', "ALTER TABLE Posts RENAME TO old_posts;\nCREATE TABLE posts (id int);\n"))
+        loader.load(write('structure.sql', "DROP TABLE IF EXISTS 'posts';\nCREATE TABLE posts (id int);\n"))
+        loader.load(write('structure.sql', "DROP TABLE /* old */ IF EXISTS posts;\nCREATE TABLE IF NOT EXISTS posts (id int);\n"))
+
+        expect(connection.tables.sort).to eq(%w[old_posts posts])
+        expect(load_error(write('structure.sql', "DROP INDEX IF EXISTS posts;\nCREATE TABLE IF NOT EXISTS posts (id int, x int);\n"))&.message).to match(/structure\.sql:2: .*table "?posts"? already exists/m)
+      end
+    end
+
     it 'refuses a file that ends within a comment, which SQLite would accept, and a VACUUM in a transaction' do
-      expect(load_error(write('structure.sql', "CREATE TABLE a (id int);\n/* cut off")).message).to include('structure.sql:2: the file ends within a comment')
+      ['/* cut off', 'CREATE TABLE b (id int) /* cut off'].each do |statement|
+        expect(load_error(write('structure.sql', "CREATE TABLE a (id int);\n#{statement}"))&.message).to include('structure.sql:2: the file ends within a comment')
+      end
 
       file = write('structure.sql', "PRAGMA user_version = 7;\nPRAGMA auto_vacuum = 1;\nVACUUM;\n")
       connection.transaction { expect(load_error(file).message).to include('structure.sql:3: SQLite changes auto_vacuum outside of a transaction only') }
       expect([connection.tables, connection.select_value('PRAGMA user_version')]).to eq([[], 0])
+    end
+
+    it 'refuses a file with the line ends of old Macs, which a comment hides up to the next line feed' do
+      {
+        "-- Tables\rCREATE TABLE a (id int);\r" => '2: .*CREATE TABLE a', "CREATE TABLE a (id int);\r-- More\rCREATE TABLE b (id int);" => '3: .*CREATE TABLE b',
+        "CREATE TABLE a (x int) -- first\r;\rCREATE TABLE b (x int);\r" => '1: .*CREATE TABLE a',
+        "CREATE TABLE a (id int);\n/* two\nlines */\n\n-- More\rCREATE TABLE b (id int);\nCREATE TABLE c (id int);\n" => '6: .*CREATE TABLE b'
+      }.each do |sql, place|
+        expect(load_error(write('structure.sql', sql))&.message).to match(/structure\.sql:#{place}/m)
+      end
+      expect(objects).to eq([])
+
+      loader.load(write('structure.sql', "CREATE TABLE a (id int);\rCREATE TABLE b (id int);\r-- end\r"))
+      loader.load(write('structure.sql', "-- Windows\r\nCREATE TABLE c (id int);\r\n/* -- a\rb */\r\r\n-- end\r\r\n"))
+      loader.load(write('structure.sql', "-- a title\rwith a stray one\nCREATE TABLE d (id text DEFAULT 'x\r;');\n"))
+      expect(objects).to eq(%w[a b c d])
+    end
+
+    it 'refuses a statement with a NUL character: SQLite would execute the part before it' do
+      file = write('structure.sql', "CREATE TABLE a (id int);\nCREATE TABLE b (id int)\0, c int);\n")
+
+      expect(load_error(file)&.message).to include('structure.sql:2: the statement has a NUL character')
+      expect(connection.tables).to eq([])
     end
 
     it 'applies PRAGMA auto_vacuum to a database that has a page already, with the VACUUM after it' do

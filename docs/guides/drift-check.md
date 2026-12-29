@@ -1,6 +1,6 @@
 # Drift check in CI
 
-Drift means the committed dump and the database do not say the same: a migration merged without its dump, a dump edited by hand, a merge that dropped half of a change, an index created in a console. `rails db:schema:verify` dumps the database, compares it with the committed file or directory, and writes neither.
+A migration is merged without its dump. A merge keeps one half of a change. Somebody adds an index in a console. In each case the committed dump and the database no longer say the same. `rails db:schema:verify` finds out: it dumps the database, compares the result with the committed file or directory, and writes to neither.
 
 ```
 $ rails db:schema:verify
@@ -30,9 +30,9 @@ db/structure.sql does not match the database.
 |---|---|
 | 0 | Same schema |
 | 1 | Drift, listed object by object |
-| 2 | Could not compare: no dump on disk, a file that cannot be read, a Ruby schema, an invalid configuration, or a database that does not answer. The reason is on standard error |
+| 2 | Could not compare: no dump on disk, a file that cannot be read, a Ruby schema, an invalid configuration, a database that does not answer, or an account without a privilege it needs. The reason is on standard error |
 
-Objects are matched by name, so their position in the file does not matter. One order counts: that of MySQL and SQLite triggers on the same table, timing and event, because it is their firing order. [Your own files](../features/multi-file-output.md#your-own-files) in a schema directory are not compared. In an application with several databases, `db:schema:verify:<name>` checks one of the others.
+Objects are matched by name, so their position in the file does not matter, and neither do the line breaks of Windows. Two orders count: that of MySQL and SQLite triggers on the same table, timing and event, because it is their firing order, and on MySQL and MariaDB which unique key stands in for the primary key of a table that has none. [Your own files](../features/multi-file-output.md#your-own-files) in a schema directory are not compared. It checks the primary database; in an application with several, each has a task of its own, `db:schema:verify:<name>`.
 
 ## GitHub Actions
 
@@ -73,25 +73,32 @@ jobs:
         run: bin/rails db:create db:schema:load db:abort_if_pending_migrations db:schema:verify
       - name: The migrations produce the committed dump
         run: |
-          bin/rails db:migrate:reset
+          bin/rails db:drop
+          rm -r db/structure.sql      # or db/schema
+          bin/rails db:create db:migrate
           git restore db/
           git clean -fd db/
           bin/rails db:schema:verify
 ```
 
-The two steps find different mistakes:
+Take the default image of PostgreSQL for tests, not the Alpine one: loading a schema takes about 2.5 to 3 times as long there. A real application's schema with 320 tables took 5.9 seconds instead of 2.1.
+
+The two steps find different mistakes. An empty cell means that the step can pass all the same:
 
 | Mistake | First step | Second step |
 |---|---|---|
-| The dump does not load | yes | - |
-| A migration was committed without its dump | yes | yes |
-| The dump was edited by hand and is no longer what the gem writes | yes | yes |
-| A merge lost a change, or brought a dropped table back | - | yes |
-| A migration was edited after it was dumped | - | yes |
+| The dump does not load | Found | |
+| A migration was committed without its dump | Found | Found |
+| The dump was edited by hand, and is not what the gem writes | Found | Found |
+| The dump was edited by hand, in the format of the gem | | Found |
+| A merge kept a migration's version but lost its change, put it into another table, or brought a dropped table back | | Found |
+| A migration was edited after it was dumped | | Found |
 
-- `git restore db/` is needed because `db:migrate:reset` writes a new dump over the committed one. Without it the check compares a file with itself. `git clean -fd db/` deletes the files a schema directory got in addition: when a merge lost the file of a table, the reset writes it again, and the check would find nothing missing.
-- Leave the second step out when old migrations no longer run from scratch, or were deleted.
-- Columns are compared in order. A dump made from a development database that ran two branches' migrations in another order than their versions differs from one made from scratch. The fix is the same: dump the database migrated from scratch.
+- `rm` is there because Rails 8 loads a dump into an empty database instead of running the migrations. (`db:migrate:reset` does without it, but leaves an empty database on SQLite.)
+- `git restore db/` brings the committed dump back, which `db:migrate` has written anew. Without it the check compares a file with itself.
+- `git clean -fd db/` deletes the files that a schema directory got in addition. When a merge lost the file of a table, `db:migrate` writes it again, and the check would find nothing missing.
+- Leave the second step out when old migrations no longer run from scratch, or were deleted. Then nothing in CI finds a merge that put a column into the wrong table or brought a dropped table back. Before such a pull request goes in, merge main into it locally and run `rails db:migrate`, also when git reports no conflict: it fails, or writes the right dump.
+- Columns are compared in order. A development database that ran two branches' migrations in another order than their versions gives another dump than one made from scratch. Commit the one made from scratch.
 
 In an application with a `config/ci.rb`, the first step fits there too:
 
@@ -111,7 +118,7 @@ RAILS_ENV=production rails db:schema:verify
 
 It only reads. Run it after `db:migrate` in a deploy, or on a schedule, to find an index or a column someone created by hand.
 
-In a scheduled run, exit 2 is not drift: usually the database did not answer. An unexpected error, such as a missing privilege, ends like any failing rake task, with a backtrace and exit 1. A run that found drift prints `does not match the database`.
+In a scheduled run, exit 2 is not drift: usually the database did not answer, or the account lacks a privilege. The reason is on standard error. Exit 1 is drift, unless the application itself does not start: then Rake ends with 1 before the task runs. Only a run that found drift prints `does not match the database`.
 
 ## Read the result in Ruby
 
@@ -138,8 +145,8 @@ changed table users
 
 | Label | Given to |
 |---|---|
-| `destructive` | A dropped table, sequence or column, except a generated column; `NOT NULL` added to an existing column; a column type known to hold less than the old one (a smaller integer, a shorter string, fewer digits, `timestamp` to `date`, ...); an enum value removed |
-| `security` | A row level security policy changed or dropped; row level security switched off or no longer forced |
+| `destructive` | A dropped table, sequence or column, except a generated column; `NOT NULL` added to an existing column; a column type known to hold less than the old one (a smaller integer, a shorter string, fewer digits, `timestamp` to `date`, ...), or changed between `uuid` and a number or date; a column that becomes a generated one; an enum value removed |
+| `security` | A row level security policy changed or dropped, or a new permissive one; row level security switched off or no longer forced |
 
 - The labels do not change the exit status.
 - No label means that nothing is known, not that the change is safe. A change to another kind of type, such as `text` to `integer`, has none, and no change of a column type on SQLite has. Dropped indexes, constraints, views and functions have none: the schema alone recreates them.

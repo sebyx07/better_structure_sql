@@ -56,6 +56,7 @@ module BetterStructureSql
               raise ActiveRecord::Rollback
             ensure
               @dumping = false
+              @sequence_rows = nil
             end
             result
           end

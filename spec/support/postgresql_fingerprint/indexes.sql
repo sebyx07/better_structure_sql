@@ -11,7 +11,10 @@ UNION ALL
 -- The expressions are marked as deparsed text (PostgresqlCatalog.fingerprint) by hand: pg_get_statisticsobjdef prints
 -- them without the parentheses stable_sql goes by
 SELECT 'statistics ' || s.stxname || ' on ' || s.stxrelid::regclass::text || ' kinds=' || s.stxkind::text
-       || ' columns=' || coalesce((SELECT string_agg(a.attname, ',' ORDER BY a.attnum)
+       -- The columns of an inheritance child can have moved, see base.sql
+       || ' columns=' || coalesce((SELECT string_agg(a.attname, ',' ORDER BY CASE WHEN EXISTS (
+                                     SELECT 1 FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+                                     WHERE i.inhrelid = s.stxrelid AND NOT c.relispartition) THEN a.attname END, a.attnum)
                                    FROM pg_attribute a WHERE a.attrelid = s.stxrelid AND a.attnum = ANY (s.stxkeys)), '')
        || ' expressions=' || coalesce(chr(1) || array_to_string(pg_get_statisticsobjdef_expressions(s.oid), '; ') || chr(2), '')
        || ' target=' || greatest(coalesce(s.stxstattarget, -1), -1)

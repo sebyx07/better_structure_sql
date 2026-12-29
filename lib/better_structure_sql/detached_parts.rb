@@ -1,16 +1,15 @@
 # frozen_string_literal: true
 
 module BetterStructureSql
-  # The column defaults and checks that are added to their tables later
+  # The column defaults, checks and exclusion constraints that are added to their tables later
   #
-  # CREATE TABLE cannot contain a default or check whose function needs the table itself
-  # ({CreationOrder#detached?}). This class takes them out of the tables and lists them for
-  # {Generators::TablePartGenerator}.
+  # CREATE TABLE cannot contain one whose function needs the table itself ({CreationOrder#detached?}).
+  # This class takes them out of the tables and lists them for {Generators::TablePartGenerator}.
   #
   # Setting the default of a table also sets that of its partitions and inheritance children.
   # So it waits until all of them exist, and those with another default get theirs back after it.
   #
-  # The defaults of a view have none of this: {.split_views}.
+  # Views and domains have none of this: {.split_views}, {.split_materialized_views}, {.split_domains}.
   class DetachedParts
     # A table or partition
     #
@@ -37,6 +36,47 @@ module BetterStructureSql
       [remaining, defaults]
     end
 
+    # @param views [Array<Hash>] Materialized views from introspection
+    # @param creation_order [CreationOrder]
+    # @return [Array(Array<Hash>, Array<Hash>, Array<Hash>, Array<Hash>)] The views without the indexes and statistics
+    #   whose function needs the view, then those indexes, those statistics, and the CLUSTER ON settings that name such an index
+    def self.split_materialized_views(views, creation_order)
+      indexes = []
+      statistics = []
+      settings = []
+      remaining = views.map do |view|
+        late_indexes, own_indexes = Array(view[:indexes]).partition { |index| creation_order.detached?(CreationOrder.view_index_key(index[:name])) }
+        late_statistics, own_statistics = Array(view[:statistics]).partition { |object| creation_order.detached?(CreationOrder.view_statistics_key(object[:name])) }
+        next view if late_indexes.empty? && late_statistics.empty?
+
+        indexes.concat(late_indexes)
+        statistics.concat(late_statistics)
+        late_cluster = late_indexes.pluck(:name).include?(view[:cluster_index])
+        settings << { table: view[:name], cluster_index: view[:cluster_index] } if late_cluster
+        view.merge(indexes: own_indexes, statistics: own_statistics, cluster_index: (view[:cluster_index] unless late_cluster))
+      end
+      [remaining, indexes, statistics, settings]
+    end
+
+    # @param domains [Array<Hash>] Domains from introspection
+    # @param creation_order [CreationOrder]
+    # @return [Array(Array<Hash>, Array<Hash>)] The domains without the defaults and checks that need the domain, and
+    #   those: domains that exist already (:exists), with the :default or one of the :constraints each
+    def self.split_domains(domains, creation_order)
+      parts = []
+      remaining = domains.map do |domain|
+        existing = { **domain.slice(:schema, :name, :type), exists: true, constraints: [] }
+        if creation_order.detached?(CreationOrder.domain_default_key(domain[:name]))
+          parts << existing.merge(default: domain[:default])
+          domain = domain.merge(default: nil)
+        end
+        detached, others = Array(domain[:constraints]).partition { |constraint| creation_order.detached?(CreationOrder.check_key(domain[:name], constraint[:name])) }
+        parts.concat(detached.map { |constraint| existing.merge(constraints: [constraint]) })
+        detached.any? ? domain.merge(constraints: others) : domain
+      end
+      [remaining, parts]
+    end
+
     # @param tables [Array<Hash>] Tables from introspection, inheritance parents before their children
     # @param creation_order [CreationOrder]
     def initialize(tables, creation_order)
@@ -61,7 +101,7 @@ module BetterStructureSql
     def parts
       columns = Hash.new { |hash, column| hash[column] = [] }
       @members.each { |member| column_names(member).each { |column| columns[column] << member if detached_default?(member.owner, column) } }
-      columns.flat_map { |column, members| defaults(column, members) } + checks
+      columns.flat_map { |column, members| defaults(column, members) } + constraints
     end
 
     private
@@ -72,8 +112,8 @@ module BetterStructureSql
 
     def detached_default?(owner, column) = @creation_order.detached?(CreationOrder.default_key(owner, column))
 
-    def detached_check?(owner, constraint)
-      constraint[:type] == :check && @creation_order.detached?(CreationOrder.check_key(owner, constraint[:name]))
+    def detached_constraint?(owner, constraint)
+      %i[check exclusion].include?(constraint[:type]) && @creation_order.detached?(CreationOrder.check_key(owner, constraint[:name]))
     end
 
     def without_parts(table, owner)
@@ -81,7 +121,7 @@ module BetterStructureSql
         columns: table[:columns].map { |column| detached_default?(owner, column[:name]) ? column.merge(default: nil) : column },
         column_settings: Array(table[:column_settings]).map { |setting| detached_default?(owner, setting[:column]) ? setting.except(:default) : setting },
         parent_settings: Array(table[:parent_settings]).reject { |parent| parent[:setting] == :default && detached_default?(parent[:name], parent[:column]) },
-        constraints: table[:constraints].reject { |constraint| detached_check?(owner, constraint) },
+        constraints: table[:constraints].reject { |constraint| detached_constraint?(owner, constraint) },
         partitions: Array(table[:partitions]).map { |partition| without_parts(partition, owner) }
       )
     end
@@ -108,10 +148,10 @@ module BetterStructureSql
       end
     end
 
-    # Partitions first: one cannot add a check that it already has from its parent
-    def checks
+    # Partitions first: one cannot add a constraint that it already has from its parent
+    def constraints
       @members.reverse.flat_map do |member|
-        member.table[:constraints].select { |constraint| detached_check?(member.owner, constraint) }.map do |constraint|
+        member.table[:constraints].select { |constraint| detached_constraint?(member.owner, constraint) }.map do |constraint|
           { key: CreationOrder.check_key(member.owner, constraint[:name]), needs: [], owner: member.owner, table: member.name,
             constraint: constraint[:name], definition: constraint[:definition] }
         end

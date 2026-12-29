@@ -20,4 +20,4 @@ How work is done here, and the check that enforces each rule. The rules themselv
 | The web UI escapes stored content and fails closed | request and controller specs (`spec/requests/`, `spec/controllers/`); the reviewer |
 | Quoted SQL, sorted introspection, adapter parity, no swallowed errors | the reviewer (`.dz/maintainer/reviewer.md`), agent `dump-reviewer` |
 | A release is a merged version bump, never a manual push or tag | `.github/workflows/release.yml`, `RELEASE.md` |
-| One concern per pull request; a body that claims only what the diff does; `CHANGELOG.md` for user-visible changes | the reviewer, `.github/PULL_REQUEST_TEMPLATE.md` |
+| One concern per pull request; a body that claims only what the diff does; an entry in `docs/changelog/unreleased.md` for user-visible changes | the reviewer, `.github/PULL_REQUEST_TEMPLATE.md` |

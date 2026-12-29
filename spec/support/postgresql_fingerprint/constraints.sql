@@ -1,3 +1,5 @@
+-- Foreign tables are not dumped, so what they inherit is not compared. Nor is the key PostgreSQL adds for a partition of a
+-- referenced table when that partition is in another schema.
 -- connoinherit is only compared for checks, the one kind that can be declared NO INHERIT here. For the key of a
 -- partition it says how the key came about, created by the key of the partitioned table or adopted from the
 -- partition, and nothing reads it: such a table cannot have children that inherit the key.
@@ -24,3 +26,5 @@ CROSS JOIN LATERAL (
          END AS inherited
 ) marked
 WHERE con.connamespace = 'public'::regnamespace AND con.contype <> 'n'
+  AND con.conrelid NOT IN (SELECT oid FROM pg_class WHERE relkind = 'f')
+  AND (parent.conrelid IS DISTINCT FROM con.conrelid OR con.confrelid IN (SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace))

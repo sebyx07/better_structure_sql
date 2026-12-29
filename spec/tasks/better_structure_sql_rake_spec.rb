@@ -327,15 +327,15 @@ RSpec.describe 'better_structure_sql rake tasks' do
     end
 
     it 'stores the dumped schema' do
-      write_schema('db/structure.sql', '-- schema')
+      write_schema('db/structure.sql', 'SELECT 1;')
 
       expect { invoke('db:schema:store') }
         .to output(/Stored schema version #\d+\n  Format: sql\n  Mode: single_file\n  Database: \S+\n  Size: 9 bytes\n/).to_stdout
     end
 
     it 'succeeds without storing an unchanged schema' do
-      write_schema('db/structure.sql', '-- schema')
-      version = store_version('-- schema')
+      write_schema('db/structure.sql', 'SELECT 1;')
+      version = store_version('SELECT 1;')
 
       expect { invoke('db:schema:store') }
         .to output(/No schema changes detected\n  Current schema matches version ##{version.id}\n.*Total versions: 1$/m).to_stdout
@@ -375,14 +375,36 @@ RSpec.describe 'better_structure_sql rake tasks' do
         .to output("No schema versions stored yet. Store one with: rails db:schema:store\n").to_stdout
     end
 
+    it 'says how to create the table that a version needs first' do
+      allow(BetterStructureSql::SchemaVersion).to receive(:table_exists?).and_return(false)
+
+      expect { invoke('db:schema:versions') }
+        .to output(/\ANo schema versions stored yet: this database has no table for schema versions\. Create it with:\n  rails generate better_structure_sql:migration\n  rails db:migrate\n\z/).to_stdout
+    end
+
     it 'prints JSON without the stored schema for FORMAT=json' do
       version = store_version('-- one')
       with_env('FORMAT' => 'json')
 
       expected = { id: version.id, format_type: 'sql', output_mode: 'single_file', file_count: nil, pg_version: '17.0',
                    content_hash: version.content_hash, created_at: version.reload.created_at.as_json, content_size: 6 }
-      json = satisfy { |text| JSON.parse(text) == [expected.stringify_keys] }
-      expect { invoke('db:schema:versions') }.to output(json).to_stdout
+      expect { invoke('db:schema:versions') }.to output("#{JSON.pretty_generate([expected])}\n").to_stdout
+    end
+
+    # Programs read them: from 1.0 on another key, or another order, is a breaking change
+    it 'has the same keys in the same order for FORMAT=json, whatever the version of Rails' do
+      store_version('-- one')
+      with_env('FORMAT' => 'json')
+      sorted = Module.new { def serializable_hash(...) = super.sort.to_h } # as another version of Rails has them
+      allow(BetterStructureSql::SchemaVersion).to(receive(:instantiate).and_wrap_original { |original, *arguments| original.call(*arguments).extend(sorted) })
+
+      expect { invoke('db:schema:versions') }.to output(satisfy { |json| JSON.parse(json).first.keys == %w[id format_type output_mode file_count pg_version content_hash created_at content_size] }).to_stdout
+    end
+
+    it 'says what a table of version 0.1.0 lacks' do
+      allow(BetterStructureSql::SchemaVersions).to receive(:table_exists?).and_raise(BetterStructureSql::SchemaVersionError, 'Table x has no column content_hash')
+
+      expect_failure(/\AError listing schema versions: Table x has no column content_hash/, 'db:schema:versions')
     end
 
     it 'prints an empty JSON array when there is no version' do
@@ -468,6 +490,13 @@ RSpec.describe 'better_structure_sql rake tasks' do
         expect_failure(/\AVersion #{id} not found\. .* rails db:schema:versions$/, 'db:schema:restore', id)
       end
       expect(ActiveRecord::Tasks::DatabaseTasks).not_to have_received(:purge)
+    end
+
+    it 'says how to create the table of the versions when there is none' do
+      allow(BetterStructureSql::SchemaVersion).to receive(:table_exists?).and_return(false)
+
+      expect_failure(/\AVersion 5 not found: this database has no table for schema versions\. Create it with:\n  rails generate better_structure_sql:migration\n  rails db:migrate$/,
+                     'db:schema:restore', '5')
     end
 
     it 'fails when the stored schema does not load' do

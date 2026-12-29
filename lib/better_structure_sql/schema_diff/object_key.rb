@@ -44,7 +44,8 @@ module BetterStructureSql
 
       CREATE = /
         \ACREATE\s+(?:OR\s+REPLACE\s+)?
-        (?:ALGORITHM\s*=\s*\w+\s+)?(?:DEFINER\s*=\s*#{ACCOUNT}\s+)?(?:SQL\s+SECURITY\s+\w+\s+)?
+        (?:ALGORITHM\s*=\s*\w+\s+)?(?:DEFINER\s*=\s*#{ACCOUNT}\s+)?(?:MATERIALIZED\s+(?=SQL\s|VIEW\s+`))?(?:SQL\s+SECURITY\s+\w+\s+)?
+        (?:JSON\s+RELATIONAL\s+DUALITY\s+(?=VIEW\b))?
         (?:(?:TEMP|TEMPORARY|UNLOGGED|VIRTUAL|UNIQUE|FULLTEXT|SPATIAL|VECTOR|CONSTRAINT|RECURSIVE|DEFAULT|AGGREGATE(?=\s+FUNCTION\s))\s+)*
         (?<type>#{OBJECT_TYPE})\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?<name>#{NAME})
       /xi
@@ -123,6 +124,13 @@ module BetterStructureSql
                        when PRAGMA then ['pragma', Regexp.last_match[:name]]
                        end
           type ? new(type, name) : new(UNKNOWN, one_line(sql))
+        end
+
+        # @param type [String] Object type
+        # @param name [String] The name itself, without quotes
+        # @return [ObjectKey] The one that {.of} gives for a statement which creates the object
+        def for_name(type, name)
+          new(type, readable(%("#{name.gsub('"', '""')}")))
         end
 
         # Takes a CREATE TRIGGER statement apart

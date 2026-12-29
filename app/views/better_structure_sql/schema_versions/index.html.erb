@@ -23,7 +23,7 @@
   <%= form_with url: compare_schema_versions_path, method: :get, local: true do %>
     <div class="toolbar">
       <h1>Schema versions</h1>
-      <span class="muted">Total: <%= number_with_delimiter(@total_count) %></span>
+      <span class="muted">Total: <%= delimited(@total_count) %></span>
       <% if comparable %>
         <button type="submit" class="button">Compare selected</button>
       <% end %>
@@ -46,7 +46,7 @@
             <th scope="col" class="number">Files</th>
             <th scope="col" class="number">Size</th>
             <th scope="col">Hash</th>
-            <th scope="col"><span class="visually-hidden">Download</span></th>
+            <th scope="col"><span class="visually-hidden">Links</span></th>
           </tr>
         </thead>
         <tbody>
@@ -68,10 +68,16 @@
               <td class="database"><%= version.pg_version %></td>
               <td><%= format_type_badge(version.format_type) %></td>
               <td><%= format_output_mode(version.output_mode) %></td>
-              <td class="number"><%= pluralize(version.file_count || 1, 'file') %></td>
+              <td class="number"><%= counted(version.file_count || 1, 'file') %></td>
               <td class="number"><%= version.formatted_size %></td>
               <td><code class="muted" title="<%= version.content_hash %>"><%= version.content_hash.first(8) %></code></td>
-              <td class="download"><a href="<%= download_schema_version_path(version) %>">Download<span class="visually-hidden"> version <%= version.id %></span></a></td>
+              <td class="links">
+                <%# The first version ever has nothing to be compared with %>
+                <% unless @page == @total_pages && version == @schema_versions.last %>
+                  <a href="<%= compare_schema_versions_path(to: version.id) %>">What changed<span class="visually-hidden"> in version <%= version.id %></span></a>
+                <% end %>
+                <a href="<%= download_schema_version_path(version) %>">Download<span class="visually-hidden"> version <%= version.id %></span></a>
+              </td>
             </tr>
           <% end %>
         </tbody>

@@ -12,6 +12,12 @@ module BetterStructureSql
           \ ON\ COMPLETION\ (?<dropped>NOT\ )?PRESERVE\ (?<status>ENABLE|DISABLE(?:\ ON\ \w+)?)
         /x
 
+        # AT or ENDS has passed: a condition on information_schema.EVENTS
+        IS_OVER = "COALESCE(COALESCE(EXECUTE_AT, ENDS) < CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', TIME_ZONE), 0)"
+
+        # The server drops the event, or would refuse to create it again
+        IS_FINISHED = "ON_COMPLETION = 'NOT PRESERVE' AND #{IS_OVER}".freeze
+
         # Fetch the scheduled events of the current database
         #
         # The dump describes what the server would create, not when it was asked to:
@@ -35,15 +41,16 @@ module BetterStructureSql
               COALESCE(ENDS IS NULL AND STARTS IN (
                 CONVERT_TZ(CREATED, @@time_zone, TIME_ZONE), CONVERT_TZ(LAST_ALTERED, @@time_zone, TIME_ZONE)
               ), 0) AS starts_when_created,
-              COALESCE(COALESCE(EXECUTE_AT, ENDS) < CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', TIME_ZONE), 0) AS is_over,
-              COLLATION_CONNECTION, SQL_MODE
+              #{IS_OVER} AS is_over,
+              EVENT_COMMENT, COLLATION_CONNECTION, SQL_MODE
             FROM information_schema.EVENTS
             WHERE EVENT_SCHEMA = DATABASE()
-            ORDER BY EVENT_NAME
           SQL
 
-          rows.filter_map do |name, time_zone, starts_when_created, over, *session|
-            statement = show_create(connection, "SHOW CREATE EVENT #{quote_identifier(name)}", 3).dup
+          rows.sort_by(&:first).filter_map do |name, time_zone, starts_when_created, over, *stored|
+            comment, *session = stored
+            statement = stored_statement(connection, "SHOW CREATE EVENT #{quote_identifier(name)}", 3, session.last)
+            statement = with_catalog_text(statement, name, comment, session.last)
             statement[EVENT_HEADER, :starts] = '' if starts_when_created == 1
             if over == 1
               next if statement[EVENT_HEADER, :dropped]

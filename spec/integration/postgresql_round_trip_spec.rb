@@ -149,24 +149,27 @@ RSpec.describe 'PostgreSQL dump round-trip' do
     end
   end
 
-  it 'reloads a multi-file dump in directory order and dumps it again identically' do
-    source = RoundTripSourceRecord.connection
-    config.output_path = File.join(temp_dir, 'schema')
-    config.max_lines_per_file = 20
+  BetterStructureSql::Configuration::FILE_LAYOUTS.each do |layout|
+    it "reloads a #{layout} multi-file dump in directory order and dumps it again identically" do
+      source = RoundTripSourceRecord.connection
+      config.output_path = File.join(temp_dir, 'schema')
+      config.file_layout = layout
+      config.max_lines_per_file = 20
 
-    dump(source)
-    first_dump = directory_bytes(config.output_path)
-    expect(first_dump).to have_key('_manifest.json')
+      dump(source)
+      first_dump = directory_bytes(config.output_path)
+      expect(first_dump).to have_key('_manifest.json')
 
-    with_target do
-      BetterStructureSql::SchemaLoader.new(config).load
-      config.output_path = File.join(temp_dir, 'reloaded')
-      target = ActiveRecord::Base.connection
-      dump(target)
+      with_target do
+        BetterStructureSql::SchemaLoader.new(config).load
+        config.output_path = File.join(temp_dir, 'reloaded')
+        target = ActiveRecord::Base.connection
+        dump(target)
 
-      expect(directory_bytes(config.output_path)).to eq(first_dump)
-      expect_emitted_array_checks(first_dump.values_at(*first_dump.keys.grep(%r{\A05_tables/})).join("\n"))
-      expect_matching_catalogs(source, target)
+        expect(directory_bytes(config.output_path)).to eq(first_dump)
+        expect_emitted_array_checks(first_dump.values_at(*first_dump.keys.grep(%r{\A05_tables/})).join("\n"))
+        expect_matching_catalogs(source, target)
+      end
     end
   end
 

@@ -11,11 +11,12 @@ gemspec
 #   DB_ADAPTER     "mysql2" adds the MySQL driver (pg and sqlite3 are always bundled)
 rails_version = ENV.fetch('RAILS_VERSION', nil)
 case rails_version
-when nil then nil
+when nil then gem 'rails'
 when 'edge' then gem 'rails', github: 'rails/rails', branch: 'main'
 else gem 'rails', "~> #{rails_version}.0"
 end
 gem 'mysql2', '>= 0.5' if ENV['DB_ADAPTER'] == 'mysql2'
+gem 'pg', '>= 1.1'
 # ActiveSupport < 8.1 passes quirks_mode to JSON.generate, which json 3 rejects
 # (ArgumentError from every #to_json), and does not cap json itself.
 gem 'json', '< 3' if rails_version && rails_version != 'edge' && Gem::Version.new(rails_version) < Gem::Version.new('8.1')

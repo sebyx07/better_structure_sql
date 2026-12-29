@@ -80,7 +80,7 @@ class DumpBenchmark
     @clock.watch(adapter.class, *adapter.public_methods.grep(/\Afetch_/))
     @clock.watch(BetterStructureSql::SectionBuilder, :build, phase: :generate)
     @clock.watch(BetterStructureSql::Section, :to_sql, phase: :render)
-    @clock.watch(BetterStructureSql::FileWriter, :write_single_file, :write_multi_file, :write_manifest, phase: :write)
+    @clock.watch(BetterStructureSql::FileWriter, :write_single_file, :write_multi_file, phase: :write)
   end
 
   def adapter = BetterStructureSql::Adapters::Registry.adapter_for(connection)

@@ -37,6 +37,11 @@ CREATE TABLE tables_v18_parts_named (id integer CONSTRAINT tables_v18_own_id NOT
 ALTER TABLE tables_v18_parts ATTACH PARTITION tables_v18_parts_named FOR VALUES IN ('named');
 ALTER TABLE tables_v18_parts ADD CONSTRAINT tables_v18_parts_late NOT NULL late NOT VALID;
 
+-- A table became the first partition of its successor. PARTITION OF would give the constraint of its key column a new name
+CREATE TABLE tables_v18_first (id bigint NOT NULL, kind text, PRIMARY KEY (id));
+CREATE TABLE tables_v18_successor (LIKE tables_v18_first) PARTITION BY LIST (kind);
+ALTER TABLE tables_v18_successor ATTACH PARTITION tables_v18_first FOR VALUES IN ('first');
+
 -- A parent and a partition whose generated names are shortened to the same text
 CREATE TABLE tables_v18_parts_of_a_table_with_a_really_long_name_1 (first_column integer NOT NULL, second_column integer) PARTITION BY LIST (second_column);
 CREATE TABLE tables_v18_parts_of_a_table_with_a_really_long_name_2
@@ -51,3 +56,15 @@ CREATE TABLE tables_v18_temporal (
   CONSTRAINT tables_v18_temporal_pkey PRIMARY KEY (id, valid_at WITHOUT OVERLAPS),
   CONSTRAINT tables_v18_temporal_slot UNIQUE (slot, valid_at WITHOUT OVERLAPS)
 );
+
+-- Keys, whose NOT NULL is a constraint: a serial has one with the generated name, which children inherit
+CREATE TABLE serial_v18_named (id bigserial CONSTRAINT "serial_v18 Named" NOT NULL PRIMARY KEY);
+CREATE TABLE serial_v18_before_rename (id bigserial);
+ALTER TABLE serial_v18_before_rename RENAME TO serial_v18_renamed;
+ALTER SEQUENCE serial_v18_before_rename_id_seq RENAME TO serial_v18_renamed_id_seq;
+CREATE TABLE serial_v18_no_inherit (id bigint NOT NULL NO INHERIT);
+CREATE SEQUENCE serial_v18_no_inherit_id_seq OWNED BY serial_v18_no_inherit.id;
+ALTER TABLE serial_v18_no_inherit ALTER id SET DEFAULT nextval('serial_v18_no_inherit_id_seq');
+CREATE TABLE serial_v18_not_valid (id bigserial);
+ALTER TABLE serial_v18_not_valid ALTER id DROP NOT NULL;
+ALTER TABLE serial_v18_not_valid ADD CONSTRAINT serial_v18_pending NOT NULL id NOT VALID;

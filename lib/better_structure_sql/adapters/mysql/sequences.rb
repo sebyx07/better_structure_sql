@@ -23,10 +23,9 @@ module BetterStructureSql
             FROM information_schema.TABLES
             WHERE TABLE_SCHEMA = DATABASE()
               AND TABLE_TYPE = 'SEQUENCE'
-            ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
           SQL
 
-          names.map { |name| { schema: 'public', name:, sql: show_create(connection, "SHOW CREATE SEQUENCE #{quote_identifier(name)}", 1) } }
+          names.sort.map { |name| { schema: 'public', name:, sql: show_create(connection, "SHOW CREATE SEQUENCE #{quote_identifier(name)}", 1) } }
         end
       end
     end
