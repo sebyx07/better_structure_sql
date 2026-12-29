@@ -5,6 +5,7 @@ One page per version, newest first. What an update does to your repository, step
 | Version | Date | In short |
 |---|---|---|
 | [Unreleased](docs/changelog/unreleased.md) | | Merged, not published yet |
+| [1.0.0](docs/changelog/1.0.0.md) | 2026-12-29 | **Breaking.** `bigserial` keys, MySQL keys inside `CREATE TABLE`, safer loads and restores, no dependency on `rails` and `pg`, and a promise of what a version number covers |
 | [1.0.0.rc1](docs/changelog/1.0.0.rc1.md) | 2026-12-29 | **Breaking.** Release candidate of 1.0.0: `bigserial` keys, MySQL keys inside `CREATE TABLE`, safer loads and restores, no dependency on `rails` and `pg` |
 | [0.4.0](docs/changelog/0.4.0.md) | 2026-12-23 | **Breaking.** Complete dumps for all databases, strict loading, `verify`, `doctor`, `diff`, `history` and `map`, a git merge driver, one file per object, new web UI |
 | [0.3.1](docs/changelog/0.3.1.md) | 2026-12-21 | PostgreSQL: trigger firing modes, stable `CHECK` constraints with `IN` lists |
