@@ -423,6 +423,7 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
           expect(error.message).not_to include('was dropped before that')
         }
       expect(connection.current_database).to eq(application.database)
+      expect(BetterStructureSql::SchemaVersion.exists?(version.id)).to be true
     ensure
       connection.execute("ALTER DATABASE #{template} IS_TEMPLATE false")
     end
