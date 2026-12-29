@@ -116,7 +116,7 @@ module BetterStructureSql
         @dialect = dialect
         @directory = path[%r{(\d\d_\w+)/[^/]+\z}, 1]
         @problem = if File.extname(path) != '.sql' then "a #{File.extname(path)} file, which is not part of a dump"
-                   elsif Markers.left_in?(@sql) then 'it still has the markers of an earlier conflict'
+                   elsif Markers.left_in?(@sql, dialect:) then 'it still has the markers of an earlier conflict'
                    end
         @entries = @problem ? [] : read
       end

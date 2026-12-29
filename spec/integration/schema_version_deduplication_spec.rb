@@ -729,6 +729,16 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       end
     end
 
+    it 'is stored when a string, a comment or a function has a line that looks like a marker of a merge' do
+      mail = "CREATE TABLE cars (id bigint);\nCREATE FUNCTION f() RETURNS text LANGUAGE sql AS $$ SELECT '\n>>>>>>> forwarded message\n' $$;\n" \
+             "COMMENT ON TABLE cars IS 'see\n<<<<<<< HEAD\nabove';\n"
+      File.write(output_path, mail)
+      expect(BetterStructureSql::SchemaVersions.store_current(connection)).to be_stored
+
+      File.write(output_path, mail.sub('forwarded message', "a\n<<<<<<< b\n=======\n>>>>>>> c"))
+      expect { BetterStructureSql::SchemaVersions.store_current(connection) }.to raise_error(BetterStructureSql::SchemaVersionError, /markers of a merge conflict/)
+    end
+
     it 'is not stored when it is Ruby that does not parse' do
       config.output_path = File.join(temp_dir, 'schema.rb')
       File.write(config.output_path, "ActiveRecord::Schema.define do\n")

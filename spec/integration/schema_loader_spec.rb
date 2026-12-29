@@ -204,6 +204,15 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       expect(load_error(write('structure.sql', "CREATE TABLE IF NOT EXISTS users (id int);\nCREATE TABLE IF NOT EXISTS posts (id int);\n"))&.message).to include('already: users, posts. ')
     end
 
+    it 'leaves a file alone that makes room for its tables itself, by name' do
+      connection.execute('CREATE SEQUENCE a; CREATE TABLE b (old int); CREATE TABLE c (old int)')
+
+      loader.load(write('structure.sql', "DROP SEQUENCE a;\nCREATE TABLE IF NOT EXISTS a (x int);\nALTER TABLE b RENAME TO old_b;\nCREATE TABLE IF NOT EXISTS b (x int);\n"))
+      expect(tables).to eq(%w[a b c old_b])
+
+      expect(load_error(write('structure.sql', "DROP TABLE IF EXISTS d;\nCREATE TABLE IF NOT EXISTS c (x int);\n"))&.message).to include('already: c. ')
+    end
+
     it 'loads tables whose names only look like existing ones, and those Rails creates before a load' do
       connection.execute('CREATE TABLE users (id int); CREATE TABLE schema_migrations (version text); CREATE SCHEMA audit')
       file = write('structure.sql', <<~SQL)
@@ -488,7 +497,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     it 'refuses a file with the line ends of old Macs, which a comment hides up to the next line feed' do
       file = write('structure.sql', "-- Tables\rCREATE TABLE a (id int);\r")
 
-      expect(load_error(file)&.message).to include('structure.sql:1: a comment ')
+      expect(load_error(file)&.message).to match(/structure\.sql:2: .*carriage return.*CREATE TABLE a/m)
       expect(connection.tables).to eq([])
     end
 
@@ -585,6 +594,13 @@ RSpec.describe BetterStructureSql::SchemaLoader do
           expect(message).not_to match(/table `IF`|No such column/)
         end
       end
+    end
+
+    it 'names such a key also when the checks are off for the connection, and the file does not say so' do
+      connection.execute('SET foreign_key_checks = 0')
+      schema = write('structure.sql', "CREATE TABLE a (id int PRIMARY KEY, c_id int, CONSTRAINT to_c FOREIGN KEY (c_id) REFERENCES c (id));\n")
+
+      expect { loader.load(schema) }.to output(/do not exist: a\.to_c to c \(/).to_stderr
     end
 
     it 'names the database of a missing table that belongs to another one' do
@@ -903,16 +919,18 @@ RSpec.describe BetterStructureSql::SchemaLoader do
 
     it 'refuses a file with the line ends of old Macs, which a comment hides up to the next line feed' do
       {
-        "-- Tables\rCREATE TABLE a (id int);\r" => 1, "CREATE TABLE a (id int);\r-- More\rCREATE TABLE b (id int);" => 1,
-        "CREATE TABLE a (id int);\n/* two\nlines */\n\n-- More\rCREATE TABLE b (id int);\nCREATE TABLE c (id int);\n" => 5
-      }.each do |sql, line|
-        expect(load_error(write('structure.sql', sql))&.message).to include("structure.sql:#{line}: a comment ")
+        "-- Tables\rCREATE TABLE a (id int);\r" => '2: .*CREATE TABLE a', "CREATE TABLE a (id int);\r-- More\rCREATE TABLE b (id int);" => '3: .*CREATE TABLE b',
+        "CREATE TABLE a (x int) -- first\r;\rCREATE TABLE b (x int);\r" => '1: .*CREATE TABLE a',
+        "CREATE TABLE a (id int);\n/* two\nlines */\n\n-- More\rCREATE TABLE b (id int);\nCREATE TABLE c (id int);\n" => '6: .*CREATE TABLE b'
+      }.each do |sql, place|
+        expect(load_error(write('structure.sql', sql))&.message).to match(/structure\.sql:#{place}/m)
       end
       expect(objects).to eq([])
 
       loader.load(write('structure.sql', "CREATE TABLE a (id int);\rCREATE TABLE b (id int);\r-- end\r"))
       loader.load(write('structure.sql', "-- Windows\r\nCREATE TABLE c (id int);\r\n/* -- a\rb */\r\r\n-- end\r\r\n"))
-      expect(objects).to eq(%w[a b c])
+      loader.load(write('structure.sql', "-- a title\rwith a stray one\nCREATE TABLE d (id text DEFAULT 'x\r;');\n"))
+      expect(objects).to eq(%w[a b c d])
     end
 
     it 'refuses a statement with a NUL character: SQLite would execute the part before it' do

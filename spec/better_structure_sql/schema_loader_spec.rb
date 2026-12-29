@@ -79,7 +79,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       let(:loaded) { executed.drop(4) }
 
       before do
-        adapter = double('adapter', load_sql_mode: 'STRICT_TRANS_TABLES')
+        adapter = double('adapter', load_sql_mode: 'STRICT_TRANS_TABLES', mariadb?: false)
         allow(BetterStructureSql::Adapters::Registry).to receive(:adapter_for).with(connection, adapter_override: :mysql).and_return(adapter)
         allow(connection).to receive(:select_rows).with(/\ASELECT @@SESSION.character_set_client/).and_return([character_sets])
         # A server that does not know restrict_fk_on_non_standard_key
@@ -358,7 +358,59 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       write('05_tables/a.sql', "-- Tables\rCREATE TABLE a (id int);\r")
 
       expect(described_class.check(schema_dir, dialect: :postgresql)).to eq(1)
-      %i[mysql sqlite].each { |dialect| expect(refusal(schema_dir, dialect)).to include('05_tables/a.sql:1: a comment ') }
+      %i[mysql sqlite].each { |dialect| expect(refusal(schema_dir, dialect)).to match(%r{05_tables/a\.sql:2: .*carriage return.*CREATE TABLE a \(id int\);}m) }
+    end
+
+    it 'refuses a table that the files create twice, which the server would skip the second time without a word' do
+      write('05_tables/000001.sql', "-- Tables\nCREATE TABLE IF NOT EXISTS \"users\" (\n  \"id\" int\n);\n")
+      write('05_tables/000002.sql', "CREATE TABLE IF NOT EXISTS \"posts\" (\"id\" int);\n\nCREATE TABLE IF NOT EXISTS \"users\" (\n  \"id\" int,\n  \"email\" text\n);\n")
+
+      dialects.each do |dialect|
+        expect(refusal(schema_dir, dialect)).to match(%r{\A\S+/05_tables/000002\.sql:3: the table users is created here and in \S+/05_tables/000001\.sql:2, })
+      end
+    end
+
+    it 'takes a table for the same however it is written' do
+      [
+        "CREATE TABLE IF NOT EXISTS a (\n  x int\n);", 'CREATE TABLE IF NOT EXISTS a (x int /* the x */);', "create table if not exists a (x INT) -- a\n;", 'CREATE TABLE IF NOT EXISTS "a" ("x" int);'
+      ].each do |other|
+        write('structure.sql', "CREATE TABLE a (x int);\n#{other}\n")
+        dialects.each { |dialect| expect([other, refusal(schema_dir.join('structure.sql'), dialect)]).to eq([other, nil]) }
+      end
+    end
+
+    it 'leaves files alone that move or drop something: only the server knows then what a name means' do
+      [
+        "SET SCHEMA 'two';", "SELECT pg_catalog.set_config('search_path', 'two', false);", 'SET LOCAL search_path TO two;', 'RESET search_path;', 'DROP SCHEMA one CASCADE;', 'ALTER TABLE a SET SCHEMA two;',
+        'DO $$ BEGIN DROP TABLE a; END $$;', 'CALL drop_all();', 'USE `two`;', 'RENAME TABLE a TO b;'
+      ].each do |between|
+        write('structure.sql', "CREATE TABLE a (x int);\n#{between}\nCREATE TABLE IF NOT EXISTS a (x int, y int);\n")
+        dialects.each { |dialect| expect([between, refusal(schema_dir.join('structure.sql'), dialect)]).to eq([between, nil]) }
+      end
+    end
+
+    it 'takes a conditional comment for what it is: a statement of MySQL, and nothing for the others' do
+      write('structure.sql', "CREATE TABLE a (x int);\n/*!40000 DROP TABLE IF EXISTS a */;\nCREATE TABLE IF NOT EXISTS a (x int, y int);\n")
+      expect(dialects.select { |dialect| refusal(schema_dir.join('structure.sql'), dialect) }).to match_array(%i[postgresql sqlite])
+
+      write('structure.sql', "CREATE TABLE a (x int);\nCREATE TABLE IF NOT EXISTS a (x int) /*!50100 PARTITION BY HASH (x) */;\n")
+      expect(refusal(schema_dir.join('structure.sql'), :mysql)).to include('is created here and in')
+    end
+
+    it 'takes the same name for two tables where it is, and one where the files say so' do
+      {
+        "CREATE TABLE IF NOT EXISTS a (x int);\nCREATE TABLE IF NOT EXISTS a (x int);" => [], # as it is, nothing gets lost
+        "CREATE TABLE a (x int);\nDROP TABLE IF EXISTS b, a;\nCREATE TABLE IF NOT EXISTS a (y int);" => [], "CREATE TABLE a (x int);\nALTER TABLE a RENAME TO b;\nCREATE TABLE IF NOT EXISTS a (y int);" => [],
+        "CREATE TABLE a (x int);\nALTER TABLE a ADD y int;\nCREATE TABLE IF NOT EXISTS a (y int);" => dialects,
+        "CREATE TABLE audit.a (x int);\nCREATE TABLE IF NOT EXISTS a (y int);" => [], "CREATE TEMP TABLE a (x int);\nCREATE TABLE IF NOT EXISTS a (y int);" => [],
+        "CREATE TABLE a (x int);\nCREATE TABLE a (y int);" => [], # the server says so itself
+        "SET search_path TO one;\nCREATE TABLE a (x int);\nSET search_path TO two;\nCREATE TABLE IF NOT EXISTS a (y int);" => [],
+        'CREATE TABLE "A" (x int); CREATE TABLE IF NOT EXISTS a (y int);' => [:sqlite], 'CREATE TABLE A (x int); CREATE TABLE IF NOT EXISTS a (y int);' => %i[postgresql sqlite]
+      }.each do |sql, refused|
+        write('05_tables/a.sql', sql)
+
+        expect([sql, dialects.select { |dialect| refusal(schema_dir, dialect)&.include?('is created here and in') }]).to eq([sql, refused])
+      end
     end
   end
 

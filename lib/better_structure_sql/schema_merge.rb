@@ -96,7 +96,7 @@ module BetterStructureSql
 
     # In a directory the driver sees one file at a time, and only those that both sides changed. A dropped table comes
     # back when the other side moved it to the next file, and a new index stays when its column is gone. Nothing shows
-    # that but this list, which is in conflict without a driver as well
+    # that but this list, which is usually in conflict without a driver as well
     def directory_migrations
       return unless @path.match?(DIRECTORY_MIGRATIONS)
 

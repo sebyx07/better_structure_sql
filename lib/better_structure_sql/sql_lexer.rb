@@ -188,6 +188,16 @@ module BetterStructureSql
       end
     end
 
+    # @return [Array<Range>] Where strings, quoted names (but the one of a MySQL routine), comments and dollar-quoted
+    #   bodies stand, in bytes
+    def quoted
+      @quoted = []
+      fragments
+      @quoted
+    ensure
+      @quoted = nil
+    end
+
     private
 
     # Runs the block and counts the lines it moved past
@@ -211,7 +221,7 @@ module BetterStructureSql
 
     # Moves right after the next token that needs a closer look
     def skip_plain_text
-      @scanner.skip(PLAIN_TEXT.fetch(@dialect))
+      @scanner.skip(PLAIN_TEXT.fetch(@dialect)) unless @quoted
       skip_to(@tokens)
     end
 
@@ -302,6 +312,7 @@ module BetterStructureSql
 
     # @return [Boolean] Whether it ends before the text does
     def skip_quoted(opener)
+      start = @scanner.pos - opener.bytesize
       closed =
         case opener
         when "'", '"' then skip_string(opener)
@@ -312,6 +323,7 @@ module BetterStructureSql
         else skip_dollar_quoted(opener)
         end
       @unclosed = opener unless closed
+      @quoted&.push(start...@scanner.pos)
       !closed.nil?
     end
 
@@ -422,14 +434,15 @@ module BetterStructureSql
     end
 
     # A word that may also be a name or a part of an expression counts where a statement starts, which no name or
-    # expression does. An expression has a CASE with WHEN, THEN, ELSE and END as well: a value follows them, not a statement
+    # expression does. An expression has a CASE with WHEN, THEN, ELSE and END as well: a value follows them, not a
+    # statement. Its place in @blocks is the depth of parentheses it stands in: in deeper ones its END cannot be
     def skip_body_keyword(keyword, position)
       starts_statement = position == @statement_start
 
       case keyword
       when /\ABEGIN/ then open_block if @dialect == :mysql ? starts_statement : @blocks.empty? && @parentheses.zero?
-      when /\AEND/ then @blocks.pop if starts_statement || @blocks.last == :case_expression || keyword.end_with?('REPEAT')
-      when 'CASE' then @blocks << (starts_statement ? :case_statement : :case_expression)
+      when /\AEND/ then @blocks.pop if starts_statement || @blocks.last == @parentheses || keyword.end_with?('REPEAT')
+      when 'CASE' then @blocks << (starts_statement ? :case_statement : @parentheses)
       when 'WHEN' then skip_when(starts_statement)
       when 'ELSEIF' then @blocks << :condition
       when 'THEN' then skip_then

@@ -209,6 +209,14 @@ RSpec.describe BetterStructureSql::SqlLexer do
     expect_whole(:postgresql, "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT #{case_expression} FROM a; SELECT 2; END;")
   end
 
+  it 'tells where strings, quoted names, comments and dollar-quoted bodies stand' do
+    quoted = ->(sql, dialect) { described_class.new(sql, dialect:).quoted.map { |range| sql.b[range].force_encoding('UTF-8') } }
+
+    expect(quoted.call(%(SELECT 'é;', "b", 1 -- c\n, E'\\'' /* d */;\n/* e */ DO $x$ 'f' $x$;), :postgresql)).to eq(["'é;'", '"b"', '-- c', "'\\''", '/* d */', '/* e */', "$x$ 'f' $x$"])
+    expect(quoted.call("CREATE PROCEDURE p() BEGIN SELECT 'a', `p` # b\n; END; SELECT 'cut", :mysql)).to eq(["'a'", '`p`', '# b', "'cut"])
+    expect(quoted.call('SELECT [a], 1', :sqlite)).to eq(['[a]'])
+  end
+
   it 'tells which quote of one dialect only is left open' do
     texts = { postgresql: ['SELECT $a$ $$ $b$', 'SELECT /* a /* b */ c'], mysql: ['SELECT `a', '/*!50003 SELECT 1', "/*!50003 SELECT '*/"], sqlite: ['SELECT [a', 'SELECT `a``'] }
     unclosed = texts.to_h { |dialect, sqls| [dialect, sqls.map { |sql| described_class.new(sql, dialect:).tap(&:statements).unclosed }] }
@@ -368,6 +376,7 @@ RSpec.describe BetterStructureSql::SqlLexer do
         'CREATE PROCEDURE p() BEGIN SELECT CASE WHEN end THEN end ELSE end END FROM shifts; SELECT 1; END;',
         'CREATE PROCEDURE p() BEGIN SELECT handler, begin FROM shifts; SELECT 1; END;',
         'CREATE PROCEDURE p(end int) CASE (SELECT CASE 1 WHEN 1 THEN end WHEN 3 THEN 2 END) WHEN 1 THEN BEGIN SELECT 1; END; END CASE;',
+        'CREATE PROCEDURE p(a int) CASE CASE a WHEN 1 THEN (SELECT 1 AS end LIMIT 1) WHEN (SELECT 2 end) THEN 3 END WHEN 1 THEN BEGIN SELECT 1; END; END CASE;',
         'CREATE PROCEDURE p(end int) CASE CASE 1 WHEN end - end THEN 1 + end WHEN 3 THEN 2 ELSE end END WHEN 1 THEN BEGIN SELECT 1; END; END CASE;',
         "CREATE PROCEDURE p(a int) CASE CASE a WHEN 1 THEN 2 /* > */ END WHEN 1 THEN BEGIN SELECT 1; -- >\nEND; END CASE;"
       )
