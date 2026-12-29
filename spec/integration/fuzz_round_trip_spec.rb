@@ -52,6 +52,28 @@ RSpec.describe 'Round trip of fuzzed schemas' do
 
     it('loads every dump into the same schema') { expect_round_trips(@databases) }
 
+    it 'resets both databases independently, including after a previous reset' do
+      2.times do
+        @databases.reset
+        source = @databases.connection(:source)
+        target = @databases.connection(:target)
+        expect(source.tables).to be_empty
+        expect(target.tables).to be_empty
+        source.execute('CREATE TABLE source_only (id INTEGER)')
+        expect(target.tables).to be_empty
+        target.execute('CREATE TABLE target_only (id INTEGER)')
+        expect(source.tables).to eq(['source_only'])
+      end
+    end
+
+    it 'round trips seed 509463 repeatedly from empty databases' do
+      runner = SchemaFuzzer::Runner.new(@databases)
+      2.times do
+        result = runner.run(509_463, shrink: false)
+        expect(result.failure).to be_nil, result.failure&.difference
+      end
+    end
+
     it 'builds the same schema from the same seed' do
       first, second = Array.new(2) do
         @databases.reset

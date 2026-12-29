@@ -281,15 +281,19 @@ RSpec.describe 'db:schema:restore into the database that stores the version' do
     it 'does so when the purge fails, which Rails runs from a maintenance database' do
       version = dump_and_store('db/structure.sql')
       application = connection_db_config
+      role = "bss_restore_#{SecureRandom.hex(4)}"
+      connection.execute("CREATE ROLE #{role} LOGIN CREATEDB PASSWORD 'secret'")
       connection.create_database(other_db_config.database)
-      settings = application.configuration_hash
-      user = PG.connect(**settings.slice(:host, :port, :password), user: settings[:username], dbname: other_db_config.database)
+      settings = other_db_config.configuration_hash.merge(username: role, password: 'secret')
+      db_config = ActiveRecord::DatabaseConfigurations::HashConfig.new('test', 'other', settings)
 
-      expect { BetterStructureSql::SchemaVersions.restore(version, db_config: other_db_config) }
-        .to raise_error(ActiveRecord::StatementInvalid, /being accessed by other users/)
+      expect { BetterStructureSql::SchemaVersions.restore(version, db_config:) }
+        .to raise_error(ActiveRecord::StatementInvalid, /must be owner of database/)
       expect(connection.current_database).to eq(application.database)
+      expect(BetterStructureSql::SchemaVersion.exists?(version.id)).to be true
     ensure
-      user&.close
+      connection.drop_database(other_db_config.database)
+      connection.execute("DROP ROLE IF EXISTS #{role}") if role
     end
   end
 

@@ -381,7 +381,8 @@ RSpec.describe 'better_structure_sql rake tasks' do
 
       expected = { id: version.id, format_type: 'sql', output_mode: 'single_file', file_count: nil, pg_version: '17.0',
                    content_hash: version.content_hash, created_at: version.reload.created_at.as_json, content_size: 6 }
-      expect { invoke('db:schema:versions') }.to output("#{JSON.pretty_generate([expected])}\n").to_stdout
+      json = satisfy { |text| JSON.parse(text) == [expected.stringify_keys] }
+      expect { invoke('db:schema:versions') }.to output(json).to_stdout
     end
 
     it 'prints an empty JSON array when there is no version' do
