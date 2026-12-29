@@ -27,6 +27,7 @@ RSpec.describe 'PostgreSQL dump next to objects it does not contain' do
   after do
     # Seconds for 1,600 temporary relations. DROP DATABASE waits only five for a session that removes them while it ends
     connection.execute('DISCARD TEMP')
+  ensure
     BystanderRecord.remove_connection
     PreparedDatabase.drop(@base_config, @database)
   end
