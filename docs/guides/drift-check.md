@@ -91,13 +91,13 @@ The two steps find different mistakes. An empty cell means that the step can pas
 | A migration was committed without its dump | Found | Found |
 | The dump was edited by hand, and is not what the gem writes | Found | Found |
 | The dump was edited by hand, in the format of the gem | | Found |
-| A merge kept a migration's version but lost its change, or brought a dropped table back | | Found |
+| A merge kept a migration's version but lost its change, put it into another table, or brought a dropped table back | | Found |
 | A migration was edited after it was dumped | | Found |
 
 - `rm` is there because Rails 8 loads a dump into an empty database instead of running the migrations. (`db:migrate:reset` does without it, but leaves an empty database on SQLite.)
 - `git restore db/` brings the committed dump back, which `db:migrate` has written anew. Without it the check compares a file with itself.
 - `git clean -fd db/` deletes the files that a schema directory got in addition. When a merge lost the file of a table, `db:migrate` writes it again, and the check would find nothing missing.
-- Leave the second step out when old migrations no longer run from scratch, or were deleted.
+- Leave the second step out when old migrations no longer run from scratch, or were deleted. Then nothing in CI finds a merge that put a column into the wrong table or brought a dropped table back. Before such a pull request goes in, merge main into it locally and run `rails db:migrate`, also when git reports no conflict: it fails, or writes the right dump.
 - Columns are compared in order. A development database that ran two branches' migrations in another order than their versions gives another dump than one made from scratch. Commit the one made from scratch.
 
 In an application with a `config/ci.rb`, the first step fits there too:

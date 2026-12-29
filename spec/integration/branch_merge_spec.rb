@@ -3,7 +3,7 @@
 require 'rails_helper'
 require 'open3'
 
-# Why schema_migrations is sorted by time: two branches with a migration each always conflict there. In these merges
+# Why schema_migrations is sorted by time: two branches with a migration each usually conflict there. In these merges
 # that is all git reports, and the tables it merged are not those of a database that ran both migrations.
 RSpec.describe 'Merging the dumps of two branches with git' do
   let(:connection) { ActiveRecord::Base.connection }

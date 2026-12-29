@@ -1,10 +1,10 @@
 # Large schemas and merge conflicts
 
-Two branches that each have a migration conflict in the dump. That is so with Rails' own `structure.sql`, and it is so here, in every layout. This page says what the conflict is for, how to resolve it, and how to have a single file merged for you. The last part is about large schemas: [one file per object](#one-file-per-object).
+Two branches that each have a migration usually conflict in the dump. That is so with Rails' own `structure.sql`, and it is so here, in every layout. This page says what the conflict is for, how to resolve it, and how to have a single file merged for you. The last part is about large schemas: [one file per object](#one-file-per-object).
 
 ## What the conflict is for
 
-Every migration adds its version at the end of the list in `schema_migrations`, so two branches always meet there, and git stops. That is wanted. Git merges lines, not tables, and it can merge the rest of a dump wrongly without a word:
+Every migration adds its version at the end of the list in `schema_migrations`, so two branches usually meet there, and git stops. That is wanted. Git merges lines, not tables, and it can merge the rest of a dump wrongly without a word:
 
 | Layout | One branch | The other branch | After a merge without a conflict |
 |---|---|---|---|
@@ -12,7 +12,9 @@ Every migration adds its version at the end of the list in `schema_migrations`, 
 | `:per_object` | Drops `carts` and creates the similar table `coupons` | Adds a column to `carts` | The column is in `coupons`: git takes the new file for the renamed one |
 | `:chunked` | Drops a table | Adds columns to a table before it, which moves the dropped one into the next file | The dropped table is back |
 
-Such merges are rare. The conflict in the version list makes you look at each one.
+Such merges are rare, and the conflict in the version list usually makes you look at them.
+
+It can be missing when a branch has merged main and lives on. Its version then stands in the middle of the list, main adds the next one at the end, and git merges both without a word, in every layout. What finds a wrong merge then is [the check in CI](#let-ci-check-the-result).
 
 ## Resolve it
 
@@ -82,7 +84,7 @@ When the driver cannot tell the statements of a file apart, the conflict goes fr
 
 ### In a schema directory
 
-Git calls the driver for one file at a time, and only for files that both branches changed. It cannot see there what the table above shows, so it leaves the version list in conflict on purpose: [resolve it](#resolve-it) as without the driver. It only saves you the conflicts in the other files, such as two new columns of one table:
+Git calls the driver for one file at a time, and only for files that both branches changed. It cannot see there what the table above shows, so it leaves the version list in conflict on purpose whenever both branches ran migrations, also where git alone would merge the list: [resolve it](#resolve-it) as without the driver. It only saves you the conflicts in the other files, such as two new columns of one table:
 
 ```
 db/schema/**/*.sql merge=schema
@@ -98,7 +100,7 @@ The place of a column or statement may be another one than in your database. Of 
 
 ## Let CI check the result
 
-Both steps of the [drift check](drift-check.md#github-actions) find a wrong merge, whoever made it. The first one loads the dump into an empty database, which fails when, for example, one branch dropped a column and the other one added an index to it. The second one compares the dump with the migrations, and finds a column in the wrong table or a table that came back.
+The [drift check](drift-check.md#github-actions) finds a wrong merge, whoever made it. Its first step loads the dump into an empty database, which fails when, for example, one branch dropped a column and the other one added an index to it. A column in the wrong table or a table that came back loads without an error. Only the second step finds those: it runs all migrations, which can already fail after such a merge, and compares the result with the dump.
 
 ## One file per object
 

@@ -98,7 +98,15 @@ Follow [Every upgrade](#every-upgrade). For step 2 read [Breaking changes](#brea
 
 ## Coming from 0.2.x
 
-0.2.x left things out of the dump without saying so: `timestamp(6)` became `timestamp`, and `OWNED BY`, table storage parameters and `NOT VALID` were lost. It also wrote an empty table for a table of another schema. A database that was loaded from such a dump lacks them, and one that was built by migrations has them. The same application therefore gives two different dumps, depending on the database. The steps below separate the two diffs.
+0.2.x left things out of the dump without saying so:
+
+| Database | Lost or wrong in its dump |
+|---|---|
+| PostgreSQL | `timestamp(6)` became `timestamp`. `OWNED BY`, table storage parameters and `NOT VALID` are missing. A table of another schema is there as an empty table |
+| MySQL, MariaDB | `AUTO_INCREMENT` is missing from every key. `datetime(6)` became `datetime`, `int unsigned` became `int`, and a column lost its own character set. A view names the database it was dumped from, and reads the tables of that one wherever you load it |
+| SQLite | `varchar` became `text`, `integer(2)` became `integer`. `AUTOINCREMENT`, the names of foreign keys, the condition of a partial index, and the tables `schema_migrations` and `ar_internal_metadata` are missing |
+
+A database that was loaded from such a dump lacks them, and one that was built by migrations has them. The same application therefore gives two different dumps, depending on the database. The steps below separate the two diffs.
 
 1. Update the gem, in a branch of its own. Check the minimum Ruby and Rails versions in the [gemspec](../better_structure_sql.gemspec). If your Gemfile limits the version of this gem, change that first.
 
@@ -110,13 +118,16 @@ Follow [Every upgrade](#every-upgrade). For step 2 read [Breaking changes](#brea
 3. Load the committed schema into a new, empty database, dump it, commit. This diff is formatting only:
 
    ```bash
-   export DATABASE_URL=postgresql://localhost/myapp_upgrade     # a name that does not exist yet
+   # A name that does not exist yet. On SQLite: sqlite3:storage/myapp_upgrade.sqlite3
+   export DATABASE_URL=postgresql://localhost/myapp_upgrade
    rails db:create db:schema:load_better db:schema:dump_better
    unset DATABASE_URL
    git add db/ && git commit -m "Format the schema dump with the new better_structure_sql"
    ```
 
-4. Dump a database that was built by your migrations and commit again. This diff is what 0.2.x had lost. Read it: it is what production has. On PostgreSQL every auto-increment key is in it, because 0.2.x lost the link between a key and its sequence.
+   What 0.2.x could load, the new version loads with the same result. Some of its files load with no version: those with a view on SQLite, a `json` column on MariaDB, or a default with a quote in it (`it's`) on MySQL. On MySQL and MariaDB a view also stops the load when the database it names is not on the server. If yours is one of these, leave this step out. Step 4 needs no old dump, and gives you both diffs in one.
+
+4. Dump a database that was built by your migrations and commit again. This diff is what 0.2.x had lost. Read it: it is what production has. On PostgreSQL, MySQL and MariaDB every auto-increment key is in it, on SQLite nearly every table.
 
    ```bash
    rails db:schema:dump_better
@@ -169,6 +180,18 @@ end
 ```
 
 `AS integer` is there because 0.2.x lost the type of the sequence as well. The migration does not bring back what else 0.2.x left out, such as the precision of `timestamp(6)`. Step 6 above does, with a new database.
+
+### Keys without AUTO_INCREMENT
+
+A MySQL or MariaDB database that was once loaded from a 0.2.x dump has no `AUTO_INCREMENT`, and an insert without an id fails there: `Field 'id' doesn't have a default value`. This lists the integer keys without it:
+
+```sql
+SELECT table_name, column_name FROM information_schema.columns
+WHERE table_schema = DATABASE() AND column_key = 'PRI'
+  AND data_type IN ('int', 'bigint') AND extra NOT LIKE '%auto_increment%';
+```
+
+A key can be like that on purpose, for example one of several columns. If the others are in the list, replace the database: step 6 above.
 
 ### Code that reads the dump
 

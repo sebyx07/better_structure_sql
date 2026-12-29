@@ -63,7 +63,7 @@
 - MySQL 9.7: views with `INTERSECT` or `EXCEPT` no longer grow with every dump and load
 - MariaDB 12.3: triggers for several events (`BEFORE INSERT OR UPDATE`) keep the order they fire in
 - MySQL and MariaDB: names and comments of routines, triggers and events created over a latin1 connection are no longer garbled, and neither are comments written under `NO_BACKSLASH_ESCAPES`
-- MySQL and MariaDB: tables with an `ENUM` or `SET` that lists a value twice load, also when only the collation makes two values equal, such as `'resume'` and `'résumé'`. So do, on MariaDB, foreign keys that could cascade a `NULL` to a `NOT NULL` column and routines created under `ALLOW_INVALID_DATES`, and on MySQL 8.4 foreign keys whose columns refer to themselves
+- MySQL and MariaDB: tables with an `ENUM` or `SET` that lists a value twice load, also when only the collation makes two values equal, such as `'resume'` and `'résumé'`, or `'c'` and `'ch'` in Lithuanian. So do, on MariaDB, foreign keys that could cascade a `NULL` to a `NOT NULL` column and routines created under `ALLOW_INVALID_DATES`, and on MySQL 8.4 foreign keys whose columns refer to themselves
 - MySQL and MariaDB: views that read a broken view are left out as well, and the doctor names them. Binary strings in views are written as `x'...'`
 - PostgreSQL: a table that got its `INHERITS` parent after it was created, or whose parent got columns later, kept changing the order of its columns, comments and statistics with every dump and load. The order is stable now, so such a dump changes once
 - PostgreSQL 19: the `SUPPORT` function of an aggregate is dumped

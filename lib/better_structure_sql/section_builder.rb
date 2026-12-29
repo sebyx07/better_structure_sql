@@ -121,8 +121,10 @@ module BetterStructureSql
 
     # The schema_migrations rows: without them a loaded dump leaves every migration pending
     #
-    # In the order of time, two branches with a migration each always conflict at its end. That is wanted: git can merge
+    # In the order of time, two branches with a migration each usually conflict at its end. That is wanted: git can merge
     # the rest of a dump into another schema, and nothing else would show it (spec/integration/branch_merge_spec.rb).
+    # Not when a branch has merged main and lives on: its version then stands in the middle. Only a check that runs the
+    # migrations finds a wrong merge there (docs/guides/drift-check.md).
     def migrations
       return unless connection.table_exists?('schema_migrations')
 

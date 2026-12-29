@@ -58,7 +58,7 @@ The file was loaded with the `mysql` client. [Load it through the gem](features/
 
 ### Git reports a conflict in the dump on every merge
 
-It does so whenever both branches have a migration, [on purpose](guides/large-schemas.md#what-the-conflict-is-for). [Resolve it](guides/large-schemas.md#resolve-it) with a new dump, or let the [merge driver](guides/large-schemas.md#the-merge-driver-for-a-single-file) merge a single file.
+It usually does so when both branches have a migration, [on purpose](guides/large-schemas.md#what-the-conflict-is-for). [Resolve it](guides/large-schemas.md#resolve-it) with a new dump, or let the [merge driver](guides/large-schemas.md#the-merge-driver-for-a-single-file) merge a single file.
 
 ## Schema versions and web UI
 

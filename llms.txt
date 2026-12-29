@@ -93,7 +93,7 @@ The number is the load order; files load in byte order of their names. Empty sec
 
 ## Merge driver
 
-Two branches that each have a migration always conflict in the version list, on purpose: git can merge the rest of a dump wrongly without a conflict (a column lands in a similar table, a dropped table comes back). Resolve it with `rails db:migrate`, which writes the dump over the conflict, then `git add -A db/`. For a single file the gem has a merge driver that merges by object, the version list included:
+Two branches that each have a migration usually conflict in the version list, on purpose: git can merge the rest of a dump wrongly without a conflict (a column lands in a similar table, a dropped table comes back). Resolve it with `rails db:migrate`, which writes the dump over the conflict, then `git add -A db/`. A branch that has merged main and lives on can merge without this conflict; the second step of the drift check in CI (run all migrations, restore the committed dump, `db:schema:verify`) finds a wrong merge. For a single file the gem has a merge driver that merges by object, the version list included:
 
 ```
 # .gitattributes

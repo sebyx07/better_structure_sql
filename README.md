@@ -67,7 +67,7 @@ Two tables, `accounts` and `invoices`, are more than 130 lines the first way and
 |---|---|
 | Needs the database client on every developer machine and in CI, at least as new as the server | Pure Ruby over the connection the app already has |
 | The dump follows the client: `pg_dump` 17 writes `SET transaction_timeout = 0`, which PostgreSQL 16 and older reject on load | Same schema, same bytes on every machine. Between major versions of the server only [a few spellings](docs/known-limits.md#between-server-versions) differ |
-| Two branches that each have a migration conflict every time | They do here too, but a [merge driver](docs/guides/large-schemas.md) can merge the file, table by table |
+| Two branches that each have a migration usually conflict | They do here too, but a [merge driver](docs/guides/large-schemas.md) can merge the file, table by table |
 | An outdated dump is noticed when it breaks someone | [`db:schema:verify`](docs/guides/drift-check.md) fails CI and prints what differs |
 | No record of what the schema was at a deploy | Optional [schema versions](docs/schema_versions.md) in the database, with a web UI |
 

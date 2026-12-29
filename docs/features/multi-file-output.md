@@ -26,7 +26,7 @@ git add db/schema config/initializers/better_structure_sql.rb
 | History of one table | `git log db/schema/05_tables/users.sql` | Mixed with its neighbours |
 | Number of files | About one per table for each kind of object it has: 910 for 320 tables | Few: 27 for the same schema |
 
-`:chunked` is the default. The install generator writes `:per_object` into the initializer of a new application, and it is the better choice when several people change or review the schema. An existing application switches with that one line, and its next dump replaces all files once. More reasons, and the price: [Large schemas](../guides/large-schemas.md#one-file-per-object). In both layouts two branches that each have a migration conflict, [on purpose](../guides/large-schemas.md#what-the-conflict-is-for).
+`:chunked` is the default. The install generator writes `:per_object` into the initializer of a new application, and it is the better choice when several people change or review the schema. An existing application switches with that one line, and its next dump replaces all files once. More reasons, and the price: [Large schemas](../guides/large-schemas.md#one-file-per-object). In both layouts two branches that each have a migration usually conflict, [on purpose](../guides/large-schemas.md#what-the-conflict-is-for).
 
 ## Directories
 
