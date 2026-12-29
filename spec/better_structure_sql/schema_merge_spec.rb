@@ -968,6 +968,10 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       expect(merge(base, tables[%w[id a x b], %w[id a b]], tables[%w[id b], %w[id a b]]).to_s).to eq(tables[%w[id x b], %w[id a b]])
     end
 
+    it 'is a conflict when both sides put a column first and one of them dropped another: either new one may be the first' do
+      expect_conflict(*[%w[a b], %w[x a], %w[y a b]].map { |names| "#{table('t', *names.map { |name| "`#{name}` int" }).tr('"', '`')}\n" }, 'table t')
+    end
+
     it 'is a conflict when each side renamed another column to the same name, and moved it' do
       expect_conflict(*[%w[id a b c], %w[id b c x], %w[id a c x]].map { |names| "#{table('t', *names.map { |name| "`#{name}` int" }).tr('"', '`')}\n" }, 'table t')
     end

@@ -286,6 +286,8 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       one.objects.flat_map { |(kind, name), object| [[[kind, name], object], *object[:columns]&.map { |column, type| [[name, column], type] }] }.to_h
     end
     gone = changes.flat_map { |method, *names| method.start_with?('drop', 'rename') ? [names.first(2)] : [] }
+    # A table that was dropped and is there again with a column it had looks like a table that was changed
+    gone += parts.first.keys.select { |name, _| gone.include?([:table, name]) }
     gone.any? { |key| parts.first.key?(key) && parts.first[key] == parts.last[key] }
   end
 
@@ -317,9 +319,22 @@ RSpec.describe BetterStructureSql::SchemaMerge do
   end
 
   # A database that ran both branches, one after the other
-  def possible_databases(base, ours, theirs)
-    [[ours, theirs], [theirs, ours]].filter_map do |changes|
-      base.after(*changes.flatten(1))
+  def possible_databases(base, ours, theirs) = databases_after(base, [ours + theirs, theirs + ours])
+
+  # The same with the changes of one between those of the other, as migrations run by their time. For branches that
+  # cannot run in either order: where both orders work, the merge has to be the result of one, in all tables
+  def interleaved_databases(base, ours, theirs)
+    size = ours.size + theirs.size
+    orders = (0...size).to_a.combination(ours.size).map do |places|
+      branches = { true => ours.each, false => theirs.each }
+      Array.new(size) { |place| branches[places.include?(place)].next }
+    end
+    databases_after(base, orders)
+  end
+
+  def databases_after(base, orders)
+    orders.filter_map do |changes|
+      base.after(*changes)
     rescue ModelDatabase::Refused
       nil
     end
@@ -349,6 +364,9 @@ RSpec.describe BetterStructureSql::SchemaMerge do
 
         possible = possible_databases(base, ours, theirs).map { |database| listed(database.dump(dialect), dialect) }
         next :merged if possible.include?(listed(merge.to_s, dialect)) && loads?(merge.to_s)
+
+        interleaved = possible.many? ? [] : interleaved_databases(base, ours, theirs).map { |database| listed(database.dump(dialect), dialect) }
+        next :merged if interleaved.include?(listed(merge.to_s, dialect)) && loads?(merge.to_s)
 
         others = without_same_by_other_means(base, ours, theirs).flat_map { |changes| possible_databases(base, *changes) }.map { |database| listed(database.dump(dialect), dialect) }
         next :equal if others.include?(listed(merge.to_s, dialect)) && loads?(merge.to_s)

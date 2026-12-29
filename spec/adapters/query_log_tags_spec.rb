@@ -13,11 +13,17 @@ RSpec.describe BetterStructureSql::Adapters::QueryLogTags do
     }
   end
 
+  # Rails edge asks the configuration of the database first, which has no settings of its own here
+  let(:connection) do
+    db_config = double('db_config', query_log_tags_config: nil, query_log_tags_format: nil, query_log_tags_prepend_comment: nil)
+    double('connection', pool: double('pool', db_config:))
+  end
+
   # What Rails itself makes of the statement
   def tagged(sql, format: :legacy, **values)
     logs.tags = [values]
     logs.respond_to?(:update_formatter) ? logs.update_formatter(format) : logs.tags_formatter = format
-    logs.call(sql, double('connection').as_null_object)
+    logs.call(sql, connection)
   end
 
   def strip(sql) = described_class.strip(sql, dialect: :sqlite)
