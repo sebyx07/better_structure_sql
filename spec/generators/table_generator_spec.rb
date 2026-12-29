@@ -234,6 +234,18 @@ RSpec.describe BetterStructureSql::Generators::TableGenerator do
       SQL
     end
 
+    it 'does not name the owner of a sequence that the dump leaves out' do
+      config.include_sequences = false
+      table = base_table.merge(columns: [{ name: 'id', type: 'integer', nullable: false }],
+                               owned_sequences: [{ sequence: 'users_id_seq', column: 'id' }])
+
+      expect(generator.generate(table)).to eq(<<~SQL.strip)
+        CREATE TABLE IF NOT EXISTS "users" (
+          "id" integer NOT NULL
+        );
+      SQL
+    end
+
     it 'renders partitioned tables followed by their partitions' do
       partition = { name: 'events_2024', columns: [], constraints: [], partition_of: 'events',
                     partition_bound: "FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')", partitions: [] }

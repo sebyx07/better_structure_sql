@@ -88,119 +88,33 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Sequences do
   end
 
   # The other conditions have a table each in spec/fixtures/postgresql_round_trip/32_tables_serial.sql
-  it 'keeps a sequence that something else uses, unless it is a partition or a child of the table' do
+  it 'does not keep a sequence that something else uses, because all of that waits for the table' do
     connection.execute(<<~SQL)
-      CREATE TABLE search_shared (id bigserial);
-      CREATE TABLE search_user (id bigint DEFAULT nextval('search_shared_id_seq'));
-      CREATE TABLE search_parent (id bigserial);
-      CREATE TABLE search_child () INHERITS (search_parent);
-      CREATE TABLE search_grandchild (note text) INHERITS (search_child);
+      CREATE TABLE search_shared (id bigserial, other bigint DEFAULT nextval('search_shared_id_seq'));
+      CREATE TABLE search_copy (LIKE search_shared INCLUDING ALL);
+      CREATE VIEW search_view AS SELECT last_value FROM search_shared_id_seq;
+      CREATE DOMAIN search_domain AS bigint DEFAULT nextval('search_shared_id_seq');
+      CREATE FUNCTION search_function() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT nextval('search_shared_id_seq'); END;
     SQL
 
-    expect(sequences.pluck(:name)).to eq(%w[search_shared_id_seq])
-  end
-
-  describe 'something else that uses the sequence of a serial column' do
-    before do
-      connection.execute(<<~SQL)
-        CREATE TABLE search_owner (id bigserial, name regclass);
-        CREATE SCHEMA search_other;
-        CREATE FOREIGN DATA WRAPPER search_wrapper;
-        CREATE SERVER search_server FOREIGN DATA WRAPPER search_wrapper;
-      SQL
-    end
-
-    value = "nextval('search_owner_id_seq')"
-    constant = "'search_owner_id_seq'::regclass"
-    body = "() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT #{value}; END"
-
-    # The dump would change with them, and change back when it is loaded
-    {
-      'a temporary table' => 'CREATE TEMP TABLE search_owner (LIKE public.search_owner INCLUDING DEFAULTS)',
-      'a temporary view' => 'CREATE TEMP VIEW search_user AS SELECT last_value FROM search_owner_id_seq',
-      'a table of another schema' => 'CREATE TABLE search_other.search_owner (LIKE search_owner INCLUDING ALL)',
-      'a check of another schema' => "CREATE TABLE search_other.t (name regclass CHECK (name <> #{constant}))",
-      'a view of another schema' => 'CREATE VIEW search_other.v AS SELECT last_value FROM search_owner_id_seq',
-      'a materialized view of another schema' => 'CREATE MATERIALIZED VIEW search_other.v AS SELECT last_value FROM search_owner_id_seq',
-      'a function of another schema' => "CREATE FUNCTION search_other.f#{body}",
-      'a domain of another schema' => "CREATE DOMAIN search_other.d AS bigint DEFAULT #{value} CHECK (VALUE <> #{constant}::oid::bigint)",
-      'a foreign table' => "CREATE FOREIGN TABLE search_user (id bigint DEFAULT #{value}) SERVER search_server",
-      'a table of an extension' => "CREATE TABLE search_user (id bigint DEFAULT #{value}); ALTER EXTENSION plpgsql ADD TABLE search_user",
-      'a view of an extension' => 'CREATE VIEW search_user AS SELECT last_value FROM search_owner_id_seq; ALTER EXTENSION plpgsql ADD VIEW search_user',
-      'a function of an extension' => "CREATE FUNCTION search_user#{body}; ALTER EXTENSION plpgsql ADD FUNCTION search_user()",
-      'a domain of an extension' => "CREATE DOMAIN search_user AS bigint DEFAULT #{value}; ALTER EXTENSION plpgsql ADD DOMAIN search_user"
-    }.each do |user, sql|
-      it "does not count when it is #{user}, which the dump does not contain" do
-        connection.execute(sql)
-
-        expect(sequences).to eq([])
-      end
-    end
-
-    {
-      'a policy' => "CREATE POLICY p ON search_owner USING (name <> #{constant})",
-      'a rule' => "CREATE RULE r AS ON DELETE TO search_owner DO ALSO SELECT #{value}",
-      'a trigger' => "CREATE TRIGGER t BEFORE UPDATE ON search_owner FOR EACH ROW WHEN (OLD.name <> #{constant}) EXECUTE FUNCTION suppress_redundant_updates_trigger()",
-      'an index' => "CREATE INDEX i ON search_owner (id) WHERE name <> #{constant}",
-      'extended statistics' => "CREATE STATISTICS s ON (name = #{constant}), id FROM search_owner"
-    }.each do |user, sql|
-      it "does not count when it is #{user}, which comes after the tables" do
-        connection.execute(sql)
-
-        expect(sequences).to eq([])
-      end
-    end
-
-    it 'does not count when it is a publication' do
-      skip 'PostgreSQL 14 has no row filters' if connection.select_value('SHOW server_version_num').to_i < 150_000
-      connection.execute("CREATE PUBLICATION p FOR TABLE search_owner WHERE (name <> 'search_owner_id_seq'::regclass)")
-
-      expect(sequences).to eq([])
-    end
-
-    {
-      'the default of another column' => "ALTER TABLE search_owner ADD other bigint DEFAULT #{value}",
-      'the default of another table' => "CREATE TABLE search_user (id bigint DEFAULT #{value})",
-      'the default of a view' => "CREATE VIEW search_user AS SELECT 1::bigint AS id; ALTER VIEW search_user ALTER id SET DEFAULT #{value}",
-      'a check' => "CREATE TABLE search_user (name regclass CHECK (name <> #{constant}))",
-      'an exclusion constraint' => "CREATE TABLE search_user (id bigint, name regclass, EXCLUDE (id WITH =) WHERE (name <> #{constant}))",
-      'a partition key' => "CREATE TABLE search_user (name regclass) PARTITION BY LIST ((name = #{constant}))",
-      'a view' => 'CREATE VIEW search_user AS SELECT last_value FROM search_owner_id_seq',
-      'a materialized view' => 'CREATE MATERIALIZED VIEW search_user AS SELECT last_value FROM search_owner_id_seq',
-      'the index of a materialized view' => "CREATE MATERIALIZED VIEW search_user AS SELECT name FROM search_owner; CREATE INDEX ON search_user (name) WHERE name <> #{constant}",
-      'the statistics of a materialized view' =>
-        "CREATE MATERIALIZED VIEW search_user AS SELECT name, id FROM search_owner; CREATE STATISTICS s ON (name = #{constant}), id FROM search_user",
-      'a function body' => "CREATE FUNCTION search_user#{body}",
-      'the default of an argument' => "CREATE FUNCTION search_user(n bigint DEFAULT #{value}) RETURNS bigint LANGUAGE sql AS 'SELECT n'",
-      'the default of a domain' => "CREATE DOMAIN search_user AS bigint DEFAULT #{value}",
-      'the check of a domain' => "CREATE DOMAIN search_user AS regclass CHECK (VALUE <> #{constant})"
-    }.each do |user, sql|
-      it "keeps the sequence when it is #{user}, which can come before the table" do
-        connection.execute(sql)
-
-        expect(sequences.pluck(:name)).to eq(%w[search_owner_id_seq])
-      end
-    end
+    expect(sequences).to eq([])
   end
 
   # In a transaction that has just created everything, as after a load, the planner takes a list of hundreds for one row
-  it 'does not read the other sequences again for each one when the server has no statistics' do
+  it 'does not read a catalog again for each sequence when the server has no statistics' do
     connection.execute(<<~SQL)
-      CREATE SCHEMA search_other;
-      CREATE TABLE search_parts (id bigserial, n integer) PARTITION BY LIST (n);
-      DO $$ BEGIN FOR i IN 1..400 LOOP
-        EXECUTE format('CREATE TABLE search_t%1$s (id bigserial); CREATE TABLE search_other.t%1$s (LIKE search_t%1$s INCLUDING ALL)', i);
-        EXECUTE format('CREATE TABLE search_part_%1$s PARTITION OF search_parts FOR VALUES IN (%1$s)', i);
+      DO $$ BEGIN FOR i IN 1..150 LOOP
+        EXECUTE format('CREATE TABLE search_t%1$s (id bigserial, k integer, PRIMARY KEY (id, k)) PARTITION BY LIST (k)', i);
+        FOR j IN 1..10 LOOP EXECUTE format('CREATE TABLE search_t%1$s_%2$s PARTITION OF search_t%1$s FOR VALUES IN (%2$s)', i, j); END LOOP;
       END LOOP; END $$;
     SQL
-    query = QueryLog.record(connection) { expect(sequences).to eq([]) }.sole
-    rows_read = lambda do |node|
-      removed = node.values_at('Actual Rows', 'Rows Removed by Filter', 'Rows Removed by Join Filter', 'Rows Removed by Index Recheck').compact.sum
-      (removed * node['Actual Loops']) + node.fetch('Plans', []).sum(&rows_read)
-    end
-    plan = JSON.parse(connection.select_value("EXPLAIN (ANALYZE, FORMAT JSON) #{query}")).first['Plan']
+    adapter = BetterStructureSql::Adapters::PostgresqlAdapter.new(connection)
+    catalog = connection.select_value('SELECT count(*) FROM pg_class') + connection.select_value('SELECT count(*) FROM pg_depend')
 
-    expect(rows_read.call(plan)).to be < 250 * 400
+    [adapter.method(:fetch_sequences), adapter.method(:fetch_dependencies)].each do |fetch|
+      queries = QueryLog.record(connection) { fetch.call(connection) }
+      expect(queries.map { |query| QueryLog.rows_read(connection, query) }).to all(be < 20 * catalog)
+    end
   end
 
   it 'keeps the sequence of a serial column whose table an extension owns, because the dump lacks that table' do

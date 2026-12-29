@@ -258,9 +258,22 @@ module BetterStructureSql
             dispute(other[key]&.text == entry.text ? needed.last : entry, "it would stand before #{needed.last.object.name}") if needed
           end
           last = [last, merged[key]].max
-          name = Names.words_of(entry.object)
-          (before[name.min_by { |word| uses.fetch(word, 0) }] ||= []) << [name, entry] if name.any? && TouchedNames::NAMED.include?(entry.object.object_type)
+          next unless TouchedNames::NAMED.include?(entry.object.object_type)
+
+          [Names.words_of(entry.object), *sequence_words(entry, other)].select(&:any?).each do |name|
+            (before[name.min_by { |word| uses.fetch(word, 0) }] ||= []) << [name, entry]
+          end
         end
+      end
+
+      # A statement can need a table without naming it: by the sequence of its serial or identity column, unless the
+      # other side creates that with a statement of its own, in front of all tables
+      def sequence_words(entry, other)
+        return [] unless entry.object.object_type == 'table'
+
+        changes = @sides.first
+        changes.sequences(entry, changes.elements(entry).to_a)
+               .reject { |name| other.key?([SchemaDiff::ObjectKey.for_name('sequence', name), nil, 1]) }.map { |name| Names.words(name) }
       end
 
       # 6. Both sides changed who sees the rows of a table, and may count on what the other one took away. One of two

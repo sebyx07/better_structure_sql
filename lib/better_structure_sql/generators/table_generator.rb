@@ -252,11 +252,13 @@ module BetterStructureSql
         end
       end
 
-      # Build ALTER SEQUENCE ... OWNED BY statements for serial columns
+      # Build ALTER SEQUENCE ... OWNED BY statements for the sequences that have a statement of their own
       #
       # @param table [Hash] Table metadata
       # @return [Array<String>] ALTER SEQUENCE statements
       def owned_sequence_statements(table)
+        return [] unless config.include_sequences
+
         Array(table[:owned_sequences]).map do |owned|
           "ALTER SEQUENCE #{quote_identifier(owned[:sequence])} " \
             "OWNED BY #{quote_identifier(table[:name])}.#{quote_identifier(owned[:column])};"

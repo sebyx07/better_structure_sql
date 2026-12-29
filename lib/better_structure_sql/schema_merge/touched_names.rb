@@ -102,7 +102,7 @@ module BetterStructureSql
                                       .flat_map { |entry| @changes.sequences(entry, @changes.elements(entry).to_a) }.to_set { |name| sequence(name) }
       end
 
-      def sequence(name) = SchemaDiff::ObjectKey.of(%(CREATE SEQUENCE "#{name.gsub('"', '""')}"), @dialect)
+      def sequence(name) = SchemaDiff::ObjectKey.for_name('sequence', name)
 
       def same_but_options?(element, other)
         other && @dialect != :sqlite && element.text.sub(COLUMN_OPTIONS, '') == other.text.sub(COLUMN_OPTIONS, '')

@@ -41,7 +41,7 @@ module BetterStructureSql
               con.oid,
               NULLIF(con.conparentid, 0) AS parent_oid,
               con.conname AS name,
-              CASE WHEN con.contype <> 'n' OR NOT con.convalidated OR EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = con.conrelid)
+              CASE WHEN con.contype <> 'n' OR NOT con.convalidated OR con.conrelid IN (SELECT inhrelid FROM pg_inherits)
                    THEN pg_get_constraintdef(con.oid) END AS definition,
               con.contype AS type,
               con.convalidated AS validated,

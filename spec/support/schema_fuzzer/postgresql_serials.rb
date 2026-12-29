@@ -32,6 +32,7 @@ module SchemaFuzzer
       when 46..52 then with_sequence(relation, column, 'ALTER SEQUENCE %s SET UNLOGGED') if since?(15)
       when 53..60 then with_sequence(relation, column, "ALTER SEQUENCE %s RENAME TO #{escaped(dice.name(:relation))}")
       when 61..72 then change_serial_column(relation, column)
+      when 73..86 then use_sequence_in_table(relation, column)
       else use_sequence(relation, column)
       end
     end
@@ -57,9 +58,29 @@ module SchemaFuzzer
       end
     end
 
+    # A table that exists already, possibly the one with the sequence: the two can need each other
+    def use_sequence_in_table(relation, column)
+      table = dice.pick(relations(:table, :partitioned) - @row_types) or return
+
+      name = dice.name(:relation)
+      added = "ALTER TABLE #{escaped(table.name)} ADD COLUMN #{escaped(dice.name(table.name))}"
+      function = "public.#{escaped(dice.name(:routine))}()"
+      statement = dice.pick([
+        "#{added} bigint DEFAULT nextval(%1$L)",
+        "ALTER TABLE #{escaped(table.name)} ADD CHECK (%1$L::regclass::oid <> 0)",
+        "CREATE VIEW #{escaped(name)} AS SELECT last_value FROM %1$s; #{added} #{escaped(name)}",
+        "CREATE DOMAIN #{escaped(name)} AS bigint DEFAULT nextval(%1$L); #{added} #{escaped(name)}",
+        "CREATE DOMAIN #{escaped(name)} AS regclass CHECK (VALUE <> %1$L::regclass); #{added} #{escaped(name)}",
+        "CREATE FUNCTION #{function} RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT nextval(%1$L); END; #{added} bigint DEFAULT #{function}",
+        "CREATE FUNCTION #{function} RETURNS bigint LANGUAGE sql IMMUTABLE BEGIN ATOMIC SELECT %1$L::regclass::oid::bigint; END; " \
+        "#{added} bigint GENERATED ALWAYS AS (#{function}) STORED"
+      ])
+      with_sequence(relation, column, statement)
+    end
+
     # The server chose the name of the sequence, and it may have another one by now
     #
-    # @param statement [String] Template of format() with one %s or %L for the sequence
+    # @param statement [String] Template of format(), with %s or %L for the sequence
     def with_sequence(relation, column, statement)
       sequence = "pg_get_serial_sequence(#{plain_literal(quote(relation.name))}, #{plain_literal(column.name)})"
       # Without an owner there is no name any more, and nothing to do

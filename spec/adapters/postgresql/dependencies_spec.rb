@@ -122,18 +122,20 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
       expect(dependencies['relation:deps_b']).to eq(['function:deps_calls_f()', 'function:deps_f()', 'relation:deps_v', 'relation:deps_z'])
     end
 
-    it 'need the tables a body names, a partition through its root and an identity sequence through its table' do
+    it 'need the tables a body names, a partition through its root and the sequence of a column through its table' do
       connection.execute(<<~SQL)
         CREATE TABLE deps_t (id integer);
         CREATE TABLE deps_i (id integer GENERATED ALWAYS AS IDENTITY);
+        CREATE TABLE deps_s (id serial);
         CREATE TABLE deps_parts (id integer) PARTITION BY RANGE (id);
         CREATE TABLE deps_part PARTITION OF deps_parts DEFAULT;
         CREATE FUNCTION deps_reads() RETURNS bigint LANGUAGE plpgsql STABLE
-          AS 'BEGIN RETURN (SELECT count(*) FROM public.deps_t, public.deps_part, public.deps_i_id_seq); END';
+          AS 'BEGIN RETURN (SELECT count(*) FROM public.deps_t, public.deps_part, public.deps_i_id_seq, public.deps_s_id_seq); END';
         CREATE MATERIALIZED VIEW deps_b AS SELECT deps_reads() AS n;
       SQL
 
-      expect(dependencies['relation:deps_b']).to eq(['function:deps_reads()', 'relation:deps_i', 'relation:deps_parts', 'relation:deps_t'])
+      expect(dependencies['relation:deps_b'])
+        .to eq(['function:deps_reads()', 'relation:deps_i', 'relation:deps_parts', 'relation:deps_s', 'relation:deps_t'])
     end
 
     it 'do not need what another materialized view they read was made of' do
@@ -450,36 +452,93 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
       )
     end
 
-    it 'need the table whose identity column has the sequence they name, unless it is their own' do
+    { 'an identity' => 'integer GENERATED ALWAYS AS IDENTITY', 'a serial' => 'serial' }.each do |kind, type|
+      it "need the table whose #{kind} column has the sequence they name, unless it is their own" do
+        connection.execute(<<~SQL)
+          CREATE TABLE deps_owner (id #{type}, own bigint);
+          ALTER TABLE deps_owner ALTER COLUMN own SET DEFAULT nextval('deps_owner_id_seq');
+          CREATE TABLE deps_a (n bigint DEFAULT nextval('deps_owner_id_seq'), CHECK (n <> 'deps_owner_id_seq'::regclass::bigint));
+          CREATE VIEW deps_v AS SELECT last_value FROM deps_owner_id_seq;
+        SQL
+
+        expect(dependencies).to eq(
+          'check:deps_a.deps_a_n_check' => ['relation:deps_owner'],
+          'default:deps_a.n' => ['relation:deps_owner'],
+          'function:deps_sum(deps_pair)' => ['relation:deps_pair'],
+          'relation:deps_a' => ['check:deps_a.deps_a_n_check', 'default:deps_a.n'],
+          'relation:deps_v' => ['relation:deps_owner']
+        )
+      end
+    end
+
+    it 'need no table for a sequence that has a statement of its own' do
       connection.execute(<<~SQL)
-        CREATE TABLE deps_identity (id integer GENERATED ALWAYS AS IDENTITY, own bigint);
-        ALTER TABLE deps_identity ALTER COLUMN own SET DEFAULT nextval('deps_identity_id_seq');
-        CREATE TABLE deps_a (n bigint DEFAULT nextval('deps_identity_id_seq'), CHECK (n <> 'deps_identity_id_seq'::regclass::bigint));
-        CREATE VIEW deps_v AS SELECT last_value FROM deps_identity_id_seq;
+        CREATE TABLE deps_owner (id serial);
+        ALTER SEQUENCE deps_owner_id_seq CACHE 20;
+        CREATE TABLE deps_a (n bigint DEFAULT nextval('deps_owner_id_seq'));
+        CREATE VIEW deps_v AS SELECT last_value FROM deps_owner_id_seq;
       SQL
 
       expect(dependencies).to eq(
-        'check:deps_a.deps_a_n_check' => ['relation:deps_identity'],
-        'default:deps_a.n' => ['relation:deps_identity'],
         'function:deps_sum(deps_pair)' => ['relation:deps_pair'],
-        'relation:deps_a' => ['check:deps_a.deps_a_n_check', 'default:deps_a.n'],
-        'relation:deps_v' => ['relation:deps_identity']
+        'relation:deps_v' => ['relation:deps_owner_id_seq']
       )
     end
 
-    it 'count partitions as their root table, and sequences only for routines' do
+    it 'count partitions and their sequences as their root table' do
       connection.execute(<<~SQL)
         CREATE TABLE deps_events (id bigserial, kind text) PARTITION BY LIST (kind);
         CREATE TABLE deps_events_a PARTITION OF deps_events FOR VALUES IN ('a') PARTITION BY RANGE (id);
         CREATE TABLE deps_events_a_1 PARTITION OF deps_events_a DEFAULT;
-        CREATE FUNCTION deps_f() RETURNS SETOF deps_events_a_1 LANGUAGE sql
-          BEGIN ATOMIC SELECT nextval('deps_events_id_seq'), 'a'; END;
+        CREATE TABLE deps_events_b (id bigserial, kind text);
+        ALTER TABLE deps_events ATTACH PARTITION deps_events_b FOR VALUES IN ('b');
+        CREATE FUNCTION deps_f() RETURNS SETOF deps_events_a_1 LANGUAGE sql BEGIN ATOMIC SELECT nextval('deps_events_id_seq'), 'a'; END;
+        CREATE VIEW deps_v AS SELECT last_value FROM deps_events_b_id_seq;
       SQL
 
       expect(dependencies).to eq(
-        'function:deps_f()' => ['relation:deps_events', 'relation:deps_events_id_seq'],
-        'function:deps_sum(deps_pair)' => ['relation:deps_pair']
+        'function:deps_f()' => ['relation:deps_events'],
+        'function:deps_sum(deps_pair)' => ['relation:deps_pair'],
+        'relation:deps_v' => ['relation:deps_events']
       )
+    end
+
+    # As before 1.0: in front of all tables, a sequence cannot be part of a cycle
+    it 'let the sequence of a table stand on its own when the table needs what uses it' do
+      connection.execute(<<~SQL)
+        CREATE TABLE deps_owner (id serial, kind text) PARTITION BY LIST (kind);
+        CREATE TABLE deps_part (id serial, kind text);
+        ALTER TABLE deps_owner ATTACH PARTITION deps_part FOR VALUES IN ('a');
+        CREATE VIEW deps_v AS SELECT last_value FROM deps_part_id_seq;
+        ALTER TABLE deps_owner ADD COLUMN last deps_v;
+        CREATE TABLE deps_ring (id serial, n bigint);
+        CREATE TABLE deps_other (id serial, n bigint DEFAULT nextval('deps_ring_id_seq'));
+        ALTER TABLE deps_ring ALTER n SET DEFAULT nextval('deps_other_id_seq');
+        CREATE TABLE deps_reader (id serial, n bigint);
+        CREATE TABLE deps_plain (id serial);
+        CREATE FUNCTION deps_f() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT max(n) + nextval('deps_plain_id_seq') FROM deps_reader; END;
+        ALTER TABLE deps_reader ALTER n SET DEFAULT deps_f();
+        CREATE VIEW deps_w AS SELECT last_value FROM deps_reader_id_seq;
+      SQL
+      adapter = BetterStructureSql::Adapters::PostgresqlAdapter.new(connection)
+      needs, sequences, tables = adapter.with_dump_session(connection, 'public') do
+        [adapter.fetch_dependencies(connection), adapter.fetch_sequences(connection), adapter.fetch_tables(connection)]
+      end
+      own = %w[deps_other_id_seq deps_part_id_seq deps_ring_id_seq]
+
+      expect(needs).to eq(
+        'default:deps_reader.n' => ['function:deps_f()'],
+        'function:deps_f()' => ['relation:deps_plain', 'relation:deps_reader'],
+        'function:deps_sum(deps_pair)' => ['relation:deps_pair'],
+        'relation:deps_owner' => ['relation:deps_v'],
+        'relation:deps_reader' => ['default:deps_reader.n'],
+        'relation:deps_v' => ['relation:deps_part_id_seq'],
+        'relation:deps_w' => ['relation:deps_reader']
+      )
+      expect(sequences.pluck(:name).grep(/\Adeps_/)).to eq(own)
+      members = tables.flat_map { |table| [table, *table[:partitions]] }
+      expect(members.flat_map { |table| Array(table[:owned_sequences]).pluck(:sequence) }.grep(/\Adeps_/).sort).to eq(own)
+      expect(members.select { |table| table[:columns].any? { |column| column[:serial] } }.pluck(:name).grep(/\Adeps_/)).to eq(%w[deps_owner deps_plain deps_reader])
     end
   end
 

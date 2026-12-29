@@ -126,6 +126,13 @@ module BetterStructureSql
           type ? new(type, name) : new(UNKNOWN, one_line(sql))
         end
 
+        # @param type [String] Object type
+        # @param name [String] The name itself, without quotes
+        # @return [ObjectKey] The one that {.of} gives for a statement which creates the object
+        def for_name(type, name)
+          new(type, readable(%("#{name.gsub('"', '""')}")))
+        end
+
         # Takes a CREATE TRIGGER statement apart
         #
         # @param sql [String]

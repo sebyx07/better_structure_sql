@@ -91,4 +91,63 @@ CREATE FUNCTION pg_temp.change_tables() RETURNS TABLE (kind text, accepted bigin
     UNION ALL SELECT 'not null', format('ALTER TABLE %s ADD CONSTRAINT changed_not_null NOT NULL %I NOT VALID', name, optional), oid FROM relation
     ORDER BY kind, oid
   $commands$, NULL);
-$change$
+$change$;
+
+-- What an option leaves out, around everything else that a dump contains
+CREATE FUNCTION pg_temp.create_optional(option text) RETURNS TABLE (kind text, accepted bigint) LANGUAGE sql AS $create$
+  SELECT * FROM pg_temp.attempt($commands$
+    WITH object AS (
+      SELECT c.oid, c.relkind, c.oid::regclass::text AS name, format('%L::regclass', c.oid::regclass) AS constant,
+        quote_ident('by_a_' || c.oid) AS early, quote_ident('zz_by_' || c.oid) AS late
+      FROM pg_class c
+      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
+    ), optional AS (
+      SELECT 'include_views' AS option, 'view' AS kind, format('CREATE VIEW %s AS SELECT * FROM %s', early, name) AS command, oid FROM object
+      UNION ALL SELECT 'include_views', 'default', format('CREATE VIEW %s AS SELECT 1::bigint AS n; ALTER VIEW %1$s ALTER n SET DEFAULT nextval(%s)', late, constant), oid
+        FROM object WHERE relkind = 'S'
+      UNION ALL SELECT 'include_materialized_views', 'view', format('CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s WITH NO DATA', early, name), oid FROM object
+      UNION ALL SELECT 'include_materialized_views', 'index',
+          format('CREATE MATERIALIZED VIEW %s AS SELECT 1 AS n, 2 AS m; CREATE INDEX ON %1$s (n) WHERE m <> %s::oid::bigint; CREATE STATISTICS %s ON n, (m = %2$s::oid::bigint) FROM %1$s',
+            late, constant, 'by_statistics_' || oid), oid FROM object
+      UNION ALL SELECT 'include_functions', 'function', format('CREATE FUNCTION %s() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT count(*) FROM %s; END', early, name), oid FROM object
+      UNION ALL SELECT 'include_functions', 'argument', format('CREATE FUNCTION %s(n regclass DEFAULT %s) RETURNS regclass LANGUAGE sql AS %L', late, constant, 'SELECT n'), oid FROM object
+      UNION ALL SELECT 'include_domains', 'domain', format('CREATE DOMAIN %s AS regclass DEFAULT %s CHECK (VALUE <> %2$s)', early, constant), oid FROM object
+      UNION ALL SELECT 'include_custom_types', 'type', format('CREATE TYPE %s AS (part %s)', early, name), oid FROM object WHERE relkind <> 'S'
+      UNION ALL SELECT 'include_sequences', 'sequence', format('CREATE SEQUENCE %s', early), oid FROM object
+      UNION ALL SELECT 'include_rules', 'rule', format('CREATE RULE %s AS ON UPDATE TO %s DO ALSO SELECT %s', early, name, constant), oid FROM object
+      UNION ALL SELECT 'include_policies', 'policy', format('CREATE POLICY %s ON %s USING (%s <> 0::oid)', early, name, constant), oid FROM object
+      UNION ALL SELECT 'include_triggers', 'trigger', format('CREATE TRIGGER %s BEFORE UPDATE ON %s EXECUTE FUNCTION suppress_redundant_updates_trigger()', early, name), oid FROM object
+      UNION ALL SELECT 'include_comments', 'comment', format('COMMENT ON %s %s IS %L',
+          CASE relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, name, 'changed'), oid FROM object
+    )
+    SELECT kind, command, oid FROM optional WHERE option = $1 ORDER BY kind, oid
+  $commands$, option);
+$create$;
+
+-- Drops what an option leaves out, unless something else needs it
+CREATE FUNCTION pg_temp.drop_optional(option text) RETURNS TABLE (kind text, accepted bigint) LANGUAGE sql AS $drop$
+  SELECT * FROM pg_temp.attempt($commands$
+    WITH optional AS (
+      SELECT CASE relkind WHEN 'v' THEN 'include_views' WHEN 'm' THEN 'include_materialized_views' ELSE 'include_sequences' END AS option,
+        format('DROP %s %s', CASE relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE 'SEQUENCE' END, oid::regclass) AS command, oid
+      FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('v', 'm', 'S')
+      UNION ALL SELECT 'include_functions', format('DROP ROUTINE %s', oid::regprocedure), oid FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+      UNION ALL SELECT CASE typtype WHEN 'd' THEN 'include_domains' ELSE 'include_custom_types' END, format('DROP TYPE %s', format_type(oid, NULL)), oid
+        FROM pg_type WHERE typnamespace = 'public'::regnamespace AND typtype IN ('d', 'e', 'c', 'r')
+          AND typrelid NOT IN (SELECT oid FROM pg_class WHERE relkind <> 'c')
+      UNION ALL SELECT 'include_rules', format('DROP RULE %I ON %s', rulename, ev_class::regclass), oid FROM pg_rewrite WHERE rulename <> '_RETURN' AND oid >= 16384
+      UNION ALL SELECT 'include_policies', format('DROP POLICY %I ON %s', polname, polrelid::regclass), oid FROM pg_policy
+      UNION ALL SELECT 'include_triggers', format('DROP TRIGGER %I ON %s', tgname, tgrelid::regclass), oid FROM pg_trigger WHERE NOT tgisinternal
+      UNION ALL SELECT 'include_extensions', format('DROP EXTENSION %I', extname), oid FROM pg_extension
+      UNION ALL SELECT 'include_comments', 'DELETE FROM pg_description WHERE objoid >= 16384', 0 WHERE EXISTS (SELECT 1 FROM pg_description WHERE objoid >= 16384)
+    )
+    SELECT 'dropped' AS kind, command, oid FROM optional
+    WHERE option = $1
+      -- PostgreSQL 14 also drops the generated columns that use it
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_depend
+        WHERE refobjid IN (optional.oid, (SELECT reltype FROM pg_class WHERE oid = optional.oid)) AND classid = 'pg_class'::regclass AND objsubid > 0 AND deptype = 'a'
+      )
+    ORDER BY oid DESC
+  $commands$, option);
+$drop$;

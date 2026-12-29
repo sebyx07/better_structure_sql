@@ -29,9 +29,10 @@ RSpec.describe 'PostgreSQL dump next to objects it does not contain' do
     PreparedDatabase.drop(@base_config, @database)
   end
 
-  def dump
+  def dump(options = {})
     Dir.mktmpdir do |directory|
       config = BetterStructureSql::Configuration.new
+      options.each { |option, value| config.public_send(:"#{option}=", value) }
       config.output_path = File.join(directory, 'structure.sql')
       BetterStructureSql::Dumper.new(config, connection).dump(store_version: false).lines
     end
@@ -50,9 +51,13 @@ RSpec.describe 'PostgreSQL dump next to objects it does not contain' do
     allow(BetterStructureSql::SectionBuilder).to receive(:new).and_call_original
   end
 
+  def define_functions(session)
+    session.execute(File.read(File.expand_path('../support/postgresql_bystanders.sql', __dir__)))
+  end
+
   # @return [Array<String>] Kinds of what was created
   def surround(session, schema)
-    session.execute(File.read(File.expand_path('../support/postgresql_bystanders.sql', __dir__)))
+    define_functions(session)
     session.select_values("SELECT kind FROM pg_temp.surround('#{schema}')")
   end
 
@@ -118,5 +123,24 @@ RSpec.describe 'PostgreSQL dump next to objects it does not contain' do
 
     surround(connection, 'pg_temp')
     expect_same_lines(dump, expected)
+  end
+
+  # @return [Integer] How many commands the server accepted
+  def optional(action, option)
+    connection.select_values("SELECT accepted FROM pg_temp.#{action}_optional('#{option}')").sum
+  end
+
+  (BetterStructureSql::Configuration::TOGGLES.grep(/\Ainclude_/) - %i[include_events]).each do |option|
+    it "does not change with what #{option} = false leaves out" do
+      define_functions(connection)
+      expected = dump(option => false)
+      expect(optional(:create, option)).to be > 100 unless option == :include_extensions
+      expect_same_lines(dump(option => false), expected)
+
+      expect(optional(:drop, option)).to be > 0
+      # What needed another one is gone now
+      nil until optional(:drop, option).zero?
+      expect_same_lines(dump(option => false), expected)
+    end
   end
 end
