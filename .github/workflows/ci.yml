@@ -177,24 +177,24 @@ jobs:
         # Each supported Ruby and Rails at least once, on plain rspec; not the cross
         # product (`locked` covers .ruby-version and every PostgreSQL major). Floors: gemspec
         # required_ruby_version and rails. The second list is the supported set; a
-        # pull request runs the first (its floor row and its newest row). The newest row also
-        # has a MySQL server, for the specs that need one (BSS_MYSQL_URL).
+        # pull request runs the first (its floor row and its newest row). Those two rows also
+        # have a MariaDB and a MySQL server, for the specs that need one (BSS_MYSQL_URL).
         include: >-
           ${{ fromJSON(github.event_name == 'pull_request' && '[
-            { "ruby": "3.3", "rails": "7.1", "postgres": "14" },
-            { "ruby": "4.1", "rails": "8.1", "postgres": "19", "mysql": "3384=mysql:8.4" }
+            { "ruby": "3.3", "rails": "7.1", "postgres": "14", "mysql": "mariadb:11.8" },
+            { "ruby": "4.1", "rails": "8.1", "postgres": "19", "mysql": "mysql:8.4" }
           ]' || '[
-            { "ruby": "3.3", "rails": "7.1", "postgres": "14" },
+            { "ruby": "3.3", "rails": "7.1", "postgres": "14", "mysql": "mariadb:11.8" },
             { "ruby": "3.3", "rails": "7.2", "postgres": "15" },
             { "ruby": "3.4", "rails": "8.0", "postgres": "16" },
-            { "ruby": "4.1", "rails": "8.1", "postgres": "19", "mysql": "3384=mysql:8.4" }
+            { "ruby": "4.1", "rails": "8.1", "postgres": "19", "mysql": "mysql:8.4" }
           ]') }}
     env:
       BUNDLE_GEMFILE: ${{ github.workspace }}/gemfiles/matrix.gemfile
       RAILS_VERSION: ${{ matrix.rails }}
       DB_ADAPTER: ${{ matrix.mysql && 'mysql2' }}
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/better_structure_sql_test
-      SERVERS: 5432=postgres:${{ matrix.postgres }} ${{ matrix.mysql }}
+      SERVERS: 5432=postgres:${{ matrix.postgres }} ${{ matrix.mysql && format('3384={0}', matrix.mysql) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
