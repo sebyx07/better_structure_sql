@@ -33,6 +33,11 @@ RSpec.describe BetterStructureSql::ZipGenerator do
     zip.tap { zip.setbyte(zip.index('a.sql') + 'a.sql'.bytesize, 0xff) } # An invalid deflate block type
   end
 
+  # The header in front of the file says that another field, of two bytes, follows the name
+  def wrong_header_zip
+    described_class.create_from_file_map('a.sql' => 'SELECT 1;' * 20).tap { |zip| zip.setbyte(28, 2) }
+  end
+
   def altered_zip
     zip = raw_zip(name: 'a.sql', data: 'CREATE TABLE a ();')
     checksum = [Zlib.crc32('CREATE TABLE a ();')].pack('V')
@@ -170,7 +175,7 @@ RSpec.describe BetterStructureSql::ZipGenerator do
     end
 
     it 'refuses a damaged file, which only shows when it is read' do
-      [undeflatable_zip, altered_zip].each do |zip|
+      [undeflatable_zip, wrong_header_zip, altered_zip].each do |zip|
         expect { described_class.validate_zip!(zip) }.to raise_error(described_class::ZipError, /a\.sql is damaged/)
       end
     end

@@ -23,9 +23,12 @@ module BetterStructureSql
           oids = parents.keys | parents.values.flatten.pluck(:oid)
           columns = fetch_all_columns(connection, oids)
           constraints = fetch_all_constraints(connection, oids)
-          sequences = fetch_owned_sequences(connection, oids)
+          sequences = fetch_owned_sequences(connection)
+          mark_serial_columns(columns, sequences)
           partitions, others = table_rows.partition { |row| row['partition'] }
-          adopt_orphaned_constraints(constraints, parents.slice(*others.pluck('oid')))
+          inheritance = parents.slice(*others.pluck('oid'))
+          order_inherited_columns(columns, inheritance)
+          adopt_orphaned_constraints(constraints, inheritance)
           link_not_null_constraints(columns, constraints, parents)
           mark_generated_keys(partitions.map { |row| [row['table_name'], row['oid'], parents[row['oid']].first&.fetch(:oid)] }, constraints)
           constraints.each_value { |list| mark_late_keys(list) }
@@ -127,7 +130,7 @@ module BetterStructureSql
             partition_bound: stable_sql(row['partition_bound']),
             attached: partition == :attached,
             partitions: [],
-            owned_sequences: sequences[oid],
+            owned_sequences: sequences[oid].reject { |owned| owned[:serial] },
             unlogged: row['unlogged'],
             access_method: chosen_access_method(row, partition),
             storage_parameters: row['storage_parameters'],
@@ -200,31 +203,6 @@ module BetterStructureSql
             parent[:partitions] << table
             nil
           end
-        end
-
-        # Batch fetch serial sequences owned by table columns (OWNED BY)
-        #
-        # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-        # @param oids [Array<Integer>] Table oids
-        # @return [Hash<Integer, Array<Hash>>] Hash of table oid => array of :sequence, :column hashes
-        def fetch_owned_sequences(connection, oids)
-          query = <<~SQL.squish
-            SELECT dep.refobjid AS table_oid, s.relname AS sequence_name, a.attname AS column_name
-            FROM pg_depend dep
-            JOIN pg_class s ON s.oid = dep.objid AND s.relkind = 'S'
-            JOIN pg_attribute a ON a.attrelid = dep.refobjid AND a.attnum = dep.refobjsubid
-            WHERE dep.classid = 'pg_class'::regclass
-              AND dep.refclassid = 'pg_class'::regclass
-              AND dep.deptype = 'a'
-              AND dep.refobjid IN (#{oid_list(oids)})
-            ORDER BY s.relname
-          SQL
-
-          result = Hash.new { |hash, key| hash[key] = [] }
-          connection.select_all(query).each do |row|
-            result[row['table_oid']] << { sequence: row['sequence_name'], column: row['column_name'] }
-          end
-          result
         end
       end
     end

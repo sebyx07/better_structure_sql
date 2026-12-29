@@ -6,6 +6,8 @@ module BetterStructureSql
   # What a page shows is bounded, whatever the schemas hold: changes per object
   # type, risks per change, the length of names, and lines and bytes of line diffs.
   module CompareHelper
+    include SchemaVersionsHelper
+
     # Actions and risk labels in the order they are counted, the worst first
     COUNTED = %i[destructive security added changed removed].freeze
     # Changes listed per object type
@@ -67,7 +69,7 @@ module BetterStructureSql
     def change_counts(items)
       counts = items.flat_map(&:labels).tally
       entries = COUNTED.filter_map do |label|
-        content_tag(:li, "#{number_with_delimiter(counts[label])} #{label}", class: label) if counts[label]
+        content_tag(:li, "#{delimited(counts[label])} #{label}", class: label) if counts[label]
       end
       content_tag(:ul, safe_join(entries), class: 'counts')
     end
@@ -112,7 +114,8 @@ module BetterStructureSql
         header = content_tag(:span, hunk.header, class: 'hunk') if change.action == :changed
         [header, *hunk.lines.map { |line| diff_line(line) }].compact
       end
-      content_tag(:pre, safe_join(lines, "\n"), class: 'diff', tabindex: 0)
+      diff = content_tag(:pre, safe_join(lines, "\n"), class: 'diff', tabindex: 0)
+      safe_join([reordered_text_notice([change.old_sql, change.new_sql].join("\n")), diff])
     end
 
     private
@@ -124,7 +127,7 @@ module BetterStructureSql
         content_tag(:li, safe_join([label, ' ', subject, truncate(risk.reason, length: MAX_NAME_LENGTH)]))
       end
       left_out = item.risks.size - entries.size
-      entries << content_tag(:li, safe_join([subject, "#{number_with_delimiter(left_out)} more"])) if left_out.positive?
+      entries << content_tag(:li, safe_join([subject, "#{delimited(left_out)} more"])) if left_out.positive?
       entries
     end
 

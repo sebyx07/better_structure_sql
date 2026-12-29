@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'rails_helper'
+require_relative '../../support/query_log'
 require_relative '../../../lib/better_structure_sql/adapters/postgresql_adapter'
 
 # Runs on a real server: what matters is what PostgreSQL records in pg_depend.
@@ -9,6 +10,14 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
   let(:dependencies) { BetterStructureSql::Adapters::PostgresqlAdapter.new(connection).fetch_dependencies(connection) }
 
   before { skip 'requires a PostgreSQL DATABASE_URL' unless connection.adapter_name.match?(/postg/i) }
+
+  # Without statistics, as after a load, the planner takes a list of thousands for one row. An inner join became a nested
+  # loop then, which read one side again for every row of the other
+  it 'joins its long lists in a way that does not depend on statistics' do
+    query = QueryLog.record(connection) { dependencies }.find { |sql| sql.include?('needed_type') }
+
+    expect(connection.select_values("EXPLAIN #{query}").grep(/Full Join/).size).to eq(2)
+  end
 
   describe 'views' do
     before do
@@ -48,7 +57,7 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
       )
     end
 
-    it 'need what the indexes and statistics of a materialized view call' do
+    it 'need the indexes and statistics of a materialized view, which are nodes of their own' do
       connection.execute(<<~SQL)
         CREATE FUNCTION deps_i(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT $1';
         CREATE FUNCTION deps_s(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT $1';
@@ -57,7 +66,11 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
         CREATE STATISTICS deps_m_stats ON id, deps_s(id) FROM deps_m;
       SQL
 
-      expect(dependencies['relation:deps_m']).to eq(['function:deps_i(integer)', 'function:deps_s(integer)', 'relation:deps_top'])
+      expect(dependencies).to include(
+        'relation:deps_m' => ['relation:deps_top', 'view_index:deps_m_index', 'view_statistics:deps_m_stats'],
+        'view_index:deps_m_index' => ['function:deps_i(integer)'],
+        'view_statistics:deps_m_stats' => ['function:deps_s(integer)']
+      )
     end
   end
 
@@ -130,6 +143,21 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
       SQL
 
       expect(dependencies['relation:deps_b']).to eq(['function:deps_plain()', 'relation:deps_a'])
+    end
+
+    it 'need what the functions of their indexes and of domain checks read, which run as well' do
+      connection.execute(<<~SQL)
+        CREATE FUNCTION deps_plus(integer) RETURNS bigint LANGUAGE sql IMMUTABLE AS 'SELECT count(*) + $1 FROM public.deps_z';
+        CREATE DOMAIN deps_domain AS integer CHECK (deps_plus(VALUE) > 0);
+        CREATE MATERIALIZED VIEW deps_b AS SELECT 1 AS n;
+        CREATE INDEX deps_b_index ON deps_b (deps_plus(n));
+        CREATE MATERIALIZED VIEW deps_c AS SELECT 1::deps_domain AS n;
+      SQL
+
+      expect(dependencies).to include(
+        'relation:deps_b' => ['relation:deps_z', 'view_index:deps_b_index'],
+        'relation:deps_c' => ['relation:deps_z', 'type:deps_domain']
+      )
     end
 
     it 'need a view with a "$" in its name' do
@@ -208,8 +236,31 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
       SQL
 
       expect(dependencies).to include(
-        'type:deps_domain' => ['function:deps_check(text)', 'function:deps_default()'],
+        'check:deps_domain.deps_domain_check' => ['function:deps_check(text)'],
+        'domain_default:deps_domain' => ['function:deps_default()'],
+        'type:deps_domain' => ['check:deps_domain.deps_domain_check', 'domain_default:deps_domain'],
         'type:deps_range' => ['function:deps_diff(integer, integer)']
+      )
+    end
+
+    it 'tells the default of a domain from its base type and collation, also when it needs the domain or a table' do
+      connection.execute(<<~SQL)
+        CREATE TYPE deps_enum AS ENUM ('a');
+        CREATE TABLE deps_t (id integer);
+        CREATE COLLATION deps_collation FROM "C";
+        CREATE DOMAIN deps_base AS deps_enum[] DEFAULT ARRAY['a'::deps_enum];
+        CREATE DOMAIN deps_text AS text COLLATE deps_collation DEFAULT num_nulls(NULL::deps_t)::text;
+        CREATE DOMAIN deps_own AS integer;
+        ALTER DOMAIN deps_own SET DEFAULT num_nulls(NULL::deps_own);
+      SQL
+
+      expect(dependencies).to include(
+        'domain_default:deps_base' => ['type:deps_enum'],
+        'type:deps_base' => ['domain_default:deps_base', 'type:deps_enum'],
+        'domain_default:deps_text' => ['relation:deps_t'],
+        'type:deps_text' => ['collation:deps_collation', 'domain_default:deps_text'],
+        'domain_default:deps_own' => ['type:deps_own'],
+        'type:deps_own' => ['domain_default:deps_own']
       )
     end
 
@@ -219,7 +270,7 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
         CREATE DOMAIN deps_domain AS integer CHECK (VALUE <@ deps_range(1, 5));
       SQL
 
-      expect(dependencies['type:deps_domain']).to eq(['function:deps_range(integer, integer)', 'type:deps_range'])
+      expect(dependencies['check:deps_domain.deps_domain_check']).to eq(['function:deps_range(integer, integer)', 'type:deps_range'])
     end
 
     it 'finds the collations and text search objects of types, functions and other text search objects' do
@@ -241,6 +292,24 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
         'type:deps_domain' => ['collation:deps_collation']
       )
     end
+  end
+
+  # CREATE EXTENSION creates them, whatever they need, and the doctor would report a cycle among them
+  it 'says nothing about what the objects of an extension need' do
+    connection.execute(<<~SQL)
+      CREATE EXTENSION citext;
+      CREATE VIEW deps_v AS SELECT 1 AS n;
+      CREATE FUNCTION deps_f(deps_v) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT 1';
+      CREATE OR REPLACE VIEW deps_v AS SELECT 1 AS n, deps_f(NULL::deps_v) AS m;
+      CREATE TABLE deps_t (v deps_v DEFAULT NULL::deps_v);
+    SQL
+    expect(dependencies.keys).to include('function:deps_f(deps_v)', 'relation:deps_v')
+
+    connection.execute('ALTER EXTENSION citext ADD VIEW deps_v; ALTER EXTENSION citext ADD FUNCTION deps_f(deps_v)')
+
+    needs = BetterStructureSql::Adapters::PostgresqlAdapter.new(connection).fetch_dependencies(connection)
+    expect(needs.slice('function:deps_f(deps_v)', 'relation:deps_v')).to eq({})
+    expect(needs['relation:deps_t']).to eq(['relation:deps_v'])
   end
 
   it 'lets a thesaurus wait for the dictionaries its options can name' do
@@ -269,16 +338,75 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Dependencies do
         CREATE TABLE deps_generated (p deps_pair, s integer GENERATED ALWAYS AS (deps_sum(p)) STORED);
         CREATE TABLE deps_child () INHERITS (deps_generated);
         CREATE TABLE deps_partitioned (p deps_pair) PARTITION BY LIST (deps_sum(p));
-        CREATE TABLE deps_excluded (p deps_pair, EXCLUDE (deps_sum(p) WITH =));
       SQL
 
       needs = ['function:deps_sum(deps_pair)', 'relation:deps_pair']
       expect(dependencies).to eq(
         'function:deps_sum(deps_pair)' => ['relation:deps_pair'],
         'relation:deps_child' => ['function:deps_sum(deps_pair)', 'relation:deps_generated', 'relation:deps_pair'],
-        'relation:deps_excluded' => needs,
         'relation:deps_generated' => needs,
         'relation:deps_partitioned' => needs
+      )
+    end
+
+    # Its table is not in the dump, and the root is the same with and without it
+    it 'do not need what only a foreign partition needs' do
+      connection.execute(<<~SQL)
+        CREATE FOREIGN DATA WRAPPER deps_wrapper;
+        CREATE SERVER deps_server FOREIGN DATA WRAPPER deps_wrapper;
+        CREATE FUNCTION deps_next() RETURNS integer LANGUAGE sql BEGIN ATOMIC SELECT max(a) FROM deps_pair; END;
+        CREATE TABLE deps_parts (id integer, a integer DEFAULT 1) PARTITION BY LIST (id);
+        CREATE FOREIGN TABLE deps_part PARTITION OF deps_parts (a DEFAULT deps_next(), CONSTRAINT deps_y CHECK (deps_sum(ROW(id, a)::deps_pair) > 0))
+          DEFAULT SERVER deps_server;
+      SQL
+
+      expect(dependencies.keys).to eq(%w[function:deps_next() function:deps_sum(deps_pair)])
+    end
+
+    # That is the table whose statement creates it: a dump has nothing of the other schema
+    it 'count a partition as its topmost ancestor in the schema' do
+      connection.execute(<<~SQL)
+        CREATE SCHEMA deps_other;
+        CREATE FUNCTION deps_next() RETURNS integer LANGUAGE sql BEGIN ATOMIC SELECT max(a) FROM deps_pair; END;
+        CREATE TABLE deps_other.deps_root (id integer, a integer) PARTITION BY LIST (id);
+        CREATE TABLE deps_middle PARTITION OF deps_other.deps_root DEFAULT PARTITION BY LIST (a);
+        CREATE TABLE deps_part PARTITION OF deps_middle (a DEFAULT deps_next()) DEFAULT;
+      SQL
+
+      expect(dependencies.except('function:deps_next()', 'function:deps_sum(deps_pair)')).to eq(
+        'default:deps_middle.a' => ['function:deps_next()'], 'relation:deps_middle' => ['default:deps_middle.a']
+      )
+    end
+
+    it 'need everything the expression of a generated column uses' do
+      connection.execute(<<~SQL)
+        CREATE VIEW deps_v AS SELECT 1 AS n;
+        CREATE TYPE deps_type AS (n integer);
+        CREATE COLLATION deps_collation FROM "C";
+        CREATE TABLE deps_generated (
+          t text,
+          s integer GENERATED ALWAYS AS (num_nulls(NULL::deps_v, NULL::deps_type)) STORED,
+          c boolean GENERATED ALWAYS AS (t < 'a' COLLATE deps_collation) STORED
+        );
+      SQL
+
+      expect(dependencies['relation:deps_generated']).to eq(['collation:deps_collation', 'relation:deps_v', 'type:deps_type'])
+    end
+
+    it 'need exclusion constraints through nodes of their own, those of a partition through its root' do
+      connection.execute(<<~SQL)
+        CREATE TABLE deps_excluded (p deps_pair, CONSTRAINT deps_x EXCLUDE (deps_sum(p) WITH =));
+        CREATE TABLE deps_parts (id integer, a integer, b integer) PARTITION BY LIST (id);
+        CREATE TABLE deps_part PARTITION OF deps_parts DEFAULT;
+        ALTER TABLE deps_part ADD CONSTRAINT deps_y EXCLUDE (deps_sum(ROW(a, b)::deps_pair) WITH =);
+      SQL
+
+      expect(dependencies).to eq(
+        'check:deps_excluded.deps_x' => ['function:deps_sum(deps_pair)'],
+        'check:deps_parts.deps_y' => ['function:deps_sum(deps_pair)', 'relation:deps_pair'],
+        'function:deps_sum(deps_pair)' => ['relation:deps_pair'],
+        'relation:deps_excluded' => ['check:deps_excluded.deps_x', 'relation:deps_pair'],
+        'relation:deps_parts' => ['check:deps_parts.deps_y']
       )
     end
 

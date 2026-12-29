@@ -20,7 +20,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
     # Create directory and write schema file
     FileUtils.mkdir_p(output_path.dirname)
-    File.write(output_path, '-- Schema content v1')
+    File.write(output_path, 'SELECT 1; -- Schema content v1')
   end
 
   after do
@@ -66,7 +66,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       result = BetterStructureSql::SchemaVersions.store_current(connection)
 
       expect(result.stored?).to be true
-      expect(result.version.reload.content).to eq('-- Schema content v1')
+      expect(result.version.reload.content).to eq('SELECT 1; -- Schema content v1')
       expect(BetterStructureSql::SchemaVersions.store_current(connection)).to have_attributes(skipped?: true, version_id: result.version_id)
     end
 
@@ -76,7 +76,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       initial_hash = initial_result.version.content_hash
 
       # Change schema content
-      File.write(output_path, '-- Schema content v2')
+      File.write(output_path, 'SELECT 1; -- Schema content v2')
 
       # Attempt to store again with changes
       result = BetterStructureSql::SchemaVersions.store_current(connection)
@@ -109,7 +109,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     it 'treats the most recently inserted version as latest when timestamps tie' do
       timestamp = Time.current.change(usec: 0)
       first = BetterStructureSql::SchemaVersions.store_current(connection).version
-      File.write(output_path, '-- Schema content v2')
+      File.write(output_path, 'SELECT 1; -- Schema content v2')
       second = BetterStructureSql::SchemaVersions.store_current(connection).version
       BetterStructureSql::SchemaVersion.where(id: [first.id, second.id]).update_all(created_at: timestamp)
 
@@ -126,7 +126,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
       # Create multi-file directory structure
       FileUtils.mkdir_p(multi_file_path.join('01_tables'))
-      File.write(multi_file_path.join('_header.sql'), 'SET a.b = 1;')
+      File.write(multi_file_path.join('_header.sql'), 'SELECT 1;')
       File.write(multi_file_path.join('01_tables', '000001.sql'), 'CREATE TABLE users (id serial);')
     end
 
@@ -138,7 +138,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       # Recreate directory with same content
       FileUtils.rm_rf(multi_file_path)
       FileUtils.mkdir_p(multi_file_path.join('01_tables'))
-      File.write(multi_file_path.join('_header.sql'), 'SET a.b = 1;')
+      File.write(multi_file_path.join('_header.sql'), 'SELECT 1;')
       File.write(multi_file_path.join('01_tables', '000001.sql'), 'CREATE TABLE users (id serial);')
 
       # Attempt to store again
@@ -178,7 +178,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       version = BetterStructureSql::SchemaVersions.store_current(connection).version
 
       expect(version.content).to eq(
-        "SET a.b = 1;\n\nCREATE TABLE users (id serial);\n\nCREATE TABLE cars ();\n\n\nINSERT 1;\n"
+        "SELECT 1;\n\nCREATE TABLE users (id serial);\n\nCREATE TABLE cars ();\n\n\nINSERT 1;\n"
       )
       expect(version.content_hash).to eq(Digest::MD5.hexdigest(version.content))
       expect(version.file_count).to eq(4)
@@ -218,7 +218,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
     it 'stores a version of its own when the schema moves from a file to a directory with the same text' do
       config.output_path = output_path
-      File.write(output_path, "SET a.b = 1;\n\nCREATE TABLE users (id serial);")
+      File.write(output_path, "SELECT 1;\n\nCREATE TABLE users (id serial);")
       single = BetterStructureSql::SchemaVersions.store_current(connection).version
       config.output_path = multi_file_path
 
@@ -234,11 +234,28 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       before = BetterStructureSql::SchemaVersions.store_current(connection).version
       stub_const('BetterStructureSql::ZipGenerator::MAX_NAME_BYTES', 30)
       File.write(multi_file_path.join("#{'long' * 10}.txt"), 'a name longer than an archive may have')
-      File.write(multi_file_path.join('_header.sql'), 'SET a.b = 2;')
+      File.write(multi_file_path.join('_header.sql'), 'SELECT 2;')
 
       expect { BetterStructureSql::SchemaVersions.store_current(connection) }
         .to raise_error(BetterStructureSql::SchemaVersionError, /not stored.*could not be restored: Unsafe/)
       expect(BetterStructureSql::SchemaVersion.ids).to eq([before.id])
+    end
+
+    it 'names the file that a load would refuse to read' do
+      File.write(multi_file_path.join('01_tables/000001.sql'), "CREATE TABLE cars (id bigint);\n\nCREATE TABLE users (name text DEFAULT 'abc")
+
+      expect { BetterStructureSql::SchemaVersions.store_current(connection) }
+        .to raise_error(BetterStructureSql::SchemaVersionError, %r{not stored.*could not be restored: 01_tables/000001\.sql:3: .*ends within a string})
+      expect(BetterStructureSql::SchemaVersion.count).to eq(0)
+    end
+
+    # The files of two dumps
+    it 'stores nothing of a directory whose dump was interrupted' do
+      File.write(multi_file_path.join('_header.sql'), BetterStructureSql::FileWriter.const_get(:UNFINISHED_HEADER, false))
+
+      expect { BetterStructureSql::SchemaVersions.store_current(connection) }
+        .to raise_error(BetterStructureSql::SchemaVersionError, /not stored.*could not be restored: _header\.sql:1: .*ends within a comment/)
+      expect(BetterStructureSql::SchemaVersion.count).to eq(0)
     end
 
     it 'refuses a directory that is larger than an archive may be, before it reads the files' do
@@ -290,10 +307,10 @@ RSpec.describe 'Schema version deduplication', type: :integration do
         thread = Thread.new { BetterStructureSql::FileWriter.new.read_directory(multi_file_path) }
         expect(thread.join(0.3)).to be_nil
 
-        File.write(multi_file_path.join('_header.sql'), 'SET a.b = 2;')
+        File.write(multi_file_path.join('_header.sql'), 'SELECT 2;')
         thread
       end
-      expect(reader.value).to include('_header.sql' => 'SET a.b = 2;')
+      expect(reader.value).to include('_header.sql' => 'SELECT 2;')
     end
 
     it 'takes text and archive from one read of the files, also when a dump rewrites them meanwhile' do
@@ -321,7 +338,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
   describe 'production workflow simulation' do
     it 'handles repeated deploys without schema changes' do
       # Deploy 1: Initial schema
-      File.write(output_path, '-- Initial schema')
+      File.write(output_path, 'SELECT 1; -- Initial schema')
       result1 = BetterStructureSql::SchemaVersions.store_current(connection)
       expect(result1.stored?).to be true
 
@@ -341,7 +358,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       stored_results = []
 
       # Deploy 1: Initial schema
-      File.write(output_path, '-- Schema v1')
+      File.write(output_path, 'SELECT 1; -- Schema v1')
       stored_results << BetterStructureSql::SchemaVersions.store_current(connection)
 
       # Deploy 2: No changes (skipped)
@@ -369,15 +386,15 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
     it 'tracks version count correctly across mixed operations' do
       # Store 3 unique versions
-      File.write(output_path, '-- v1')
+      File.write(output_path, 'SELECT 1; -- v1')
       r1 = BetterStructureSql::SchemaVersions.store_current(connection)
       expect(r1.total_count).to eq(1)
 
-      File.write(output_path, '-- v2')
+      File.write(output_path, 'SELECT 1; -- v2')
       r2 = BetterStructureSql::SchemaVersions.store_current(connection)
       expect(r2.total_count).to eq(2)
 
-      File.write(output_path, '-- v3')
+      File.write(output_path, 'SELECT 1; -- v3')
       r3 = BetterStructureSql::SchemaVersions.store_current(connection)
       expect(r3.total_count).to eq(3)
 
@@ -387,7 +404,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       expect(r4.total_count).to eq(3)
 
       # Store another
-      File.write(output_path, '-- v4')
+      File.write(output_path, 'SELECT 1; -- v4')
       r5 = BetterStructureSql::SchemaVersions.store_current(connection)
       expect(r5.total_count).to eq(4)
     end
@@ -430,7 +447,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
     it 'does not delete single file after storing' do
       config.output_path = output_path # Switch back to single-file mode
-      File.write(output_path, '-- Schema')
+      File.write(output_path, 'SELECT 1; -- Schema')
 
       result = BetterStructureSql::SchemaVersions.store_current(connection)
 
@@ -446,14 +463,14 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       result = BetterStructureSql::SchemaVersions.store_current(connection, config: other_config)
 
       expect(result.version.output_mode).to eq('single_file')
-      expect(result.version.content).to eq('-- Schema content v1')
+      expect(result.version.content).to eq('SELECT 1; -- Schema content v1')
     end
   end
 
   describe 'retention cleanup' do
     it 'deletes exactly the oldest versions beyond the limit' do
       ids = Array.new(5) do |i|
-        File.write(output_path, "-- Schema v#{i}")
+        File.write(output_path, "SELECT #{i};")
         BetterStructureSql::SchemaVersions.store_current(connection).version.id
       end
       config.schema_versions_limit = 2
@@ -464,7 +481,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
     it 'does not load version content while deleting' do
       3.times do |i|
-        File.write(output_path, "-- Schema v#{i}")
+        File.write(output_path, "SELECT #{i};")
         BetterStructureSql::SchemaVersions.store_current(connection)
       end
       config.schema_versions_limit = 1
@@ -481,7 +498,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       BetterStructureSql::SchemaVersions.store_current(connection).version.tap { |version| version.update_columns(created_at: 5.minutes.from_now) }
     end
 
-    before { File.write(output_path, '-- Schema content v2') }
+    before { File.write(output_path, 'SELECT 1; -- Schema content v2') }
 
     it 'keeps the version it stored, and deletes the older one' do
       config.schema_versions_limit = 1
@@ -555,7 +572,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
     it 'stores the same new schema once' do
       BetterStructureSql::SchemaVersions.store_current(connection)
-      File.write(output_path, '-- Schema content v2')
+      File.write(output_path, 'SELECT 1; -- Schema content v2')
 
       stored = store_current_while_another_process_waits { store_in_another_process }
 
@@ -566,9 +583,9 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
     it 'does so for a process that read the latest version before the one that is the latest now' do
       BetterStructureSql::SchemaVersions.store_current(connection)
-      File.write(output_path, '-- Schema content v3')
+      File.write(output_path, 'SELECT 1; -- Schema content v3')
       resume = store_in_another_process_and_pause
-      content = '-- Schema content v2'
+      content = 'SELECT 1; -- Schema content v2'
       BetterStructureSql::SchemaVersions.store(content:, content_hash: Digest::MD5.hexdigest(content), format_type: 'sql', pg_version: '1')
 
       stored = store_current_while_another_process_waits { resume << true }
@@ -579,9 +596,9 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
     it 'stores what is on disk when it is its turn, not what was there when it was called' do
       BetterStructureSql::SchemaVersions.store_current(connection)
-      File.write(output_path, '-- Schema content v2')
+      File.write(output_path, 'SELECT 1; -- Schema content v2')
       resume = store_in_another_process_and_pause
-      File.write(output_path, '-- Schema content v3')
+      File.write(output_path, 'SELECT 1; -- Schema content v3')
       stored = BetterStructureSql::SchemaVersions.store_current(connection)
       resume << true
 
@@ -593,7 +610,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     it 'does so in a transaction of the caller that has read the versions before' do
       skip 'MariaDB refuses it: "Record has changed since last read"' if version_connection.try(:mariadb?)
       BetterStructureSql::SchemaVersions.store_current(connection)
-      File.write(output_path, '-- Schema content v2')
+      File.write(output_path, 'SELECT 1; -- Schema content v2')
 
       BetterStructureSql::SchemaVersion.transaction do
         expect(BetterStructureSql::SchemaVersion.count).to eq(1)
@@ -609,17 +626,17 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       skip 'MariaDB refuses it: "Record has changed since last read"' if version_connection.try(:mariadb?)
       config.schema_versions_limit = 1
       BetterStructureSql::SchemaVersions.store_current(connection)
-      File.write(output_path, '-- Schema content v2')
+      File.write(output_path, 'SELECT 1; -- Schema content v2')
 
       BetterStructureSql::SchemaVersion.transaction do
         expect(BetterStructureSql::SchemaVersion.count).to eq(1)
         store_in_another_process
         @other_process.join
-        File.write(output_path, '-- Schema content v3')
+        File.write(output_path, 'SELECT 1; -- Schema content v3')
 
         expect(BetterStructureSql::SchemaVersions.store_current(connection)).to have_attributes(stored?: true, total_count: 1)
       end
-      expect(BetterStructureSql::SchemaVersion.pluck(:content)).to eq(['-- Schema content v3'])
+      expect(BetterStructureSql::SchemaVersion.pluck(:content)).to eq(['SELECT 1; -- Schema content v3'])
     end
   end
 
@@ -690,6 +707,48 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     it_behaves_like 'one version for all processes'
   end
 
+  # With a limit of 1 the cleanup would delete the only version a restore accepts
+  describe 'a schema that a restore would refuse' do
+    before { config.schema_versions_limit = 1 }
+
+    {
+      'a file that was cut off in a string' => ["CREATE TABLE cars (id bigint);\nCREATE TABLE users (name text DEFAULT 'abc", /ends within a string/],
+      'a file that was cut off in a comment' => ["CREATE TABLE cars (id bigint);\n/* A dump into", /ends within a comment/],
+      'an unfinished merge' => ["CREATE TABLE cars (id bigint);\n<<<<<<< HEAD\nCREATE TABLE cars (id bigint);\n=======\n>>>>>>> main\n", /markers of a merge conflict/],
+      'a file of comments only' => ['-- Schema', /no statement/],
+      'a dump of MySQL' => ["SET foreign_key_checks = 0;\nCREATE TABLE cars (id bigint);\n", /dump of another database/]
+    }.each do |description, (content, reason)|
+      it "is not stored when it is #{description}, and the version before stays" do
+        File.write(output_path, 'CREATE TABLE cars (id bigint);')
+        before = BetterStructureSql::SchemaVersions.store_current(connection).version
+        File.write(output_path, content)
+
+        expect { BetterStructureSql::SchemaVersions.store_current(connection) }
+          .to raise_error(BetterStructureSql::SchemaVersionError, /The schema was not stored, because it could not be restored: .*#{reason}/)
+        expect(BetterStructureSql::SchemaVersion.ids).to eq([before.id])
+      end
+    end
+
+    it 'is not stored when it is Ruby that does not parse' do
+      config.output_path = File.join(temp_dir, 'schema.rb')
+      File.write(config.output_path, "ActiveRecord::Schema.define do\n")
+
+      expect { BetterStructureSql::SchemaVersions.store_current(connection) }
+        .to raise_error(BetterStructureSql::SchemaVersionError, /not stored.*schema\.rb:\d+: .*syntax error/m)
+      expect(BetterStructureSql::SchemaVersion.count).to eq(0)
+    end
+
+    # An earlier release did not ask
+    it 'is refused also when the latest version is the same' do
+      content = "CREATE TABLE cars (id bigint);\n/* A dump into"
+      File.write(output_path, content)
+      BetterStructureSql::SchemaVersions.store(content:, content_hash: Digest::MD5.hexdigest(content), format_type: 'sql', pg_version: '1')
+
+      expect { BetterStructureSql::SchemaVersions.store_current(connection) }
+        .to raise_error(BetterStructureSql::SchemaVersionError, /not stored.*ends within a comment/)
+    end
+  end
+
   describe 'retention with deduplication' do
     before do
       config.schema_versions_limit = 3
@@ -722,7 +781,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     it 'retains only unique versions within limit' do
       # Store 5 unique versions
       5.times do |i|
-        File.write(output_path, "-- Schema v#{i}")
+        File.write(output_path, "SELECT #{i};")
         BetterStructureSql::SchemaVersions.store_current(connection)
       end
 
@@ -738,13 +797,13 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       config.schema_versions_limit = 2
 
       # Store 3 unique versions
-      File.write(output_path, '-- v1')
+      File.write(output_path, 'SELECT 1; -- v1')
       BetterStructureSql::SchemaVersions.store_current(connection)
 
-      File.write(output_path, '-- v2')
+      File.write(output_path, 'SELECT 1; -- v2')
       v2 = BetterStructureSql::SchemaVersions.store_current(connection)
 
-      File.write(output_path, '-- v3')
+      File.write(output_path, 'SELECT 1; -- v3')
       v3 = BetterStructureSql::SchemaVersions.store_current(connection)
 
       # Oldest version (v1) deleted by retention
@@ -763,10 +822,10 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       config.schema_versions_limit = 2
 
       # Store 2 versions
-      File.write(output_path, '-- v1')
+      File.write(output_path, 'SELECT 1; -- v1')
       BetterStructureSql::SchemaVersions.store_current(connection)
 
-      File.write(output_path, '-- v2')
+      File.write(output_path, 'SELECT 1; -- v2')
       BetterStructureSql::SchemaVersions.store_current(connection)
 
       expect(BetterStructureSql::SchemaVersion.count).to eq(2)
@@ -778,7 +837,7 @@ RSpec.describe 'Schema version deduplication', type: :integration do
       expect(BetterStructureSql::SchemaVersion.count).to eq(initial_count)
 
       # Store new version (cleanup triggered, oldest deleted)
-      File.write(output_path, '-- v3')
+      File.write(output_path, 'SELECT 1; -- v3')
       v3 = BetterStructureSql::SchemaVersions.store_current(connection)
       expect(v3.stored?).to be true
       expect(BetterStructureSql::SchemaVersion.count).to eq(2)
@@ -787,13 +846,13 @@ RSpec.describe 'Schema version deduplication', type: :integration do
 
   describe 'hash consistency' do
     it 'produces same hash for identical content' do
-      File.write(output_path, '-- Identical schema')
+      File.write(output_path, 'SELECT 1; -- Identical schema')
 
       r1 = BetterStructureSql::SchemaVersions.store_current(connection)
       hash1 = r1.version.content_hash
 
       File.delete(output_path)
-      File.write(output_path, '-- Identical schema')
+      File.write(output_path, 'SELECT 1; -- Identical schema')
 
       r2 = BetterStructureSql::SchemaVersions.store_current(connection)
 
@@ -802,10 +861,10 @@ RSpec.describe 'Schema version deduplication', type: :integration do
     end
 
     it 'produces different hash for different content' do
-      File.write(output_path, '-- Schema A')
+      File.write(output_path, 'SELECT 1; -- Schema A')
       r1 = BetterStructureSql::SchemaVersions.store_current(connection)
 
-      File.write(output_path, '-- Schema B')
+      File.write(output_path, 'SELECT 1; -- Schema B')
       r2 = BetterStructureSql::SchemaVersions.store_current(connection)
 
       expect(r1.version.content_hash).not_to eq(r2.version.content_hash)

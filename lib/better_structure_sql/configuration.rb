@@ -12,7 +12,8 @@ module BetterStructureSql
     # Database families the gem reads; :auto detects it from the connection
     ADAPTERS = %i[auto postgresql mysql sqlite].freeze
 
-    # Options that are either true or false
+    # Options that are either true or false. sort_tables has no effect: tables are always sorted by name. It is
+    # accepted because the installer of 0.1 to 0.3 wrote it, and without it those applications would not boot
     TOGGLES = %i[
       replace_default_dump
       replace_default_load

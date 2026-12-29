@@ -203,7 +203,7 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Tables do
     SQL
 
     expect(count_queries.call).to eq(before)
-    expect(before).to eq(6)
+    expect(before).to eq(7)
   end
 
   it 'names a column that a parent generates and the child does not: a load would make it a generated one' do
@@ -255,6 +255,47 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Tables do
     connection.execute("DROP TABLE tables_wide; #{sql}")
     expect(table_sql('tables_wide')).to eq(sql)
     expect(connection.select_value('SELECT last_value FROM tables_wide_id_seq')).to eq(3_000_000_000)
+  end
+
+  it 'names the column whose default the server returns as invalid text' do
+    skip 'only PostgreSQL 14 stores half a character in a "char"' if server_version >= 150_000
+
+    connection.execute(%(CREATE TABLE tables_letters (letter "char" DEFAULT 'é')))
+
+    expect { table_sql('tables_letters') }
+      .to raise_error(BetterStructureSql::IntrospectionError, /for column "tables_letters"\."letter": '\?'::"char"/)
+  end
+
+  it 'restores an identity sequence that is logged when its table is not' do
+    skip 'sequences can be unlogged from PostgreSQL 15 on' if server_version < 150_000
+
+    connection.execute(<<~SQL)
+      CREATE UNLOGGED TABLE tables_unlogged (id bigint GENERATED ALWAYS AS IDENTITY);
+      ALTER SEQUENCE tables_unlogged_id_seq SET LOGGED;
+    SQL
+
+    expect(table_sql('tables_unlogged').lines.last).to eq('ALTER SEQUENCE "tables_unlogged_id_seq" SET LOGGED;')
+  end
+
+  # PostgreSQL 14 cannot do anything else, and does not know SET LOGGED
+  it 'says nothing about the identity sequence of an unlogged table' do
+    connection.execute('CREATE UNLOGGED TABLE tables_unlogged (id bigint GENERATED ALWAYS AS IDENTITY)')
+
+    expect(table_sql('tables_unlogged')).not_to include('ALTER SEQUENCE')
+  end
+
+  it 'lists the columns of a child in the order a reload gives them: those of the parents first, in their order' do
+    connection.execute(<<~SQL)
+      CREATE TABLE tables_first (a integer, b integer);
+      CREATE TABLE tables_second (c integer, b integer);
+      CREATE TABLE tables_heir (own integer, c integer, b integer, a integer);
+      CREATE TABLE tables_heir_of_heir (a integer, late integer, own integer, b integer, c integer);
+      ALTER TABLE tables_heir INHERIT tables_first, INHERIT tables_second;
+      ALTER TABLE tables_heir_of_heir INHERIT tables_heir;
+    SQL
+    columns = adapter.fetch_tables(connection).to_h { |table| [table[:name], table[:columns].pluck(:name)] }
+
+    expect(columns).to include('tables_heir' => %w[a b c own], 'tables_heir_of_heir' => %w[a b c own late])
   end
 
   it 'keeps the constraints of a child whose parent dropped them with the column, though PostgreSQL marks them as inherited' do

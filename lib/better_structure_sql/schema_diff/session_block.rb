@@ -12,7 +12,15 @@ module BetterStructureSql
     # which names the object of a joined block.
     module SessionBlock
       OPENING = /\ASET\s+@saved_/i
+      # The first statement and the last one of a joined block
+      AROUND = /#{OPENING}[^;]*;\s*|(?<=;)\n[^\n]*\z/
       CLOSING = /\ASET\s+\w+\s*=\s*@saved_/i
+
+      # @param sql [String] A joined block, or any other statement
+      # @return [String] The statement without the SET around it
+      def self.inner(sql)
+        sql.match?(OPENING) ? sql.gsub(AROUND, '') : sql
+      end
 
       # @param items [Array] Statements in dump order, in any form
       # @yieldparam item [Object]

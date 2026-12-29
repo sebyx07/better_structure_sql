@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
-require 'active_support/core_ext/file/atomic'
 require 'digest'
+require 'fileutils'
+require 'securerandom'
 
 module BetterStructureSql
   # Writes schema output to a single file or to a directory of files
@@ -56,6 +57,20 @@ module BetterStructureSql
     PLAIN_NAME = /\A[a-z0-9_]{1,#{MAX_STEM_LENGTH}}\z/
     WINDOWS_DEVICE_NAME = /\A(?:con|prn|aux|nul|com\d|lpt\d)\z/
 
+    # Files that are not complete yet. A process that is killed leaves them behind, and the next dump into the directory removes them.
+    TEMPORARY_FILENAME = '.better_structure_sql-%s.tmp'
+    TEMPORARY_FILES = format(TEMPORARY_FILENAME, '*').freeze
+    private_constant :TEMPORARY_FILENAME, :TEMPORARY_FILES
+
+    # The header while files of the previous dump and of the new one stand side by side. SchemaLoader refuses a file that ends
+    # within a comment, and so does the client of every database.
+    UNFINISHED_HEADER = "/* A dump into this directory was interrupted, so its files do not belong together. Dump again.\n"
+    private_constant :UNFINISHED_HEADER
+
+    # Answers to chown and chmod for somebody else's file in a directory we may write to, on mounts that give all files
+    # one owner and mode (SMB, Azure Files, Windows drives in WSL), and for an owner the container's user namespace lacks
+    NOT_ALLOWED_HERE = [Errno::EPERM, Errno::EACCES, Errno::EINVAL, Errno::EOPNOTSUPP, Errno::ENOSYS].freeze
+
     # The files of a schema directory that a dump wrote; the others are hand-written
     #
     # @param directory [Pathname, String] Schema directory
@@ -105,10 +120,13 @@ module BetterStructureSql
     # Write complete schema to a single file
     # @param path [String] The file path
     # @param content [String] The complete SQL content
+    # @raise [FileError] If it cannot be written; the previous file is still there then
     def write_single_file(path, content)
       full_path = Rails.root.join(path).to_s
-      FileUtils.mkdir_p(File.dirname(full_path))
-      write_file(full_path, content)
+      reporting_failure(path) do
+        FileUtils.mkdir_p(File.dirname(full_path))
+        write_file(full_path, content)
+      end
     end
 
     # Write schema sections to the files of config.file_layout
@@ -116,27 +134,36 @@ module BetterStructureSql
     # Files left over from a previous dump are removed so the directory always
     # mirrors the current schema (the loader executes every SQL file it finds).
     # Of two dumps at once, the second one waits: what is left is one complete dump.
+    # A dump that is killed leaves one too, or a directory that does not load.
     #
     # @param base_path [String] The base directory path
     # @param sections [Hash<Symbol, Array<Statement>>] SECTION_DIRECTORIES key => statements in load order
     # @param header [String, nil] The header content (SET statements, etc.)
-    # @yieldparam file_map [Hash<String, String>] The return value
-    # @yieldreturn [String, nil] Manifest JSON, nil for a dump without a manifest
+    # @param manifest [String, nil] Content of the manifest, nil for a dump without one
     # @return [Hash<String, String>] Map of relative file path => content, in load order
-    # @raise [FileError] If the dump needs the name of a hand-written file; nothing is written then
-    def write_multi_file(base_path, sections, header)
+    # @raise [FileError] If a file cannot be written, or the dump needs the name of a hand-written one;
+    #   the previous dump is still there then
+    def write_multi_file(base_path, sections, header, manifest: nil)
       full_base_path = Rails.root.join(base_path).to_s
       file_map = build_file_map(sections)
-      FileUtils.mkdir_p(full_base_path)
+      contents = { HEADER_FILENAME => header.present? ? "#{header}\n" : '', **file_map.transform_values { |sql| "#{sql}\n" } }
+      contents[MANIFEST_FILENAME] = manifest if manifest
 
-      exclusively(full_base_path) do
-        changed = file_map.reject { |path, content| unchanged?(File.join(full_base_path, path), "#{content}\n") }
-        refuse_hand_written_files(base_path, changed.keys)
-        write_file(File.join(full_base_path, HEADER_FILENAME), header.present? ? "#{header}\n" : '')
-        FileUtils.mkdir_p(changed.keys.map { |path| File.join(full_base_path, File.dirname(path)) }.uniq)
-        changed.each { |path, content| replace_file(File.join(full_base_path, path), "#{content}\n") }
-        remove_stale_files(full_base_path, file_map)
-        write_manifest(base_path, yield(file_map)) if block_given?
+      reporting_failure(base_path) do
+        FileUtils.mkdir_p(full_base_path)
+        exclusively(full_base_path) do
+          changed = contents.reject { |path, content| unchanged?(File.join(full_base_path, path), content) }
+          refuse_hand_written_files(base_path, changed.keys & file_map.keys)
+          stale = stale_files(full_base_path, contents)
+          FileUtils.mkdir_p(changed.keys.map { |path| File.join(full_base_path, File.dirname(path)) }.uniq)
+
+          header_content = contents.fetch(HEADER_FILENAME)
+          changed = [[HEADER_FILENAME, UNFINISHED_HEADER], *changed.except(HEADER_FILENAME), [HEADER_FILENAME, header_content]] if changed.size + stale.size > 1
+          replace_files(changed.map { |path, content| [File.join(full_base_path, path), content] }) do
+            stale.each { |path| delete_file(File.join(full_base_path, path)) }
+          end
+          remove_empty_directories(full_base_path)
+        end
       end
       file_map
     end
@@ -157,17 +184,14 @@ module BetterStructureSql
       end
     end
 
-    # Write the manifest file, or remove a leftover one when content is nil
-    # @param base_path [String] The base directory path
-    # @param content [String, nil] Manifest JSON
-    def write_manifest(base_path, content)
-      manifest_path = Rails.root.join(base_path, MANIFEST_FILENAME).to_s
-      return FileUtils.rm_f(manifest_path) if content.nil?
-
-      write_file(manifest_path, content)
-    end
-
     private
+
+    # The errors of the system name no option and no path of the application
+    def reporting_failure(path)
+      yield
+    rescue SystemCallError => e
+      raise FileError, "Cannot write the schema to #{path}: #{e.message}"
+    end
 
     def refuse_oversized(base_path, bytes)
       limit = ZipGenerator::MAX_UNCOMPRESSED_SIZE
@@ -192,15 +216,14 @@ module BetterStructureSql
     # @return [Hash<String, String>] Map of relative file path => content, in load order
     def build_file_map(sections)
       group_sections_by_directory(sections).each_with_object({}) do |(directory_name, statements), file_map|
-        directory_files(directory_name, statements).each { |filename, content| file_map["#{directory_name}/#{filename}"] = content }
+        directory_files(statements).each { |filename, content| file_map["#{directory_name}/#{filename}"] = content }
       end
     end
 
-    # Split the statements of one directory into files. The schema_migrations
-    # versions are one long list, not objects: they are always chunked.
+    # Split the statements of one directory into files
     # @return [Hash<String, String>] File name => content, in load order
-    def directory_files(directory_name, statements)
-      return object_files(statements) if config.file_layout == :per_object && directory_name != SECTION_DIRECTORIES[:migrations]
+    def directory_files(statements)
+      return object_files(statements) if config.file_layout == :per_object
 
       chunk_section(statements.map(&:sql), config.max_lines_per_file).each.with_index(1).to_h do |chunk, index|
         [format_filename(index), chunk.join(OBJECT_SEPARATOR)]
@@ -256,19 +279,27 @@ module BetterStructureSql
                        '(the gem never writes a name with a second dot), or delete them'
     end
 
-    # Remove files (and emptied section directories) that an earlier dump wrote and this one did not
-    def remove_stale_files(full_base_path, file_map)
-      (SECTION_DIRECTORIES.values | RETIRED_DIRECTORIES).each do |directory_name|
-        section_dir = File.join(full_base_path, directory_name)
-        next unless File.directory?(section_dir)
+    # Files that an earlier dump wrote and this one does not, and what a process that was killed left behind:
+    # nobody else writes to the directory now
+    #
+    # @param contents [Hash<String, String>] Files of this dump by their paths
+    # @return [Array<String>] Paths relative to the directory
+    def stale_files(full_base_path, contents)
+      found = section_directories(full_base_path).flat_map { |name| Dir.glob("#{name}/*.sql", base: full_base_path) }
+      stale = (found - contents.keys).select { |path| File.join(full_base_path, path).then { |file| !File.directory?(file) && self.class.generated?(file) } }
+      stale += Dir.glob(MANIFEST_FILENAME, base: full_base_path) unless contents.key?(MANIFEST_FILENAME)
+      stale + ['.', *section_directories(full_base_path)].flat_map { |name| Dir.glob("#{name}/#{TEMPORARY_FILES}", base: full_base_path) }
+    end
 
-        Dir.glob('*.sql', base: section_dir).each do |filename|
-          path = File.join(section_dir, filename)
-          delete_file(path) if !file_map.key?("#{directory_name}/#{filename}") && self.class.generated?(path)
-        end
-
-        Dir.rmdir(section_dir) if Dir.empty?(section_dir)
+    def remove_empty_directories(full_base_path)
+      section_directories(full_base_path).map { |name| File.join(full_base_path, name) }.each do |directory|
+        Dir.rmdir(directory) if Dir.empty?(directory) && !File.symlink?(directory)
       end
+    end
+
+    # @return [Array<String>] Names of those that exist, of any version of the gem
+    def section_directories(full_base_path)
+      (SECTION_DIRECTORIES.values | RETIRED_DIRECTORIES).select { |name| File.directory?(File.join(full_base_path, name)) }
     end
 
     # @return [String, nil] Bytes of a file, nil if there is none
@@ -327,16 +358,52 @@ module BetterStructureSql
     # @param path [String] The destination path
     # @param content [String] The file content
     def write_file(path, content)
-      replace_file(path, content) unless unchanged?(path, content)
+      replace_files([[path, content]]) unless unchanged?(path, content)
     end
 
     def unchanged?(path, content)
       read_file(path) == content.b
     end
 
-    # Write a file so readers never observe a partially written one
-    def replace_file(path, content)
-      File.atomic_write(path) { |file| file.write(content) }
+    # Replaces files in the given order. Each is written under a temporary name before the first one is replaced: what
+    # usually fails, a full disk or a missing permission, fails while nothing has changed, and nobody reads half a file.
+    #
+    # @param contents [Array<Array(String, String)>] Path and content of each file; a path can occur twice
+    # @yield Before the last file is replaced
+    def replace_files(contents)
+      temporary_files = []
+      contents.each do |path, content|
+        # The rename would put a file in the place of a link
+        path = File.realdirpath(path) if File.symlink?(path)
+        temporary = File.join(File.dirname(path), format(TEMPORARY_FILENAME, SecureRandom.hex(8)))
+        temporary_files << [temporary, path]
+        File.open(temporary, 'wbx') { |file| file.write(content) }
+        keep_owner_and_mode(path, temporary)
+      end
+      until temporary_files.size <= 1
+        File.rename(*temporary_files.first)
+        temporary_files.shift
+      end
+      yield if block_given?
+      temporary_files.each { |temporary, path| File.rename(temporary, path) }
+    ensure
+      temporary_files.map(&:first).each { |temporary| delete_file(temporary) }
+    end
+
+    # Of a file that is replaced. A new one has the mode that the umask gives it.
+    def keep_owner_and_mode(path, temporary)
+      stat = File.stat(path)
+      where_possible { File.chown(stat.uid, stat.gid, temporary) }
+      where_possible { File.chmod(stat.mode & 0o7777, temporary) }
+    rescue Errno::ENOENT
+      nil
+    end
+
+    # The dump matters more than its owner and mode
+    def where_possible
+      yield
+    rescue *NOT_ALLOWED_HERE
+      nil
     end
 
     # Generate zero-padded filename

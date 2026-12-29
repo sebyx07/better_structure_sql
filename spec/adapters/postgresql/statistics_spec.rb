@@ -63,6 +63,21 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Statistics do
     expect(statements).to eq(first)
   end
 
+  it 'lists the columns of an inheritance child by name: a reload can change their order in the table' do
+    connection.execute(<<~SQL)
+      CREATE TABLE towns () INHERITS (cities);
+      ALTER TABLE towns ADD COLUMN "Mayor" text;
+      ALTER TABLE cities ADD COLUMN area integer;
+      CREATE STATISTICS towns_columns ON zip, "Mayor", area FROM towns;
+      CREATE STATISTICS towns_expression ON zip, "Mayor", area, (area * 2) FROM towns;
+    SQL
+
+    expect(statements.join("\n")).to eq(<<~SQL.chomp)
+      CREATE STATISTICS public.towns_columns ON "Mayor", area, zip FROM towns
+      CREATE STATISTICS public.towns_expression ON "Mayor", area, zip, ((area * 2)) FROM towns
+    SQL
+  end
+
   def statements
     adapter.fetch_statistics(connection).pluck(:definition)
   end

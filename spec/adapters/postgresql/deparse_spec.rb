@@ -44,6 +44,10 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Deparse do
       'gives a list of values the space of a subquery' => [
         ' SELECT column1 AS x FROM (VALUES (1), (2)) "*VALUES*"',
         ' SELECT column1 AS x FROM ( VALUES (1), (2)) "*VALUES*"'
+      ],
+      'gives a join without a condition the one it has after a reload' => [
+        %( SELECT ' ON TRUE'::text AS "x ON TRUE" FROM ((a\n     FULL JOIN b ON TRUE)\n     LEFT JOIN c ON TRUE)),
+        %( SELECT ' ON TRUE'::text AS "x ON TRUE" FROM ((a\n     FULL JOIN b ON (true))\n     LEFT JOIN c ON (true)))
       ]
     }.each do |behaviour, (deparsed, reloaded)|
       it(behaviour) { expect(stable(deparsed)).to eq(reloaded) }
@@ -81,6 +85,13 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Deparse do
         ' SELECT 1 WHERE (a IN ( VALUES (1)))',
         "not SQL) at all: it's \"((odd $ $1"
       ].each { |sql| expect(stable(sql)).to eq(sql) }
+    end
+
+    it 'says which text has a character the server cut in half' do
+      expect { adapter.send(:stable_sql, %(CHECK ((a <> '\xC3'::"char")))) }
+        .to raise_error(BetterStructureSql::IntrospectionError, /returned invalid text: CHECK \(\(a <> '\?'::"char"\)\)\. /)
+      expect { adapter.send(:stable_sql, %('\xC3'::"char")) { 'column "t"."a"' } }
+        .to raise_error(BetterStructureSql::IntrospectionError, /returned invalid text for column "t"\."a": '\?'::"char"\. /)
     end
 
     it 'does not look into strings, quoted names and function bodies' do

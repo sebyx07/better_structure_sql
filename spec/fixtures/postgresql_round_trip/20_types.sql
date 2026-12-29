@@ -39,6 +39,12 @@ CREATE DOMAIN types_required AS integer CONSTRAINT types_must_be_given NOT NULL;
 CREATE FUNCTION types_first_number() RETURNS integer LANGUAGE sql IMMUTABLE AS $$ SELECT 1 $$;
 CREATE DOMAIN types_numbered AS integer DEFAULT types_first_number();
 CREATE DOMAIN types_unnumbered AS types_numbered DEFAULT NULL;
+-- CREATE DOMAIN copies the default of its base type, which these did not have or had another one
+CREATE DOMAIN types_later_default AS integer;
+CREATE DOMAIN types_before_default AS types_later_default CHECK (VALUE > 0);
+ALTER DOMAIN types_later_default SET DEFAULT 5;
+CREATE DOMAIN types_first_default AS types_later_default;
+ALTER DOMAIN types_later_default SET DEFAULT 6;
 
 -- Named like built-in objects, which an unqualified name finds first
 CREATE COLLATION public.ucs_basic (locale = 'C');

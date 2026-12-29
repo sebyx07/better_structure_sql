@@ -35,6 +35,24 @@ RSpec.describe BetterStructureSql::Dumper do
     versions.each { |v| connection.execute("INSERT INTO schema_migrations (version) VALUES ('#{v}')") }
   end
 
+  # On MySQL the header depends on the tables, which a session reads once
+  it 'asks for everything that comes from the database in one session, for a file and for a directory' do
+    calls = []
+    adapter = BetterStructureSql::Adapters::Registry.adapter_for(connection)
+    allow(BetterStructureSql::Adapters::Registry).to receive(:adapter_for).and_return(adapter)
+    allow(adapter).to(receive(:with_dump_session).and_wrap_original { |session, *arguments, &block| session.call(*arguments, &block).tap { calls << :end } })
+    %i[fetch_tables dump_header search_path_statement].each do |name|
+      allow(adapter).to(receive(name).and_wrap_original { |method, *arguments| method.call(*arguments).tap { calls << name } })
+    end
+
+    %w[structure.sql schema].each do |path|
+      config.output_path = temp_dir.join(path)
+      dumper.dump(store_version: false)
+    end
+
+    expect(calls).to eq(%i[fetch_tables dump_header search_path_statement end] * 2)
+  end
+
   describe 'storing a schema version' do
     it 'stores the single-file dump with its content hash' do
       output = dumper.dump(store_version: true)
@@ -172,15 +190,14 @@ RSpec.describe BetterStructureSql::Dumper do
       expect(temp_dir.join('schema', '08_views')).not_to exist
     end
 
-    it 'dumps migrations even when max_lines_per_file is smaller than an INSERT statement' do
-      record_schema_migrations(%w[20240101000000 20240102000000])
-      config.max_lines_per_file = 2
+    it 'has a manifest that no change of the schema changes, so that branches never conflict in it' do
+      manifests = %i[chunked per_object].to_h do |layout|
+        config.file_layout = layout
+        dumper.dump
+        [layout, temp_dir.join('schema/_manifest.json').read]
+      end
 
-      file_map = dumper.dump
-
-      inserts = file_map.select { |path, _| path.start_with?('20_migrations/') }.values
-      expect(inserts.join("\n")).to include("('20240101000000')").and include("('20240102000000')")
-      expect(inserts).to all(end_with(migrations_insert_suffix))
+      expect(manifests).to eq(%i[chunked per_object].index_with { |layout| "{\n  \"version\": \"1.0\",\n  \"file_layout\": \"#{layout}\"\n}\n" })
     end
   end
 
@@ -238,14 +255,17 @@ RSpec.describe BetterStructureSql::Dumper do
   describe 'schema migrations' do
     before { config.enable_schema_versions = false }
 
-    it 'emits one sorted INSERT in single-file mode' do
-      record_schema_migrations(%w[20240102000000 20240101000000])
+    it 'emits one INSERT, sorted by time' do
+      record_schema_migrations(%w[20240105170241 20240101093012 20240102110533 3 12])
 
-      expect(dumper.dump).to include(<<~SQL.strip)
+      expect(dumper.dump).to end_with(<<~SQL)
         -- Schema Migrations
         INSERT INTO "schema_migrations" (version) VALUES
-        ('20240101000000'),
-        ('20240102000000')
+        ('12'),
+        ('20240101093012'),
+        ('20240102110533'),
+        ('20240105170241'),
+        ('3')
         #{migrations_insert_suffix}
       SQL
     end
@@ -264,17 +284,25 @@ RSpec.describe BetterStructureSql::Dumper do
       expect(versions).to eq(%w[20240101000000 20240102000000])
     end
 
-    it 'splits large migration lists into loadable INSERT statements per file' do
+    # In several files, a version in one of them would move one from each file to the next
+    it 'keeps a list longer than max_lines_per_file in one file' do
       record_schema_migrations(Array.new(25) { |i| format('202401%08d', i) })
       config.output_path = temp_dir.join('schema')
       config.max_lines_per_file = 13
 
-      file_map = dumper.dump
+      files = { chunked: '000001.sql', per_object: 'schema_migrations.sql' }.map do |layout, name|
+        config.file_layout = layout
+        dumper.dump.select { |path, _| path.start_with?('20_migrations/') }.tap { |list| expect(list.keys).to eq(["20_migrations/#{name}"]) }
+      end
 
-      inserts = file_map.select { |path, _| path.start_with?('20_migrations/') }.values
-      expect(inserts.size).to eq(3)
-      expect(inserts).to all(start_with('INSERT INTO "schema_migrations" (version) VALUES'))
-      expect(inserts.sum { |sql| sql.scan(/\('\d+'\)/).size }).to eq(25)
+      expect(files.flat_map(&:values)).to all(satisfy { |sql| sql.scan(/\('\d+'\)/).size == 25 && sql.scan('INSERT').one? })
+      expect(temp_dir.join('schema/20_migrations').children.map { |file| file.basename.to_s }).to eq(['schema_migrations.sql'])
+    end
+
+    it 'has no section for an empty table' do
+      record_schema_migrations([])
+
+      expect(dumper.dump).not_to include('INSERT')
     end
 
     it 'escapes quotes in version values' do

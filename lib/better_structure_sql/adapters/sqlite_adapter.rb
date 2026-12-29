@@ -8,6 +8,7 @@ require_relative 'sqlite/foreign_keys'
 require_relative 'sqlite/views'
 require_relative 'sqlite/triggers'
 require_relative 'sqlite/coverage'
+require_relative 'query_log_tags'
 
 module BetterStructureSql
   module Adapters

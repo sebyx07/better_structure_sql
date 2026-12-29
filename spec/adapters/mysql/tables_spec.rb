@@ -14,6 +14,11 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
   before do
     allow(connection).to receive(:execute)
     allow(connection).to receive(:select_value).with('SELECT VERSION()').and_return(version)
+    stub_client_character_set('utf8mb4')
+  end
+
+  def stub_client_character_set(name)
+    allow(connection).to receive(:select_value).with('SELECT @@SESSION.character_set_client').and_return(name)
   end
 
   def stub_rows(pattern, rows)
@@ -77,6 +82,13 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
       )
     end
 
+    # Created as printed, the column would be NOT NULL, and number the rows that come without a value
+    it 'writes the NULL of an AUTO_INCREMENT column, which the server leaves out' do
+      stub_table(['`a` int AUTO_INCREMENT', "`b` int AUTO_INCREMENT /*!80023 INVISIBLE */ COMMENT 'c'", '`c` int NOT NULL AUTO_INCREMENT', '`d` int DEFAULT NULL'])
+
+      expect(columns(:attributes)).to eq([%w[a NULL], ['b', "NULL INVISIBLE COMMENT 'c'"], ['c', nil], ['d', nil]])
+    end
+
     it 'looks up the collation when only the character set is printed' do
       stub_table(['`a` varchar(5) CHARACTER SET latin1 DEFAULT NULL', '`b` varchar(5) CHARACTER SET latin1 COLLATE latin1_bin DEFAULT NULL', '`c` varchar(5) DEFAULT NULL'])
       stub_rows(/FROM information_schema.CHARACTER_SETS/, [%w[latin1 latin1_swedish_ci], %w[utf8mb4 utf8mb4_0900_ai_ci]])
@@ -90,19 +102,40 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
       expect(tables.first).to include(primary_key: ['a`b', 'c,d'], primary_key_definition: "PRIMARY KEY (`a``b`(10), `c,d` DESC) USING BTREE COMMENT 'pk'")
     end
 
-    it 'returns CHECK constraints in name order and leaves foreign keys to their section' do
+    it 'returns CHECK constraints in name order, then keys and foreign keys in theirs' do
       stub_table([
         '`a` int DEFAULT NULL', 'CONSTRAINT `b` CHECK ((`a` <> _utf8mb4\'x\\\'y, (\')) /*!80016 NOT ENFORCED */',
-        'CONSTRAINT `a``c` CHECK ((`a` > 1))', 'CONSTRAINT `fk` FOREIGN KEY (`a`) REFERENCES `other` (`id`)'
+        'KEY `z` (`a`)', "FULLTEXT KEY `f` (`b`) COMMENT 'it''s'", 'CONSTRAINT `fk` FOREIGN KEY (`a`) REFERENCES `other` (`id`)',
+        'CONSTRAINT `FK_2` FOREIGN KEY (`a`,`b`) REFERENCES `t` (`c`, `d`) ON DELETE CASCADE', 'CONSTRAINT `a``c` CHECK ((`a` > 1))'
       ])
 
       expect(tables.first).to include(
         constraints: [
           { name: 'a`c', definition: 'CHECK ((`a` > 1))', type: :check },
           { name: 'b', definition: "CHECK ((`a` <> _utf8mb4'x\\'y, (')) NOT ENFORCED", type: :check }
-],
-        other_items: []
+        ],
+        other_items: [
+          "FULLTEXT KEY `f` (`b`) COMMENT 'it''s'", 'KEY `z` (`a`)', 'CONSTRAINT `FK_2` FOREIGN KEY (`a`, `b`) REFERENCES `t` (`c`, `d`) ON DELETE CASCADE',
+          'CONSTRAINT `fk` FOREIGN KEY (`a`) REFERENCES `other` (`id`)'
+        ]
       )
+    end
+
+    ['8.4.3', '11.8.2-MariaDB'].each do |version|
+      context "with #{version}" do
+        let(:version) { version }
+
+        it 'sorts tables, checks, keys and foreign keys by the bytes of their names, whatever the server does' do
+          names = %w[Zoe _x a_b ab zed é]
+          shuffled = %w[é zed ab _x Zoe a_b]
+          items = shuffled.flat_map { |name| ["KEY `#{name}` (`a`)", "CONSTRAINT `f#{name}` FOREIGN KEY (`a`) REFERENCES `é` (`a`)", "CONSTRAINT `c#{name}` CHECK (`a` > 1)"] }
+          stub_tables(shuffled.index_with { |name| "CREATE TABLE `#{name}` (\n  #{['`a` int DEFAULT NULL', *items].join(",\n  ")}\n) ENGINE=InnoDB" })
+
+          expect(tables.pluck(:name)).to eq(names)
+          expect(tables.first[:constraints].pluck(:name)).to eq(names.map { |name| "c#{name}" })
+          expect(tables.first[:other_items].map { |item| item[/`(.*?)`/, 1] }).to eq(names + names.map { |name| "f#{name}" })
+        end
+      end
     end
 
     it 'keeps table options, except the counter and what information_schema.TABLES says' do
@@ -141,11 +174,9 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
     end
 
     it 'names the time zone a TIMESTAMP default was read in' do
-      stub_table(["`at` timestamp NOT NULL DEFAULT '2020-01-01 12:00:00'", 'KEY `i` (`at`)', 'CONSTRAINT `f` FOREIGN KEY (`a`) REFERENCES `b` (`id`)'])
+      stub_table(["`at` timestamp NOT NULL DEFAULT '2020-01-01 12:00:00'", 'KEY `i` (`at`)'])
 
       expect(tables.first[:settings]).to eq(time_zone: '+00:00')
-      expect(indexes.pluck(:name)).to eq(['i'])
-      expect(adapter.fetch_foreign_keys(connection).pluck(:settings)).to eq([{}])
     end
 
     it 'names no time zone for a default that has none' do
@@ -176,7 +207,48 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
       stub_table(["`at` datetime NOT NULL DEFAULT '0000-00-00 00:00:00'", 'KEY `i` (`at`)'])
 
       expect(tables.first).to include(settings: { sql_mode: '' }, other_items: ['KEY `i` (`at`)'])
-      expect(indexes).to be_empty
+    end
+
+    it 'asks for a session that is not strict when an ENUM or SET lists a value twice' do
+      stub_rows(/FROM information_schema.CHARACTER_SETS/, [%w[latin1 latin1_swedish_ci]])
+      settings = lambda do |type|
+        stub_table(["`a` #{type}"])
+        described_class.new(connection).fetch_tables(connection).first[:settings]
+      end
+
+      ["set('it''s','x','it''s') CHARACTER SET latin1", "enum('a','a') CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"].each do |type|
+        expect(settings.call(type)).to eq(sql_mode: '')
+      end
+      [
+        "enum('a','b')", "enum('a','A') CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", "enum('a','A') CHARACTER SET binary COLLATE binary",
+        "set('e','é') CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", "varchar(9) DEFAULT 'a,a'"
+      ].each do |type|
+        expect(settings.call(type)).to eq({})
+      end
+    end
+
+    it 'lets the server tell which values are equal in a collation, in one query for all lists that can have such values' do
+      stub_rows(/FROM information_schema.CHARACTER_SETS/, [%w[latin1 latin1_swedish_ci]])
+      stub_tables({
+                    'a' => "CREATE TABLE `a` (\n  `x` enum('it''s','b')\n) ENGINE=InnoDB",
+                    'b' => "CREATE TABLE `b` (\n  `x` enum('y','n','Y') CHARACTER SET latin1,\n  `y` int\n) ENGINE=InnoDB",
+                    'c' => "CREATE TABLE `c` (\n  `x` set('ss','ß') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci\n) ENGINE=InnoDB",
+                    'd' => "CREATE TABLE `d` (\n  `x` enum('à','é')\n) ENGINE=InnoDB",
+                    'e' => "CREATE TABLE `e` (\n  `x` enum('i','y') CHARACTER SET utf8mb4 COLLATE utf8mb4_lithuanian_ci\n) ENGINE=InnoDB"
+                  })
+      allow(connection).to receive(:select_values).with(<<~SQL.squish).and_return([0, 1, 3])
+        SELECT 0 FROM (SELECT 'y' AS value UNION ALL SELECT 'n' UNION ALL SELECT 'Y') list
+        HAVING COUNT(*) > COUNT(DISTINCT CONVERT(value USING latin1) COLLATE latin1_swedish_ci)
+        UNION ALL SELECT 1 FROM (SELECT 'ss' AS value UNION ALL SELECT 'ß') list
+        HAVING COUNT(*) > COUNT(DISTINCT CONVERT(value USING utf8mb4) COLLATE utf8mb4_unicode_ci)
+        UNION ALL SELECT 2 FROM (SELECT 'à' AS value UNION ALL SELECT 'é') list
+        HAVING COUNT(*) > COUNT(DISTINCT CONVERT(value USING utf8mb4) COLLATE utf8mb4_0900_ai_ci)
+        UNION ALL SELECT 3 FROM (SELECT 'i' AS value UNION ALL SELECT 'y') list
+        HAVING COUNT(*) > COUNT(DISTINCT CONVERT(value USING utf8mb4) COLLATE utf8mb4_lithuanian_ci)
+      SQL
+
+      expect(tables.pluck(:settings)).to eq([{}, { sql_mode: '' }, { sql_mode: '' }, {}, { sql_mode: '' }])
+      expect(connection).to have_received(:select_values).once
     end
 
     it 'asks for both settings when a table has a zero date and another TIMESTAMP default' do
@@ -254,7 +326,42 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
         expect(columns(:type)).to eq([['a', 'point REF_SYSTEM_ID=4326'], %w[b point]])
       end
 
-      it 'keeps periods, and the keys of a system-versioned table inside CREATE TABLE' do
+      it 'reads a time in an expression in the time zone of the session, and a TIMESTAMP default in the one of the dump' do
+        read_in = lambda do |default, time|
+          "CREATE TABLE `t` (\n  `at` timestamp NOT NULL DEFAULT '#{default}' CHECK (`at` > TIMESTAMP/*WITH LOCAL TIME ZONE*/'#{time}')\n) ENGINE=InnoDB"
+        end
+        stub_tables({ 't' => read_in.call('2020-01-01 00:00:00', '2019-01-01 00:00:00') })
+        allow(connection).to receive(:execute).with(/SESSION time_zone = '\+00:00'/) do
+          stub_rows('SHOW CREATE TABLE `t`', [['t', read_in.call('2020-01-01 05:00:00', '2019-01-01 05:00:00')]])
+        end
+
+        expect(columns(:default, :attributes)).to eq([['at', "'2020-01-01 05:00:00'", "CHECK (`at` > TIMESTAMP'2019-01-01 00:00:00')"]])
+        expect(tables.first[:settings]).to eq(time_zone: '+00:00')
+        expect(connection).to have_received(:execute).with('SET SESSION time_zone = @dump_time_zone')
+      end
+
+      it 'asks for a session that is not strict when a foreign key would cascade a NULL to a NOT NULL column' do
+        parent = "CREATE TABLE `p` (\n  `id` int(11) NOT NULL,\n  `k` int(11) DEFAULT NULL,\n  `n` int(11) NOT NULL,\n  KEY `k` (`k`)\n) ENGINE=InnoDB"
+        settings = lambda do |column, reference|
+          stub_tables({ 'c' => "CREATE TABLE `c` (\n  `a` #{column},\n  CONSTRAINT `f` FOREIGN KEY (`a`) REFERENCES #{reference}\n) ENGINE=InnoDB", 'p' => parent })
+          described_class.new(connection).fetch_tables(connection).first[:settings]
+        end
+
+        expect(settings.call('int(11) NOT NULL', '`p` (`k`) ON UPDATE CASCADE')).to eq(sql_mode: '')
+        expect(settings.call('int(11) DEFAULT NULL', '`p` (`k`) ON UPDATE CASCADE')).to eq({})
+        expect(settings.call('int(11) NOT NULL', '`p` (`n`) ON UPDATE CASCADE')).to eq({})
+        expect(settings.call('int(11) NOT NULL', '`p` (`k`) ON DELETE CASCADE')).to eq({})
+        expect(settings.call('int(11) NOT NULL', '`gone` (`k`) ON UPDATE CASCADE')).to eq({})
+      end
+
+      it 'reads a table without such a default once' do
+        stub_table(["`at` timestamp NULL DEFAULT NULL CHECK (`at` > TIMESTAMP/*WITH LOCAL TIME ZONE*/'2019-01-01 00:00:00')"])
+
+        expect(tables.first[:settings]).to eq({})
+        expect(connection).not_to have_received(:execute).with(/time_zone/)
+      end
+
+      it 'keeps periods, before the keys' do
         stub_table([
           '`a` int(11) DEFAULT NULL', '`b` varchar(100) /*M!100301 COMPRESSED*/ DEFAULT NULL WITHOUT SYSTEM VERSIONING', 'PERIOD FOR SYSTEM_TIME (`s`, `e`)',
           'KEY `z` (`b`(3)) IGNORED', 'UNIQUE KEY `u` (`a`,`p` WITHOUT OVERLAPS)'
@@ -266,7 +373,6 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
           options: 'WITH SYSTEM VERSIONING',
           other_items: ['PERIOD FOR SYSTEM_TIME (`s`, `e`)', 'UNIQUE KEY `u` (`a`, `p` WITHOUT OVERLAPS)', 'KEY `z` (`b`(3)) IGNORED']
         )
-        expect(indexes).to be_empty
       end
 
       it 'accepts zero dates, which the server does too' do
@@ -298,31 +404,39 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
       expect(indexes.first).to include(columns: ['a'], unique: false)
     end
 
-    it 'leaves the key an AUTO_INCREMENT column needs to CREATE TABLE' do
-      stub_table([
-        '`code` varchar(9) NOT NULL', '`id` int NOT NULL AUTO_INCREMENT', 'PRIMARY KEY (`code`)',
-        'KEY `a` (`code`,`id`)', 'KEY `b` (`code`)', 'UNIQUE KEY `c` (`id`)'
-      ])
+    it 'starts with the unique key that takes the place of a missing primary key: the server uses the first one' do
+      keys = ['UNIQUE KEY `z` (`a`)', 'UNIQUE KEY `y` (`b`)', 'KEY `x` (`n`)']
+      names = lambda do |*items|
+        stub_table(items)
+        described_class.new(connection).fetch_indexes(connection).pluck(:name)
+      end
 
-      expect(tables.first[:other_items]).to eq(['UNIQUE KEY `c` (`id`)'])
-      expect(indexes.pluck(:name)).to eq(%w[a b])
-    end
-
-    it 'counts an expression before the AUTO_INCREMENT column as a part of the key' do
-      stub_table(['`a` int DEFAULT NULL', '`id` int NOT NULL AUTO_INCREMENT', 'KEY `a_expr` ((abs(`a`)),`id`)', 'KEY `z_id` (`id`)'])
-
-      expect(tables.first[:other_items]).to eq(['KEY `z_id` (`id`)'])
-      expect(indexes).to contain_exactly(include(name: 'a_expr', columns: ['id'], definition: 'CREATE INDEX `a_expr` ON `t` ((abs(`a`)), `id`)'))
+      expect(names.call('`a` int NOT NULL', '`b` int NOT NULL', '`n` int DEFAULT NULL', *keys)).to eq(%w[z x y])
+      expect(names.call('`a` int NOT NULL', '`b` int NOT NULL', 'PRIMARY KEY (`b`)', *keys)).to eq(%w[x y z])
+      expect(names.call('`a` int DEFAULT NULL', '`b` int DEFAULT NULL', *keys)).to eq(%w[x y z])
+      expect(names.call('`a` text NOT NULL', '`b` int DEFAULT NULL', 'UNIQUE KEY `z` (`a`(5))', *keys.drop(1))).to eq(%w[x y z])
+      expect(names.call('`a` int NOT NULL', 'UNIQUE KEY `z` ((abs(`a`)))', 'KEY `x` (`a`)')).to eq(%w[x z])
+      expect(names.call('`a` int GENERATED ALWAYS AS (1) VIRTUAL NOT NULL', '`b` int NOT NULL', *keys)).to eq(%w[x y z])
+      expect(names.call('`a` int GENERATED ALWAYS AS (1) STORED NOT NULL', '`b` int NOT NULL', *keys)).to eq(%w[z x y])
     end
 
     context 'with MariaDB' do
       let(:version) { '11.8.2-MariaDB' }
 
-      it 'supports vector indexes and keeps the order of its catalog' do
+      it 'knows that the columns of a period allow no NULL, when a unique key with one takes the place of a primary key' do
+        stub_table([
+          '`id` int(11) NOT NULL', '`a` date NOT NULL', '`z` date NOT NULL', '`other` int(11) NOT NULL', 'PERIOD FOR `per` (`a`, `z`)',
+          'UNIQUE KEY `z` (`id`,`per` WITHOUT OVERLAPS)', 'UNIQUE KEY `b` (`other`)'
+        ])
+
+        expect(indexes.pluck(:name)).to eq(%w[z b])
+      end
+
+      it 'supports vector indexes' do
         stub_table(['`v` vector(4) NOT NULL', 'VECTOR KEY `idx_v` (`v`) `M`=\'8\' `DISTANCE`=\'cosine\'', 'KEY `idxa` (`a`) IGNORED'])
 
         expect(indexes.pluck(:definition)).to eq(
-          ['CREATE INDEX `idxa` ON `t` (`a`) IGNORED', "CREATE VECTOR INDEX `idx_v` ON `t` (`v`) `M`='8' `DISTANCE`='cosine'"]
+          ["CREATE VECTOR INDEX `idx_v` ON `t` (`v`) `M`='8' `DISTANCE`='cosine'", 'CREATE INDEX `idxa` ON `t` (`a`) IGNORED']
         )
       end
     end
@@ -334,56 +448,87 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
     before do
       allow(connection).to receive(:quote) { |value| "'#{value}'" }
       stub_rows(/FROM information_schema.STATISTICS WHERE TABLE_SCHEMA IN \('other_app'\)/, [['other_app', 'accounts', 'PRIMARY', 0, 'id']])
-      stub_table(
-        [
-          '`region` int DEFAULT NULL',
-          'CONSTRAINT `fk_region` FOREIGN KEY (`region`,`co``de`) REFERENCES `accounts` (`region`, `code`) ON DELETE RESTRICT',
-          'CONSTRAINT `fk_far` FOREIGN KEY (`far_id`) REFERENCES `other_app`.`accounts` (`id`) ON DELETE SET NULL ON UPDATE CASCADE'
-        ]
-      )
+      stub_tables({
+                    'accounts' => "CREATE TABLE `accounts` (\n  `region` int NOT NULL,\n  `code` int NOT NULL,\n  PRIMARY KEY (`region`,`code`)\n) ENGINE=InnoDB",
+                    't' => <<~SQL.chomp
+                      CREATE TABLE `t` (
+                        `region` int DEFAULT NULL,
+                        CONSTRAINT `fk_region` FOREIGN KEY (`region`,`co``de`) REFERENCES `accounts` (`region`, `code`) ON DELETE RESTRICT,
+                        CONSTRAINT `fk_far` FOREIGN KEY (`far_id`) REFERENCES `other_app`.`accounts` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
+                      ) ENGINE=InnoDB
+                    SQL
+                  })
     end
 
     it 'returns them in name order, with composite keys and the name of another database' do
       expect(foreign_keys).to eq(
         [
           { table: 't', name: 'fk_far', columns: ['far_id'], foreign_schema: 'other_app', foreign_table: 'accounts', foreign_columns: ['id'],
-            on_update: 'CASCADE', on_delete: 'SET NULL', settings: {},
+            on_update: 'CASCADE', on_delete: 'SET NULL',
             definition: 'FOREIGN KEY (`far_id`) REFERENCES `other_app`.`accounts` (`id`) ON DELETE SET NULL ON UPDATE CASCADE' },
           { table: 't', name: 'fk_region', columns: %w[region co`de], foreign_schema: nil, foreign_table: 'accounts', foreign_columns: %w[region code],
-            on_update: 'NO ACTION', on_delete: 'RESTRICT', settings: {},
+            on_update: 'NO ACTION', on_delete: 'RESTRICT',
             definition: 'FOREIGN KEY (`region`, `co``de`) REFERENCES `accounts` (`region`, `code`) ON DELETE RESTRICT' }
         ]
       )
     end
 
-    describe 'to columns that are no complete key' do
-      before do
-        parent = "CREATE TABLE `p` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `u` (`a`,`b`),\n  KEY `k` (`c`),\n  UNIQUE KEY `f` (`d`,(abs(`a`))),\n  UNIQUE KEY `g` (`e`(5))\n) ENGINE=InnoDB"
-        references = ['`id`', '`a`, `b`', '`a`', '`c`', '`d`', '`e`'].map.with_index { |key, i| "  CONSTRAINT `f#{i}` FOREIGN KEY (`x`) REFERENCES `p` (#{key})" }
-        stub_tables({ 'c' => "CREATE TABLE `c` (\n  `x` int DEFAULT NULL,\n#{references.join(",\n")}\n) ENGINE=InnoDB", 'p' => parent })
+    it 'names the columns as the table has them, which the server does after a load' do
+      stub_tables({ 'c' => "CREATE TABLE `c` (\n  `x` int DEFAULT NULL,\n  CONSTRAINT `f` FOREIGN KEY (`x`) REFERENCES `p` (`ID`, `gone`)\n) ENGINE=InnoDB",
+                    'p' => "CREATE TABLE `p` (\n  `Id` int NOT NULL,\n  PRIMARY KEY (`Id`)\n) ENGINE=InnoDB" })
+
+      expect(foreign_keys.sole).to include(foreign_columns: %w[Id gone], definition: 'FOREIGN KEY (`x`) REFERENCES `p` (`Id`, `gone`)')
+    end
+
+    describe 'the settings in front of the tables' do
+      let(:settings) { adapter.send(:foreign_key_settings, connection) }
+      let(:parents) do
+        { 'p' => "CREATE TABLE `p` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `u` (`a`,`b`),\n  KEY `k` (`c`),\n  UNIQUE KEY `f` (`d`,(abs(`a`))),\n  UNIQUE KEY `g` (`e`(5))\n) ENGINE=InnoDB" }
       end
 
-      it 'asks MySQL 8.4 to allow them' do
-        off = { restrict_fk_on_non_standard_key: 'OFF' }
-
-        expect(foreign_keys.pluck(:settings)).to eq([{}, {}, off, off, off, off])
+      # @param references [Array<String>] What the foreign keys of a table refer to
+      # @return [Array<Boolean>] Whether MySQL 8.4 has to be asked to allow each of them
+      def non_standard(references)
+        references.map do |reference|
+          stub_tables({ **parents, 'c' => "CREATE TABLE `c` (\n  `x` int DEFAULT NULL,\n  CONSTRAINT `f` FOREIGN KEY (`x`) REFERENCES #{reference}\n) ENGINE=InnoDB" })
+          described_class.new(connection).send(:foreign_key_settings, connection).include?('SET restrict_fk_on_non_standard_key = OFF;')
+        end
       end
 
-      it 'asks for them in another database too, whose keys the dump does not hold' do
-        references = ['`p` (`id`)', '`p` (`a`, `b`)', '`p` (`a`)', '`p` (`d`)', '`no_unique` (`c`)', '`hidden` (`id`)']
-        stub_table(['`x` int DEFAULT NULL', *references.map.with_index { |key, i| "CONSTRAINT `f#{i}` FOREIGN KEY (`x`) REFERENCES `other_app`.#{key}" }])
+      # The server looks for a unique key besides the one the foreign key itself uses
+      it 'allow columns that refer to themselves, not a table that refers to its other columns' do
+        table = lambda do |columns, foreign_columns|
+          stub_tables({ 't' => "CREATE TABLE `t` (\n  `a` int NOT NULL,\n  `b` int NOT NULL,\n  `c` int DEFAULT NULL,\n  PRIMARY KEY (`a`,`b`),\n  KEY `k` (`a`,`b`),\n  " \
+                               "CONSTRAINT `f` FOREIGN KEY (#{columns}) REFERENCES `t` (#{foreign_columns})\n) ENGINE=InnoDB" })
+          described_class.new(connection).send(:foreign_key_settings, connection)
+        end
+
+        expect(table.call('`a`,`b`', '`a`,`b`')).to include('SET restrict_fk_on_non_standard_key = OFF;')
+        expect(table.call('`a`,`c`', '`a`,`b`')).to eq(['SET foreign_key_checks = 0;'])
+      end
+
+      it 'switch the checks off: a table can refer to a later one, to itself, or to one that was dropped without them' do
+        expect(settings).to eq(['SET foreign_key_checks = 0;'])
+      end
+
+      it 'ask MySQL 8.4 to allow keys to columns that are no complete key' do
+        expect(non_standard(['`p` (`id`)', '`p` (`a`, `b`)', '`gone` (`id`)', '`p` (`a`)', '`p` (`c`)', '`p` (`d`)', '`p` (`e`)']))
+          .to eq([false, false, false, true, true, true, true])
+      end
+
+      it 'ask for them in another database too, whose keys the dump does not hold' do
         keys = [['p', 'PRIMARY', 0, 'id'], ['p', 'f', 0, 'd'], ['p', 'f', 0, nil], ['p', 'k', 1, 'a'], ['p', 'u', 0, 'a'], ['p', 'u', 0, 'b'], ['no_unique', 'k', 1, 'c']]
         stub_rows(/FROM information_schema.STATISTICS .* ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX/, keys.map { |key| ['other_app', *key] })
-        off = { restrict_fk_on_non_standard_key: 'OFF' }
 
-        expect(foreign_keys.pluck(:settings)).to eq([{}, {}, off, off, off, {}])
+        references = ['`p` (`id`)', '`p` (`a`, `b`)', '`hidden` (`id`)', '`p` (`a`)', '`p` (`d`)', '`no_unique` (`c`)']
+        expect(non_standard(references.map { |key| "`other_app`.#{key}" })).to eq([false, false, false, true, true, true])
       end
 
       context 'with a server that has no such setting' do
         let(:version) { '8.0.46' }
 
-        it 'asks for nothing' do
-          expect(foreign_keys.pluck(:settings)).to all(eq({}))
+        it 'ask for nothing' do
+          expect(non_standard(['`p` (`a`)', '`p` (`c`)'])).to eq([false, false])
         end
       end
     end
@@ -392,9 +537,9 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
       let(:version) { '11.8.2-MariaDB' }
 
       it 'writes both actions' do
-        stub_table(['`a` int(11) DEFAULT NULL', 'CONSTRAINT `fk` FOREIGN KEY (`a`) REFERENCES `b` (`id`) ON UPDATE NO ACTION'])
+        stub_table(['`a` int(11) DEFAULT NULL', 'CONSTRAINT `fk` FOREIGN KEY (`a`) REFERENCES `t` (`a`) ON UPDATE NO ACTION'])
 
-        expect(foreign_keys.pluck(:definition)).to eq(['FOREIGN KEY (`a`) REFERENCES `b` (`id`) ON DELETE RESTRICT ON UPDATE NO ACTION'])
+        expect(foreign_keys.pluck(:definition)).to eq(['FOREIGN KEY (`a`) REFERENCES `t` (`a`) ON DELETE RESTRICT ON UPDATE NO ACTION'])
       end
     end
   end
@@ -415,19 +560,34 @@ RSpec.describe BetterStructureSql::Adapters::MysqlAdapter do
       expect(result).to eq([1, 1, 1])
       expect(connection).to have_received(:select_rows).with('SHOW CREATE TABLE `t`').once
       names = %w[
-        sql_mode sql_quote_show_create character_set_results time_zone show_create_table_skip_secondary_engine
-        show_create_table_verbosity show_gipk_in_create_table_and_information_schema
+        sql_mode sql_quote_show_create character_set_client character_set_results collation_connection time_zone
+        show_create_table_skip_secondary_engine show_create_table_verbosity show_gipk_in_create_table_and_information_schema
       ]
       expect(statements).to eq(
         [
           "SET #{names.map { |name| "@dump_#{name} = @@SESSION.#{name}" }.join(', ')}, " \
-          "SESSION sql_mode = '', SESSION sql_quote_show_create = 1, SESSION character_set_results = utf8mb4, SESSION time_zone = '+00:00', " \
+          "SESSION sql_mode = '', SESSION sql_quote_show_create = 1, SESSION character_set_client = utf8mb4, SESSION character_set_results = utf8mb4, " \
+          "SESSION collation_connection = COLLATION(CONVERT('' USING utf8mb4)), SESSION time_zone = '+00:00', " \
           'SESSION show_create_table_skip_secondary_engine = 0, SESSION show_create_table_verbosity = 0, ' \
           'SESSION show_gipk_in_create_table_and_information_schema = 1',
           'SET SESSION character_set_results = binary', 'SET SESSION character_set_results = utf8mb4',
           "SET #{names.map { |name| "SESSION #{name} = @dump_#{name}" }.join(', ')}"
         ]
       )
+    end
+
+    it 'sends names as bytes over a connection of another character set, which the driver would convert or refuse' do
+      definition = "CREATE TABLE `é` (\n  `a` int DEFAULT NULL\n) ENGINE=InnoDB"
+      sent = []
+      stub_rows(/FROM information_schema.TABLES/, [%w[é app InnoDB utf8mb4_bin] + ['BASE TABLE']])
+      allow(connection).to receive(:select_rows).with(satisfy { |sql| sql.start_with?('SHOW') }) { |sql| sent << sql and [['é', definition]] }
+
+      %w[utf8mb4 latin1].each do |character_set|
+        stub_client_character_set(character_set)
+        expect(described_class.new(connection).fetch_tables(connection).pluck(:name)).to eq(['é'])
+      end
+      expect(sent).to eq(['SHOW CREATE TABLE `é`', 'SHOW CREATE TABLE `é`'.b])
+      expect(sent.map(&:encoding)).to eq([Encoding::UTF_8, Encoding::BINARY])
     end
 
     it 'forgets the definitions afterwards, also when the dump fails' do

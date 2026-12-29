@@ -4,6 +4,13 @@ module BetterStructureSql
   class SchemaMerge
     # Writes two versions the way git shows a conflict
     module Markers
+      # Not "=======", which may underline something in the body of a function
+      MARKER = /^(?:<<<<<<<|>>>>>>>)(?: |\r?$)/
+
+      # @param text [String]
+      # @return [Boolean] Whether somebody left the markers of a conflict in it
+      def self.left_in?(text) = text.match?(MARKER)
+
       # @param ours [String, nil]
       # @param theirs [String, nil]
       # @return [String] Both texts, whole

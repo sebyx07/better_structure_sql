@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require 'digest'
+require 'fileutils'
 require 'tmpdir'
+require_relative 'schema_merge/markers'
 
 module BetterStructureSql
   # Stores, finds and restores versions of the dumped schema
@@ -9,6 +11,16 @@ module BetterStructureSql
   # Versions live in one place, the database SchemaVersion connects to: the primary
   # one, unless the application connects the model to another.
   module SchemaVersions
+    # What a dump for another database begins with, below its comments. None of it runs on the one it is listed for
+    FOREIGN_START = {
+      postgresql: /PRAGMA\b|SET\s+(?:@|collation_connection\b|foreign_key_checks\b)|CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`/i,
+      mysql: /PRAGMA\b|SET\s+client_encoding\b/i,
+      sqlite: /SET\b/i
+    }.transform_values { |start| /\A(?:\s|--[^\n]*\n)*(#{start}[^\n]*)/ }.freeze
+
+    CREATE_EXTENSION = /\ACREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"((?:[^"]|"")+)"|([^\s";]+))/i
+    private_constant :FOREIGN_START, :CREATE_EXTENSION
+
     class << self
       # Stores the schema on disk, unless it equals the latest stored version
       #
@@ -57,31 +69,32 @@ module BetterStructureSql
       #
       # The database is purged first (every table and all data are dropped, the stored
       # schema versions included), so the stored schema loads into an empty database.
-      # A damaged version is refused before that, and a multi-file version without its
-      # archive. SQL that fails to load leaves the database without the schema it had.
+      # What can be known before is a reason to refuse it: a damaged version, one that the
+      # loader cannot read, one of another kind of database, a missing extension or privilege.
+      # Only the server finds the other mistakes, after the purge: the version is kept in a file then.
       # The application stays connected to the database it was connected to, whichever
       # one is replaced.
       #
       # @param version [SchemaVersion] Version to restore, already read from the database
       # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig] Database to replace
       # @return [void]
-      # @raise [SchemaVersionError] If the content does not match its hash, or the ZIP archive does not hold
-      #   the files of the content, if a transaction is open, which would be lost, or if the role may not create
-      #   databases, which PostgreSQL needs for the purge; the database is unchanged
-      # @raise [SchemaLoader::LoadError] If a statement fails
+      # @raise [SchemaVersionError] If the version cannot be restored, if a transaction is open, which would be
+      #   lost, or if the server would not create the database again; the database is unchanged
+      # @raise [SchemaLoader::LoadError] If a statement fails. The message of this error, and of any other one after
+      #   the purge, says that the database was dropped, where the version is kept and how to load a schema
       def restore(version, db_config: ActiveRecord::Base.connection_db_config)
         raise SchemaVersionError, 'A restore reconnects, which would roll back the open transaction' if BetterStructureSql.connection.transaction_open?
 
         application_db_config = ActiveRecord::Base.connection_db_config
+        dialect = dialect_of(db_config.adapter)
         Dir.mktmpdir('schema_restore') do |directory|
-          path = File.join(directory, version.multi_file? ? 'schema' : "schema.#{version.format_type}")
-          damage = damage_of(version) || extraction_damage_of(version, path)
-          raise SchemaVersionError, damaged_version_message(version, damage) if damage
+          path = extraction_path(version, directory)
+          obstacle = obstacle_to_load(version, path, dialect)
+          raise SchemaVersionError, refused_version_message(version, obstacle) if obstacle
 
-          refuse_drop_without_create(db_config)
-          ActiveRecord::Tasks::DatabaseTasks.purge(db_config)
-          ActiveRecord::Base.establish_connection(db_config)
-          SchemaLoader.new.load_and_record(path)
+          refuse_failing_create(db_config, dialect)
+          refuse_missing_extensions(version, db_config) if dialect == :postgresql && version.format_type == 'sql'
+          replace_schema(version, path, db_config)
         ensure
           # Also when purge fails: it connects to a maintenance database
           ActiveRecord::Base.establish_connection(application_db_config)
@@ -149,20 +162,33 @@ module BetterStructureSql
         table_exists? ? delete_excess(SchemaVersion.all, config.schema_versions_limit) : 0
       end
 
+      # @return [Boolean] Whether there is a table to read versions from
+      # @raise [SchemaVersionError] If version 0.1.0 of the gem created it, without the column for the hash
+      def table_exists?
+        return false unless BetterStructureSql.connection(SchemaVersion).table_exists?(SchemaVersion.table_name)
+        return true if SchemaVersion.column_names.include?('content_hash')
+
+        SchemaVersion.reset_column_information # A migration of this process may add it
+        raise SchemaVersionError, missing_hash_message
+      rescue ActiveRecord::NoDatabaseError
+        false
+      end
+
       private
 
       def store_if_changed(connection, config)
         pg_version = DatabaseVersion.detect(connection)
+        dialect = dialect_of(connection.adapter_name)
 
         one_at_a_time do |versions|
           # Not before it is this one's turn: another process may have dumped and stored a newer schema meanwhile
           schema, files = read_schema(config)
           latest = versions.latest_first.select(:id, :content_hash, :format_type, :output_mode, :created_at).first
-          unchanged = latest && same_schema?(latest, schema) && obstacle_to_restore(versions.find(latest.id)).nil?
+          unchanged = latest && same_schema?(latest, schema) && obstacle_to_restore(versions.find(latest.id), dialect).nil?
           next StoreResult.new(skipped: true, version_id: latest.id, hash: latest.content_hash, total_count: versions.count) if unchanged
 
           version = store(pg_version:, created_at: created_after(latest&.created_at), **schema, **archive_of(files))
-          refuse_unrestorable(versions.find(version.id))
+          refuse_unrestorable(versions.find(version.id), dialect)
           delete_excess(versions, config.schema_versions_limit)
           StoreResult.new(skipped: false, version:, total_count: versions.count)
         end
@@ -186,16 +212,14 @@ module BetterStructureSql
       end
 
       # Before the cleanup deletes what could be restored. The version is the one read back: the database may have cut it
-      def refuse_unrestorable(version)
-        obstacle = obstacle_to_restore(version)
+      def refuse_unrestorable(version, dialect)
+        obstacle = obstacle_to_restore(version, dialect)
         raise SchemaVersionError, "The schema was not stored, because it could not be restored: #{obstacle}" if obstacle
       end
 
-      # What a restore on this server would refuse the version for
-      #
-      # @return [String, nil] nil if nothing
-      def obstacle_to_restore(version)
-        damage_of(version) || Dir.mktmpdir('schema_version') { |directory| extraction_damage_of(version, File.join(directory, 'schema')) }
+      # @return [String, nil] What a restore on this server would refuse the version for, nil if nothing
+      def obstacle_to_restore(version, dialect)
+        Dir.mktmpdir('schema_version') { |directory| obstacle_to_load(version, extraction_path(version, directory), dialect) }
       end
 
       # Ranked from the newest: whatever another process stores or deletes meanwhile, a version
@@ -238,6 +262,7 @@ module BetterStructureSql
       def one_at_a_time_on_sqlite
         SchemaVersion.transaction(requires_new: true) do
           take_write_lock_of_sqlite
+          ensure_table_exists!
           yield SchemaVersion.all
         end
       end
@@ -270,15 +295,41 @@ module BetterStructureSql
         "No schema found at #{output_path}. Dump it first with: rails db:schema:dump_better"
       end
 
+      # Named after what the database is, as {SchemaLoader} does
+      #
+      # @param adapter_name [String] Of a connection or a configuration
+      # @return [Symbol] :postgresql, :mysql or :sqlite
+      def dialect_of(adapter_name)
+        case adapter_name
+        when /sqlite/i then :sqlite
+        when /mysql|trilogy/i then :mysql
+        else :postgresql
+        end
+      end
+
+      # The file or the directory that a restore loads
+      def extraction_path(version, directory)
+        File.join(directory, version.multi_file? ? 'schema' : "schema.#{version.format_type}")
+      end
+
+      # Writes a version to where a restore loads it from, and looks for all that would stop the load and does not
+      # take a server to find
+      #
+      # @return [String, nil] nil if nothing does
+      def obstacle_to_load(version, path, dialect)
+        damage_of(version, dialect) || extraction_damage_of(version, path, dialect) || misreading_of(version, path, dialect)
+      end
+
       # What keeps a version from being restored as it was stored
       #
       # @return [String, nil] nil if nothing does
-      def damage_of(version)
+      def damage_of(version, dialect)
         return 'its content does not match its hash' unless version.intact?
         return unless version.multi_file?
         return 'it has no ZIP archive' unless version.zip_archive?
+        return if text_of?(ZipGenerator.read(version.zip_archive), version, dialect)
 
-        'its ZIP archive does not hold the files of its text, or one of them has no ";" after its last statement' unless text_of?(ZipGenerator.read(version.zip_archive), version)
+        'its ZIP archive does not hold the files of its text, or one of them has no ";" after its last statement'
       rescue ZipGenerator::ZipError => e
         e.message
       end
@@ -289,17 +340,15 @@ module BetterStructureSql
       # ended. Two views without a ";" and a comment between them give the same text wherever the archive divides
       # them, and a load of the wrong half fails after the purge. So no file may leave its last statement open:
       # then each boundary is one between two statements, and any division of them loads the same.
-      def text_of?(files, version)
+      def text_of?(files, version, dialect)
         text = version.content.b
         return true if SchemaLoader.join(files).b == text
 
         loaded = files.values_at(*SchemaLoader.in_load_order(files.keys))
-        loaded.all? { |sql| ends_last_statement?(sql) } && loaded.join("\n\n").b == text
+        loaded.all? { |sql| ends_last_statement?(sql, dialect) } && loaded.join("\n\n").b == text
       end
 
-      def ends_last_statement?(sql)
-        connection = BetterStructureSql.connection(SchemaVersion)
-        dialect = Adapters::Registry.adapter_for(connection, adapter_override: BetterStructureSql.configuration.adapter).dialect
+      def ends_last_statement?(sql, dialect)
         last_statement = SqlLexer.new(sql, dialect:).statements.last
         last_statement.nil? || last_statement.text.end_with?(';')
       end
@@ -307,35 +356,101 @@ module BetterStructureSql
       # Writes what a restore loads, the file or the directory a multi-file version was stored from, and reads it back
       #
       # @return [String, nil] What went wrong
-      def extraction_damage_of(version, path)
+      def extraction_damage_of(version, path, dialect)
         return File.binwrite(path, version.content) && nil unless version.multi_file?
 
         version.extract_zip_to_directory(path)
-        return if text_of?(FileWriter.new.read_directory(path), version)
+        return if text_of?(FileWriter.new.read_directory(path), version, dialect)
 
         'its files overwrite each other on this file system, which may not tell upper from lower case'
       end
 
-      # Rails purges a PostgreSQL database by dropping and creating it. Its owner may drop it without being allowed
-      # to create one
-      def refuse_drop_without_create(db_config)
-        return unless db_config.adapter.match?(/postg/i)
+      # Why a load would stop at the text before it runs a statement, or fail in any case
+      #
+      # @return [String, nil] nil if it would not
+      def misreading_of(version, path, dialect)
+        return 'it has the markers of a merge conflict, <<<<<<< and >>>>>>>' if SchemaMerge::Markers.left_in?(version.content)
+        return ruby_error_in(version, path) if version.format_type == 'rb'
 
-        maintenance = db_config.configuration_hash.merge(database: 'postgres', schema_search_path: 'public')
-        server = ActiveRecord::DatabaseConfigurations::HashConfig.new(db_config.env_name, db_config.name, maintenance)
-        role = 'SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user'
-        return if ActiveRecord::Tasks::DatabaseTasks.with_temporary_connection(server) { |connection| connection.select_value(role) }
+        foreign = version.content[FOREIGN_START.fetch(dialect), 1]
+        return "it is a dump of another database, which begins with #{foreign}" if foreign
 
-        raise SchemaVersionError, 'A restore drops the database and creates it again, which this role may not do: it needs CREATEDB. ' \
+        'it has no statement, so nothing would be loaded' if SchemaLoader.check(path, dialect:).zero?
+      rescue SchemaLoader::LoadError => e
+        e.message.gsub("#{version.multi_file? ? path : File.dirname(path)}/", '')
+      end
+
+      def ruby_error_in(version, path)
+        RubyVM::InstructionSequence.compile(version.content, File.basename(path))
+        nil
+      rescue SyntaxError => e
+        e.message
+      end
+
+      # Rails purges the database of a server by dropping and creating it. The server may do the first and refuse the
+      # second: the privilege, the encoding, the template. It looks at these before it looks whether there is a
+      # database of that name, so the attempt to create the one that is there changes nothing, and tells.
+      def refuse_failing_create(db_config, dialect)
+        case dialect
+        when :postgresql then ActiveRecord::Tasks::PostgreSQLDatabaseTasks.new(db_config).create
+        when :mysql then ActiveRecord::Tasks::MySQLDatabaseTasks.new(db_config).create
+        end
+      rescue ActiveRecord::DatabaseAlreadyExists
+        nil # There is nothing else against it
+      rescue ActiveRecord::StatementInvalid => e
+        raise SchemaVersionError, "A restore drops the database and creates it again, which the server refuses: #{e.message.strip}. " \
                                   'The database was not changed'
       end
 
-      def damaged_version_message(version, damage)
-        message = "Schema version #{version.id} is damaged: #{damage}. The database was not changed"
-        return message unless version.multi_file?
+      def refuse_missing_extensions(version, db_config)
+        return unless version.content.match?(/^CREATE\s+EXTENSION\b/i)
 
-        "#{message}. To use its text all the same, save it with File.write('structure.sql', " \
-          "BetterStructureSql::SchemaVersion.find(#{version.id}).content), add the missing \";\", and load it into an empty database"
+        names = SqlLexer.new(version.content, dialect: :postgresql).statements.filter_map do |statement|
+          quoted, plain = statement.text.match(CREATE_EXTENSION)&.captures
+          quoted&.gsub('""', '"') || plain&.downcase
+        end
+        available = ActiveRecord::Tasks::DatabaseTasks.with_temporary_connection(db_config) do |connection|
+          connection.select_values('SELECT name FROM pg_available_extensions')
+        end
+        missing = names - available
+        return if missing.empty?
+
+        raise SchemaVersionError, refused_version_message(version, "it needs extensions that this server does not have: #{missing.join(', ')}")
+      end
+
+      def replace_schema(version, path, db_config)
+        ActiveRecord::Tasks::DatabaseTasks.purge(db_config)
+        purged = true
+        ActiveRecord::Base.establish_connection(db_config)
+        SchemaLoader.new.load_and_record(path)
+      rescue StandardError, ScriptError => e # A Ruby schema can raise anything
+        raise unless purged || dropped?(db_config)
+
+        # The database may have held the only copy
+        kept = File.join(Dir.mktmpdir("schema_version_#{version.id}_"), File.basename(path))
+        FileUtils.mv(path, kept)
+        raise e, "#{e.message.gsub(path, kept)}\n#{purged_database_message(version, db_config, kept)}"
+      end
+
+      # Whether a purge that failed did so after the first of its two steps
+      def dropped?(db_config)
+        ActiveRecord::Tasks::DatabaseTasks.with_temporary_connection(db_config) { |connection| connection.select_value('SELECT 1') }
+        false
+      rescue ActiveRecord::NoDatabaseError
+        true
+      end
+
+      def refused_version_message(version, obstacle)
+        "Schema version #{version.id} cannot be restored: #{obstacle}. The database was not changed. Restore another version, or save " \
+          "the text of this one with File.write('schema.#{version.format_type}', BetterStructureSql::SchemaVersion.find(#{version.id}).content), " \
+          'correct it, and load it into an empty database'
+      end
+
+      def purged_database_message(version, db_config, kept)
+        load_command = SchemaLoader.rails_command(db_config, 'db:drop', 'db:create', 'db:schema:load')
+        "Database #{db_config.database} was dropped before that, with all that was in it, stored schema versions too. " \
+          "To load the schema of the application: #{load_command}. Version #{version.id} is kept in #{kept}: " \
+          "BetterStructureSql::SchemaLoader.new.load_and_record('#{kept}') loads it into an empty database"
       end
 
       # Versions are ranked by time everywhere. A server whose clock is behind must not file its version below
@@ -379,10 +494,15 @@ module BetterStructureSql
                                   'rails db:migrate'
       end
 
-      def table_exists?
-        BetterStructureSql.connection(SchemaVersion).table_exists?(SchemaVersion.table_name)
-      rescue ActiveRecord::NoDatabaseError
-        false
+      # The hashes too: a version without one counts as damaged
+      def missing_hash_message
+        table = SchemaVersion.table_name
+        "Table #{table} has no column content_hash: version 0.1.0 of this gem created it. Add the column in a migration:\n  " \
+          "add_column :#{table}, :content_hash, :string, limit: 32\n  " \
+          "BetterStructureSql::SchemaVersion.reset_column_information\n  " \
+          "BetterStructureSql::SchemaVersion.find_each { |version| version.update!(content_hash: Digest::MD5.hexdigest(version.content)) }\n  " \
+          "change_column_null :#{table}, :content_hash, false\n  " \
+          "add_index :#{table}, :content_hash"
       end
     end
   end

@@ -44,7 +44,7 @@ module BetterStructureSql
 
         # Fetch all tables from the database
         #
-        # :sql holds the original CREATE TABLE statement from sqlite_master, the
+        # :sql holds the original CREATE TABLE statement from sqlite_master (without query log tags), the
         # only lossless source for AUTOINCREMENT, WITHOUT ROWID, STRICT, generated
         # column expressions, collations and constraint names.
         #
@@ -54,7 +54,8 @@ module BetterStructureSql
           statements = connection.select_rows(TABLES_SQL).to_h.except(*shadow_table_names(connection))
           columns = connection.select_rows(COLUMNS_SQL).group_by(&:first)
 
-          statements.map do |name, sql|
+          statements.map do |name, stored|
+            sql = untagged_table(stored)
             table_columns = columns.fetch(name, [])
             {
               name:,
@@ -68,6 +69,26 @@ module BetterStructureSql
         end
 
         private
+
+        # The statement without the comments of query log tags. They stand at its end, after STRICT or WITHOUT ROWID,
+        # and after each column that was added later: ALTER TABLE copies the rest of its own text into the table's.
+        #
+        # @param sql [String] CREATE TABLE statement from sqlite_master
+        # @return [String]
+        def untagged_table(sql)
+          sql = QueryLogTags.strip(sql, dialect: :sqlite)
+          return sql unless sql.include?('/*')
+
+          tokens = sql_tokens(sql)
+          depth = 0
+          tags = tokens.each_index.select do |position|
+            depth += SqlScanner::NESTING.fetch(tokens[position], 0)
+            depth == 1 && tokens[position + 1]&.match?(/\A[,)]/) && tokens[position - 1].end_with?(' ') && QueryLogTags.tags?(tokens[position])
+          end
+          # With the whitespace before it, which SQLite removes when nothing follows
+          tags.reverse_each { |position| tokens.slice!(position - 1, 2) }
+          tokens.join
+        end
 
         # Tables that store the content of virtual tables (FTS5's "<name>_data", "<name>_idx", ...)
         #

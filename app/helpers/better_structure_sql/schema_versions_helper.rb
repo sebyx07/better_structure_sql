@@ -5,12 +5,37 @@ module BetterStructureSql
   #
   # Provides formatting methods for rendering schema version attributes
   # in the web UI.
+  #
+  # The pages are in English, and Rails' helpers for numbers, sizes, plurals and ages
+  # speak the language of the application, which may not even have English: "3 Tage ago",
+  # and 4.669 for 4,669. So none of them is used here or in the views.
   module SchemaVersionsHelper
     # Label per output mode
     OUTPUT_MODES = { 'multi_file' => 'Multi-file', 'single_file' => 'Single file' }.freeze
 
     # Label per format type
     FORMAT_TYPES = { 'sql' => 'SQL', 'rb' => 'Ruby' }.freeze
+
+    # Embeddings, overrides and isolates. Right-to-left names need none of them
+    BIDI_CONTROLS = [*0x202A..0x202E, *0x2066..0x2069].map { |code| [code].pack('U') }.freeze
+    private_constant :BIDI_CONTROLS
+
+    # Seconds in the units an age is given in
+    AGE_UNITS = { year: 1.year, month: 1.month, day: 1.day, hour: 1.hour, minute: 1.minute }.transform_values(&:to_i).freeze
+    private_constant :AGE_UNITS
+
+    # @param number [Integer, nil]
+    # @return [String] The number with a comma between thousands
+    def delimited(number)
+      number.to_s.gsub(/(?<=\d)(?=(?:\d{3})+\z)/, ',')
+    end
+
+    # @param number [Integer]
+    # @param noun [String] Singular of a noun whose plural ends in "s"
+    # @return [String] For example "1 file" or "1,200 files"
+    def counted(number, noun)
+      "#{delimited(number)} #{noun}#{'s' unless number == 1}"
+    end
 
     # Formats output mode as a tag
     #
@@ -38,6 +63,19 @@ module BetterStructureSql
       content_tag(:p, [text, consequence].compact.join(' '), class: 'notice')
     end
 
+    # Warns of characters that reorder the line they are in without being shown ("Trojan Source", CVE-2021-42574)
+    #
+    # @param sql [String] SQL shown on the page
+    # @return [String, nil] HTML-safe element
+    def reordered_text_notice(sql)
+      # Not a regular expression: slower, and it refuses bytes that are not UTF-8
+      return if BIDI_CONTROLS.none? { |character| sql.include?(character) }
+
+      content_tag(:p, 'This SQL contains invisible characters that reorder what you see: the database may run something ' \
+                      'else than it seems to say. Look at it in an editor that shows them (U+202A to U+202E, U+2066 to U+2069).',
+                  class: 'notice warning')
+    end
+
     # Renders the creation time as a machine-readable <time> element
     #
     # @param version [SchemaVersion] the schema version
@@ -46,12 +84,15 @@ module BetterStructureSql
       time_tag(version.created_at, absolute_time(version))
     end
 
-    # Renders how long ago a version was stored, with the exact time as its title
+    # Renders how long ago a version was stored, in whole units, with the exact time as its title
     #
     # @param version [SchemaVersion] the schema version
     # @return [String] HTML-safe time element
     def schema_version_age(version)
-      time_tag(version.created_at, "#{time_ago_in_words(version.created_at)} ago", title: absolute_time(version))
+      seconds = Time.current - version.created_at
+      unit, length = AGE_UNITS.find { |_, unit_length| seconds >= unit_length }
+      age = unit ? "#{counted((seconds / length).floor, unit)} ago" : 'just now'
+      time_tag(version.created_at, age, title: absolute_time(version))
     end
 
     # Renders one previous/next entry of the index pagination

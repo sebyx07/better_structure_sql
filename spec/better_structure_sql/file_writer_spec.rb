@@ -232,14 +232,6 @@ RSpec.describe BetterStructureSql::FileWriter do
       SQL
     end
 
-    it 'keeps schema_migrations in chunks' do
-      config.max_lines_per_file = 1
-
-      file_map = write(migrations: [statement('schema_migrations', 'INSERT 1;'), statement('schema_migrations', 'INSERT 2;')])
-
-      expect(file_map).to eq('20_migrations/000001.sql' => 'INSERT 1;', '20_migrations/000002.sql' => 'INSERT 2;')
-    end
-
     it 'names files so that their byte order is the order of (level, name)' do
       levels = [0, 1, 2, 9, 10, 11, 99, 100]
       expected = %w[0_first a zzz].product(levels).sort_by { |name, level| [level, name] }
@@ -359,7 +351,7 @@ RSpec.describe BetterStructureSql::FileWriter do
       end
 
       expect(files.call(:chunked)).to eq(%w[05_tables/000001.sql 20_migrations/000001.sql])
-      expect(files.call(:per_object)).to eq(%w[05_tables/a.sql 20_migrations/000001.sql])
+      expect(files.call(:per_object)).to eq(%w[05_tables/a.sql 20_migrations/schema_migrations.sql])
       expect(files.call(:chunked)).to eq(%w[05_tables/000001.sql 20_migrations/000001.sql])
     end
   end
@@ -378,7 +370,7 @@ RSpec.describe BetterStructureSql::FileWriter do
     # A dump of 40 tables, 20 of them in both schemas
     def dump(name, tables)
       sections = { tables: tables.map { |index| statement("t#{index}", "CREATE TABLE t#{index} (#{name} int);") } }
-      described_class.new(config).write_multi_file('schema', sections, "-- #{name}") { %({"schema": "#{name}"}\n) }
+      described_class.new(config).write_multi_file('schema', sections, "-- #{name}", manifest: %({"schema": "#{name}"}\n))
     end
 
     def files
@@ -432,29 +424,206 @@ RSpec.describe BetterStructureSql::FileWriter do
     end
   end
 
-  describe '#write_manifest' do
+  describe 'the manifest' do
     let(:temp_dir)      { Dir.mktmpdir }
     let(:manifest_path) { File.join(temp_dir, 'db/schema/_manifest.json') }
 
+    before { allow(Rails).to receive(:root).and_return(Pathname.new(temp_dir)) }
+    after { FileUtils.rm_rf(temp_dir) }
+
+    it 'is written with the files, and removed when a dump has none' do
+      writer.write_multi_file('db/schema', { tables: statements('CREATE TABLE a ();') }, nil, manifest: '{}')
+      expect(File.read(manifest_path)).to eq('{}')
+
+      writer.write_multi_file('db/schema', { tables: statements('CREATE TABLE a ();') }, nil)
+      expect(File.exist?(manifest_path)).to be false
+    end
+  end
+
+  describe 'a write that fails' do
+    let(:temp_dir)   { Pathname.new(Dir.mktmpdir) }
+    let(:schema_dir) { temp_dir.join('schema') }
+
     before do
-      allow(Rails).to receive(:root).and_return(Pathname.new(temp_dir))
-      FileUtils.mkdir_p(File.dirname(manifest_path))
+      allow(Rails).to receive(:root).and_return(temp_dir)
+      config.file_layout = :per_object
+      write('old', %w[a b gone])
     end
 
     after { FileUtils.rm_rf(temp_dir) }
 
-    it 'writes the manifest content' do
-      writer.write_manifest('db/schema', '{}')
-
-      expect(File.read(manifest_path)).to eq('{}')
+    def write(version, tables)
+      sections = { tables: tables.map { |name| statement(name, "CREATE TABLE #{name} (#{version} int);") }, indexes: [statement('a', "CREATE INDEX #{version} ON a;")] }
+      writer.write_multi_file('schema', sections, "-- #{version}", manifest: version)
     end
 
-    it 'removes a leftover manifest when there is no content' do
-      File.write(manifest_path, '{"total_files": 99}')
+    # Every file, temporary ones included
+    def files
+      Dir.glob('**/*', File::FNM_DOTMATCH, base: temp_dir).select { |path| temp_dir.join(path).file? }.index_with { |path| temp_dir.join(path).binread }
+    end
 
-      writer.write_manifest('db/schema', nil)
+    # Unlike a directory without write permission, it fails for root as well
+    it 'leaves the complete dump that was there when the disk is full, wherever that happens' do
+      before = files
 
-      expect(File.exist?(manifest_path)).to be false
+      (1..5).each do |file|
+        written = 0
+        allow(File).to receive(:open).and_wrap_original do |open, *arguments, **options, &block|
+          next open.call(*arguments, **options, &block) unless arguments.first.to_s.end_with?('.tmp') && (written += 1) == file
+
+          open.call(*arguments, **options) { |handle| handle.write('CREATE TAB') }
+          raise Errno::ENOSPC
+        end
+
+        expect { write('new', %w[a b c]) }.to raise_error(BetterStructureSql::FileError, /\ACannot write the schema to schema: No space left on device/), "file #{file}"
+        expect(files).to eq(before)
+      end
+    end
+
+    it 'leaves the complete dump that was there when a directory has the name of a file' do
+      schema_dir.join('05_tables/c.sql').mkpath
+      before = files
+
+      expect { write('new', %w[a b c]) }.to raise_error(BetterStructureSql::FileError, /\ACannot write the schema to schema: Is a directory/)
+      expect(files).to eq(before)
+    end
+
+    it 'does not take a directory named like a file for one of an earlier dump' do
+      schema_dir.join('05_tables/000009.sql').mkpath
+      schema_dir.join('05_tables/other.sql').mkpath
+
+      write('new', %w[a])
+
+      expect(files.keys).to contain_exactly('schema/_header.sql', 'schema/_manifest.json', 'schema/05_tables/a.sql', 'schema/06_indexes/a.sql')
+    end
+
+    # A process that is killed runs no ensure, but Interrupt stops at the same places
+    it 'does not leave files of two dumps that would load, wherever it is interrupted' do
+      complete = [files]
+      write('new', %w[a b c])
+      complete << files
+      interruptions = 0
+
+      loop do
+        write('old', %w[a b gone])
+        renames = 0
+        allow(File).to receive(:rename).and_wrap_original do |rename, *paths|
+          raise Interrupt if (renames += 1) > interruptions
+
+          rename.call(*paths)
+        end
+        write('new', %w[a b c])
+        break
+      rescue Interrupt
+        interruptions += 1
+        RSpec::Mocks.space.proxy_for(File).reset
+        next if complete.include?(files)
+
+        expect { BetterStructureSql::SchemaLoader.new(config).load('schema') }
+          .to raise_error(BetterStructureSql::SchemaLoader::LoadError, %r{schema/_header\.sql:1: the file ends within a comment}), "after #{interruptions - 1} files"
+      end
+
+      expect(interruptions).to eq(7) # the header twice, three tables, an index, the manifest
+      expect(complete.last).to eq(files)
+    end
+
+    it 'removes what a dump that was killed left behind' do
+      schema_dir.join('05_tables/.better_structure_sql-0123456789abcdef.tmp').write('CREATE TAB')
+      schema_dir.join('.better_structure_sql-0123456789abcdef.tmp').write('--')
+
+      write('new', %w[a])
+
+      expect(files.keys.grep(/tmp/)).to be_empty
+    end
+
+    it 'names the path that is a file instead of a directory, or the other way round' do
+      temp_dir.join('occupied').write('')
+      temp_dir.join('structure.sql').mkpath
+
+      expect { writer.write_multi_file('occupied', {}, nil) }.to raise_error(BetterStructureSql::FileError, /\ACannot write the schema to occupied: File exists/)
+      expect { writer.write_single_file('structure.sql', '--') }.to raise_error(BetterStructureSql::FileError, /\ACannot write the schema to structure.sql: Is a directory/)
+    end
+  end
+
+  describe 'symbolic links' do
+    let(:temp_dir) { Pathname.new(Dir.mktmpdir) }
+
+    before { allow(Rails).to receive(:root).and_return(temp_dir) }
+    after { FileUtils.rm_rf(temp_dir) }
+
+    it 'are followed, not replaced by a file' do
+      temp_dir.join('shared').mkpath
+      temp_dir.join('structure.sql').make_symlink('shared/structure.sql')
+
+      %w[first second].each do |content|
+        writer.write_single_file('structure.sql', content)
+
+        expect(temp_dir.join('structure.sql')).to be_symlink
+        expect(temp_dir.join('shared/structure.sql').read).to eq(content)
+      end
+    end
+
+    it 'to section directories stay when the section is empty' do
+      temp_dir.join('shared').mkpath
+      temp_dir.join('schema').mkpath
+      temp_dir.join('schema/08_views').make_symlink('../shared')
+
+      writer.write_multi_file('schema', { views: statements('CREATE VIEW v;') }, nil)
+      expect(temp_dir.join('shared/000001.sql')).to exist
+      writer.write_multi_file('schema', {}, nil)
+
+      expect(temp_dir.join('schema/08_views')).to be_symlink
+      expect(temp_dir.join('shared').children).to be_empty
+    end
+  end
+
+  describe 'permissions' do
+    let(:temp_dir) { Pathname.new(Dir.mktmpdir) }
+
+    before { allow(Rails).to receive(:root).and_return(temp_dir) }
+
+    after { FileUtils.rm_rf(temp_dir) }
+
+    def mode(path) = format('%o', temp_dir.join(path).stat.mode & 0o777)
+
+    it 'are those of the file that is replaced, and of the umask for a new one' do
+      temp_dir.join('structure.sql').write('')
+      temp_dir.join('structure.sql').chmod(0o604)
+      umask = File.umask(0o027)
+      begin
+        writer.write_single_file('structure.sql', 'new')
+        writer.write_single_file('other.sql', 'new')
+      ensure
+        File.umask(umask)
+      end
+
+      expect([mode('structure.sql'), mode('other.sql')]).to eq(%w[604 640])
+    end
+
+    # EPERM: a file that the host's user wrote, replaced in a container by another one. EINVAL: the user namespace has no such owner
+    [Errno::EPERM, Errno::EACCES, Errno::EINVAL, Errno::EOPNOTSUPP, Errno::ENOSYS].each do |error|
+      it "are kept when the owner cannot be: #{error}" do
+        temp_dir.join('structure.sql').write('')
+        temp_dir.join('structure.sql').chmod(0o664)
+        allow(File).to receive(:chown).and_raise(error)
+
+        writer.write_single_file('structure.sql', 'new')
+
+        expect(mode('structure.sql')).to eq('664')
+      end
+
+      # SMB, Azure Files, Windows drives in WSL: every file has the owner and the mode of the mount
+      it "do not stop the dump when the mode cannot be kept: #{error}" do
+        temp_dir.join('structure.sql').write('')
+        allow(File).to receive(:chmod).and_raise(error)
+
+        writer.write_single_file('structure.sql', 'new')
+        2.times { |run| writer.write_multi_file('schema', { tables: statements("CREATE TABLE a#{run} ();") }, "-- #{run}") }
+
+        expect(temp_dir.join('structure.sql').read).to eq('new')
+        expect(temp_dir.join('schema/05_tables/000001.sql').read).to eq("CREATE TABLE a1 ();\n")
+        expect(temp_dir.join('schema/_header.sql').read).to eq("-- 1\n")
+      end
     end
   end
 
@@ -472,8 +641,21 @@ RSpec.describe BetterStructureSql::FileWriter do
     it 'leaves the previous file intact and raises when the write cannot complete' do
       allow(File).to receive(:rename).and_raise(Errno::ENOSPC)
 
-      expect { writer.write_single_file('db/structure.sql', '-- new dump') }.to raise_error(Errno::ENOSPC)
+      expect { writer.write_single_file('db/structure.sql', '-- new dump') }.to raise_error(BetterStructureSql::FileError, /No space left/)
       expect(File.read(file_path)).to eq('-- complete previous dump')
+    end
+
+    it 'writes the bytes it is given, whatever the default encodings are' do
+      encodings = [Encoding.default_external, Encoding.default_internal]
+      silence_warnings do
+        Encoding.default_external = Encoding::ISO_8859_1
+        Encoding.default_internal = Encoding::UTF_8
+        writer.write_single_file('db/structure.sql', "-- caf\u00e9 \u2713\r\n")
+      ensure
+        Encoding.default_external, Encoding.default_internal = encodings
+      end
+
+      expect(File.binread(file_path)).to eq("-- caf\u00e9 \u2713\r\n".b)
     end
 
     it 'replaces the file content on success' do
@@ -495,8 +677,7 @@ RSpec.describe BetterStructureSql::FileWriter do
     # @return [Array<String>] Files the second dump rewrote
     def rewritten(sections_before, sections_after)
       write = lambda do |sections|
-        writer.write_multi_file('schema', sections, "-- caf\u00e9")
-        writer.write_manifest('schema', '{}')
+        writer.write_multi_file('schema', sections, "-- caf\u00e9", manifest: '{}')
         writer.write_single_file('structure.sql', sections.values.flatten.map(&:sql).join)
       end
       files = -> { Dir.glob('**/*', base: temp_dir).select { |path| File.file?(File.join(temp_dir, path)) } }

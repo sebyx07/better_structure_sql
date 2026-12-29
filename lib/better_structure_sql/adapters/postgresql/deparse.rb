@@ -31,7 +31,8 @@ module BetterStructureSql
           #{STRING} | #{QUOTED_NAME} | \$(?<tag>\w*)\$.*?\$\k<tag>\$ |
           #{NO_CALL}\(ARRAY\[(?<elements>\g<scalar>(?:,\ \g<scalar>)*+)\]\)::(?<type>#{TYPE_NAME})\[\] |
           #{NO_CALL}\(-\ (?<number>#{NUMBER})\) |
-          (?<values>\(VALUES\ )
+          (?<values>\(VALUES\ ) |
+          (?<unconditional>\ ON\ TRUE\b)
         /mx
         ELEMENT = /#{SCALAR}\g<scalar>/
 
@@ -54,14 +55,22 @@ module BetterStructureSql
         #     (((x >= 1) AND (x <= 2)) AND y) => ((x >= 1) AND (x <= 2) AND y)
         #   - -1::integer: the minus becomes part of the constant, (- 1) => '-1'::integer. Zero has none: (- 0) => 0
         #   - CREATE VIEW v (x) AS VALUES (1): the list becomes a subquery, (VALUES (1)) => ( VALUES (1))
+        #   - a NATURAL LEFT JOIN b without a column in common: the join gets a condition, ON TRUE => ON (true)
         # Everything else stays as the server printed it, and so does an array that may hold other arrays: its
         # cast reaches them as a cast to an array, which the text does not show. A spelling that is left alone
         # changes once in a dump. One that is rewritten wrongly changes what the loaded schema does.
         #
         # @param sql [String, nil] Deparsed expression or statement, not pretty-printed (that leaves out parentheses)
+        # @yieldreturn [String] What the text belongs to, for the error, when the text does not say it
         # @return [String, nil] SQL with the same meaning
+        # @raise [IntrospectionError] If the text is not valid in its encoding
         def stable_sql(sql)
-          sql = sql.gsub(RESPELLED) { respell(Regexp.last_match) } if sql&.match?(/\((?:ARRAY\[|- \d|VALUES )/)
+          unless sql.nil? || sql.valid_encoding?
+            raise IntrospectionError, "PostgreSQL returned invalid text#{" for #{yield}" if block_given?}: #{sql.scrub('?')}. " \
+                                      'PostgreSQL 14 keeps only the first byte of a "char" value that is not ASCII. Replace the value'
+          end
+
+          sql = sql.gsub(RESPELLED) { respell(Regexp.last_match) } if sql&.match?(/\((?:ARRAY\[|- \d|VALUES )| ON TRUE\b/)
           sql = flatten_conditions(sql) if sql&.include?('((') && sql.match?(/ (AND|OR)\s.* \1\s/m)
           sql
         end
@@ -71,8 +80,10 @@ module BetterStructureSql
             "ARRAY[#{match[:elements].gsub(ELEMENT) { |element| "(#{stable_sql(element)})::#{match[:type]}" }}]"
           elsif match[:number]
             negated_constant(match[:number]) || match[0]
+          elsif match[:values]
+            '( VALUES '
           else
-            match[:values] ? '( VALUES ' : match[0]
+            match[:unconditional] ? ' ON (true)' : match[0]
           end
         end
 

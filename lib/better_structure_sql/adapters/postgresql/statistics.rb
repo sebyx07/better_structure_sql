@@ -32,8 +32,9 @@ module BetterStructureSql
               s.stxname AS name,
               pg_get_statisticsobjdef(s.oid) AS definition,
               to_json(pg_get_statisticsobjdef_expressions(s.oid)) AS expressions,
+              child.inhrelid IS NOT NULL AS inheritance_child,
               (
-                SELECT json_agg(quote_ident(a.attname) ORDER BY a.attnum)
+                SELECT json_agg(quote_ident(a.attname) ORDER BY CASE WHEN child.inhrelid IS NOT NULL THEN a.attname END, a.attnum)
                 FROM pg_attribute a
                 WHERE a.attrelid = t.oid AND a.attnum = ANY (s.stxkeys)
               ) AS columns,
@@ -42,6 +43,7 @@ module BetterStructureSql
               obj_description(s.oid, 'pg_statistic_ext') AS comment
             FROM pg_statistic_ext s
             JOIN pg_class t ON t.oid = s.stxrelid
+            LEFT JOIN (SELECT DISTINCT inhrelid FROM pg_inherits) child ON child.inhrelid = t.oid AND NOT t.relispartition
             WHERE s.stxnamespace = '#{DUMPED_SCHEMA}'::regnamespace
               AND t.relnamespace = '#{DUMPED_SCHEMA}'::regnamespace
               AND t.relkind IN (#{relkinds.map { |kind| "'#{kind}'" }.join(', ')})
@@ -61,11 +63,12 @@ module BetterStructureSql
         end
 
         # pg_get_statisticsobjdef leaves out parentheses that stable_sql needs to recognize a spelling,
-        # so expressions are taken from the function that prints them alone, with all parentheses
+        # so expressions are taken from the function that prints them alone, with all parentheses.
+        # It lists columns in table order, which a reload can change for an inheritance child: there they are by name.
         def statistics_definition(row)
-          return row['definition'] unless row['expressions']
+          return row['definition'] unless row['expressions'] || row['inheritance_child']
 
-          expressions = JSON.parse(row['expressions']).map { |expression| "(#{stable_sql(expression)})" }
+          expressions = JSON.parse(row['expressions'] || '[]').map { |expression| "(#{stable_sql(expression)})" }
           "#{row['definition'][CREATE_STATISTICS]}#{[*JSON.parse(row['columns'] || '[]'), *expressions].join(', ')} FROM #{row['relation']}"
         end
       end

@@ -51,3 +51,15 @@ CREATE TABLE tables_v18_temporal (
   CONSTRAINT tables_v18_temporal_pkey PRIMARY KEY (id, valid_at WITHOUT OVERLAPS),
   CONSTRAINT tables_v18_temporal_slot UNIQUE (slot, valid_at WITHOUT OVERLAPS)
 );
+
+-- Keys, whose NOT NULL is a constraint: a serial has one with the generated name, which children inherit
+CREATE TABLE serial_v18_named (id bigserial CONSTRAINT "serial_v18 Named" NOT NULL PRIMARY KEY);
+CREATE TABLE serial_v18_before_rename (id bigserial);
+ALTER TABLE serial_v18_before_rename RENAME TO serial_v18_renamed;
+ALTER SEQUENCE serial_v18_before_rename_id_seq RENAME TO serial_v18_renamed_id_seq;
+CREATE TABLE serial_v18_no_inherit (id bigint NOT NULL NO INHERIT);
+CREATE SEQUENCE serial_v18_no_inherit_id_seq OWNED BY serial_v18_no_inherit.id;
+ALTER TABLE serial_v18_no_inherit ALTER id SET DEFAULT nextval('serial_v18_no_inherit_id_seq');
+CREATE TABLE serial_v18_not_valid (id bigserial);
+ALTER TABLE serial_v18_not_valid ALTER id DROP NOT NULL;
+ALTER TABLE serial_v18_not_valid ADD CONSTRAINT serial_v18_pending NOT NULL id NOT VALID;

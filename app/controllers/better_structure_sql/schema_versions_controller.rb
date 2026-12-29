@@ -149,7 +149,8 @@ module BetterStructureSql
     end
 
     def render_busy
-      render plain: 'Another comparison is running. Try again in a moment.', status: :too_many_requests
+      render_problem 'Another comparison is running', 'The server compares one pair of versions at a time. Reload this page in a moment.',
+                     status: :too_many_requests
     end
 
     def requested_page

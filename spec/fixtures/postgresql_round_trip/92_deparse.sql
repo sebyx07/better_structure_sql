@@ -61,3 +61,10 @@ CREATE VIEW deparse_nested_view AS
   FROM deparse_nested
   WHERE amount BETWEEN 1 AND 2 AND CASE WHEN status IN ('a', 'b') THEN true ELSE amount BETWEEN 3 AND 4 AND CASE WHEN status = 'c' THEN true END END;
 CREATE STATISTICS deparse_statistics ON (status IN ('a', 'b')), (amount * -1::integer) FROM deparse_nested;
+
+-- Joins of tables that share no column: the server prints ON TRUE, and ON (true) after a reload
+CREATE TABLE deparse_join_a (a integer);
+CREATE TABLE deparse_join_b (b integer);
+CREATE VIEW deparse_joins AS SELECT * FROM (deparse_join_a NATURAL LEFT JOIN deparse_join_b) NATURAL FULL JOIN (SELECT ' ON TRUE' AS c) AS third;
+CREATE FUNCTION deparse_join_count() RETURNS bigint LANGUAGE sql
+  BEGIN ATOMIC SELECT count(*) FROM deparse_join_a NATURAL LEFT JOIN deparse_join_b; END;

@@ -11,27 +11,33 @@ module BetterStructureSql
       # have a type of that name.
       #
       # @param domain [Hash] Domain metadata with :name, :schema, :base_type and optional :collation,
-      #   :default, :not_null, :not_null_constraint (its name, unless it is the default one) and
-      #   :constraints (array of :name, :definition, :validated)
+      #   :default, :copies_default (it has none, but CREATE DOMAIN would copy the one of its base type),
+      #   :not_null, :not_null_constraint (its name, unless it is the default one) and
+      #   :constraints (array of :name, :definition, :validated),
+      #   and :exists (an earlier statement creates the domain: only :default and :constraints are written)
       # @return [String] SQL statement(s)
       def generate(domain)
-        schema, name = domain.values_at(:schema, :name)
-        not_valid, valid = Array(domain[:constraints]).partition { |constraint| constraint[:validated] == false }
+        added, created = Array(domain[:constraints]).partition { |constraint| domain[:exists] || constraint[:validated] == false }
+        changes = added.map { |constraint| "ADD #{constraint_clause(constraint)}" }
+        changes.unshift("SET DEFAULT #{domain[:default]}") if domain[:exists] && domain[:default]
+        changes.unshift('DROP DEFAULT') if domain[:copies_default]
+        alter = "ALTER DOMAIN #{domain.values_at(:schema, :name).map { |name| quote_identifier(name) }.join('.')}"
 
-        # NOTE: PostgreSQL does not support IF NOT EXISTS for domains
-        parts = ["CREATE DOMAIN #{qualified_identifier(schema, name)} AS #{domain[:base_type]}"]
-        parts << "COLLATE #{domain[:collation]}" if domain[:collation]
-        parts << "DEFAULT #{domain[:default]}" if domain[:default]
-        parts << not_null(domain) if domain[:not_null]
-        parts.concat(valid.map { |constraint| constraint_clause(constraint) })
-
-        additions = not_valid.map do |constraint|
-          "ALTER DOMAIN #{quote_identifier(schema)}.#{quote_identifier(name)} ADD #{constraint_clause(constraint)};"
-        end
-        ["#{parts.join(' ')};", *additions].join("\n")
+        [*(create_domain(domain, created) unless domain[:exists]), *changes.map { |change| "#{alter} #{change};" }].join("\n")
       end
 
       private
+
+      def create_domain(domain, constraints)
+        # NOTE: PostgreSQL does not support IF NOT EXISTS for domains
+        parts = ["CREATE DOMAIN #{qualified_identifier(domain[:schema], domain[:name])} AS #{domain[:base_type]}"]
+        parts << "COLLATE #{domain[:collation]}" if domain[:collation]
+        parts << "DEFAULT #{domain[:default]}" if domain[:default]
+        parts << not_null(domain) if domain[:not_null]
+        parts.concat(constraints.map { |constraint| constraint_clause(constraint) })
+
+        "#{parts.join(' ')};"
+      end
 
       def not_null(domain)
         return 'NOT NULL' unless domain[:not_null_constraint]

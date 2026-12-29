@@ -116,5 +116,39 @@ RSpec.describe BetterStructureSql::Generators::DomainGenerator do
         SQL
       end
     end
+
+    context 'when its base type has a default and the domain has none' do
+      it 'drops the default that CREATE DOMAIN copies' do
+        domain = { name: 'code', schema: 'public', base_type: 'other_code', copies_default: true,
+                   constraints: [{ name: 'short', definition: 'CHECK (short(VALUE)) NOT VALID', validated: false }] }
+
+        expect(generator.generate(domain)).to eq(<<~SQL.chomp)
+          CREATE DOMAIN "code" AS other_code;
+          ALTER DOMAIN "public"."code" DROP DEFAULT;
+          ALTER DOMAIN "public"."code" ADD CONSTRAINT "short" CHECK (short(VALUE)) NOT VALID;
+        SQL
+      end
+    end
+
+    context 'when an earlier statement creates the domain' do
+      it 'sets the default' do
+        domain = { schema: 'public', name: 'code', type: 'domain', exists: true, default: 'next_code()', constraints: [] }
+
+        expect(generator.generate(domain)).to eq('ALTER DOMAIN "public"."code" SET DEFAULT next_code();')
+      end
+
+      it 'only adds the constraints when there is no default' do
+        domain = { name: 'code', schema: 'public', base_type: 'text', not_null: true, exists: true,
+                   constraints: [
+                     { name: 'known', definition: 'CHECK (known(VALUE))', validated: true },
+                     { name: 'short', definition: 'CHECK (short(VALUE)) NOT VALID', validated: false }
+                   ] }
+
+        expect(generator.generate(domain)).to eq(<<~SQL.chomp)
+          ALTER DOMAIN "public"."code" ADD CONSTRAINT "known" CHECK (known(VALUE));
+          ALTER DOMAIN "public"."code" ADD CONSTRAINT "short" CHECK (short(VALUE)) NOT VALID;
+        SQL
+      end
+    end
   end
 end

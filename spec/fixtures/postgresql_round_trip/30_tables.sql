@@ -212,3 +212,17 @@ ALTER TABLE tables_repeated_keys_single ATTACH PARTITION tables_repeated_keys_si
 CREATE TABLE tables_repeated_keys_single_3 PARTITION OF tables_repeated_keys_single FOR VALUES IN (3);
 ALTER TABLE tables_repeated_keys_single_3 ADD CONSTRAINT tables_repeated_keys_a UNIQUE (id), ADD CONSTRAINT tables_repeated_keys_b UNIQUE (id);
 ALTER TABLE tables_repeated_keys_single_2 ADD CONSTRAINT tables_repeated_keys_own UNIQUE (id);
+
+-- Children older than their inheritance, with their columns in an order of their own: a reload has those of the parents first
+CREATE TABLE tables_order_a (a integer, b text, c date);
+CREATE TABLE tables_order_b (d integer, b text);
+CREATE TABLE tables_order_child (own integer, d integer, c date, "Own" text, b text, a integer NOT NULL DEFAULT 3);
+ALTER TABLE tables_order_child INHERIT tables_order_a, INHERIT tables_order_b;
+CREATE TABLE tables_order_grandchild ("Own" text, c date, late integer, own integer, a integer NOT NULL, b text, d integer);
+ALTER TABLE tables_order_grandchild INHERIT tables_order_child;
+ALTER TABLE tables_order_a ADD COLUMN added integer;
+COMMENT ON COLUMN tables_order_child.own IS 'first of all';
+COMMENT ON COLUMN tables_order_child.added IS 'last of all';
+COMMENT ON COLUMN tables_order_child.a IS 'first of the parent';
+CREATE STATISTICS tables_order_columns ON own, d, a, added FROM tables_order_child;
+CREATE STATISTICS tables_order_expression ON own, d, (a + 1) FROM tables_order_child;

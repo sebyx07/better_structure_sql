@@ -74,6 +74,17 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
       )
     end
 
+    it 'returns the planner support function of an aggregate' do
+      skip 'CREATE AGGREGATE has SUPPORT from PostgreSQL 19 on' if connection.select_value('SHOW server_version_num').to_i < 190_000
+
+      connection.execute("CREATE AGGREGATE routines_counted(*) (SFUNC = int8inc, STYPE = bigint, INITCOND = '0', SUPPORT = int8inc_support)")
+
+      expect(aggregates).to eq([
+        { signature: 'public.routines_counted(*)', sfunc: 'pg_catalog.int8inc', stype: 'bigint', initcond: '0',
+          support: 'pg_catalog.int8inc_support' }
+      ])
+    end
+
     it 'returns the serialization functions of an aggregate with an internal state' do
       connection.execute(<<~SQL)
         CREATE AGGREGATE routines_avg(numeric) (

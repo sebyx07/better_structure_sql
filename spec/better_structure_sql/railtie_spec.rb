@@ -181,12 +181,13 @@ RSpec.describe BetterStructureSql::Railtie do
   end
 
   describe 'schema_dump_path' do
+    # A String, as Rails returns: psql does not take a Pathname when only the dump is replaced
     it 'uses the configured output path for the primary database' do
-      expect(tasks.schema_dump_path(primary, :sql)).to eq(temp_dir.join('db/schema'))
+      expect(tasks.schema_dump_path(primary, :sql)).to eq(temp_dir.join('db/schema').to_s)
     end
 
     it "falls back to the database's own schema format" do
-      expect(tasks.schema_dump_path(primary)).to eq(temp_dir.join('db/schema'))
+      expect(tasks.schema_dump_path(primary)).to eq(temp_dir.join('db/schema').to_s)
     end
 
     it 'keeps a separate Rails path for secondary databases' do
@@ -238,7 +239,7 @@ RSpec.describe BetterStructureSql::Railtie do
       it 'does not apply to the primary database' do
         write_schema('schema.rb')
 
-        expect(tasks.schema_dump_path(primary, :sql)).to eq(temp_dir.join('db/schema'))
+        expect(tasks.schema_dump_path(primary, :sql)).to eq(temp_dir.join('db/schema').to_s)
       end
     end
   end

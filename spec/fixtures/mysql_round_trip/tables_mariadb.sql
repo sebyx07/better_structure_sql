@@ -21,6 +21,8 @@ CREATE TABLE mytables_ma_types (
   later datetime DEFAULT (current_timestamp() + INTERVAL 1 DAY),
   place point REF_SYSTEM_ID=4326,
   seen_at timestamp NULL CHECK (seen_at > '2019-01-01 00:00:00'),
+  seen_late int AS (seen_at > '2020-01-01 00:00:00') VIRTUAL,
+  seen_since timestamp NOT NULL DEFAULT '2020-01-01 00:00:00',
   CONSTRAINT mytables_ma_types_check CHECK (id > 0)
 );
 CREATE TABLE mytables_ma_binary (a varchar(5), j json, UNIQUE KEY u (a)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -45,6 +47,11 @@ CREATE TABLE mytables_ma_period (
   PERIOD FOR stay (starts_on, ends_on),
   UNIQUE KEY mytables_ma_overlaps (room, stay WITHOUT OVERLAPS)
 );
+-- The first of these keys stands in for the primary key, and orders the rows
+CREATE TABLE mytables_ma_period_first (
+  room int NOT NULL, starts_on date NOT NULL, ends_on date NOT NULL, other int NOT NULL, PERIOD FOR stay (starts_on, ends_on),
+  UNIQUE KEY mytables_ma_z (room, stay WITHOUT OVERLAPS), UNIQUE KEY mytables_ma_a (other)
+);
 CREATE TABLE mytables_ma_period_key (
   room int, starts_on date, ends_on date,
   PERIOD FOR stay (starts_on, ends_on),
@@ -60,3 +67,11 @@ CREATE TABLE mytables_ma_ignored (
   KEY mytables_ma_ignored_hash (a) USING HASH,
   UNIQUE KEY mytables_ma_unique_text (body)
 );
+
+-- A foreign key that cascades from a column that allows NULL to one that does not: only a session that is not strict creates it
+SET @saved_mode = @@sql_mode, sql_mode = '';
+CREATE TABLE mytables_ma_nullable (id int PRIMARY KEY, code int, KEY (code));
+CREATE TABLE mytables_ma_nullable_child (
+  id int PRIMARY KEY, code int NOT NULL, CONSTRAINT mytables_ma_cascade FOREIGN KEY (code) REFERENCES mytables_ma_nullable (code) ON UPDATE CASCADE
+);
+SET sql_mode = @saved_mode;

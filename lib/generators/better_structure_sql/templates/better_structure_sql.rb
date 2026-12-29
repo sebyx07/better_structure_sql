@@ -10,8 +10,11 @@ BetterStructureSql.configure do |config|
 
   # Output. A path without an extension is a directory, split by object type.
   config.output_path = 'db/structure.sql' # or 'db/schema'
-  # config.file_layout = :per_object # directory only: one file per table, view, function
-  # config.max_lines_per_file = 1000 # directory only: when a :chunked file is full
+  # In a directory :per_object writes one file per table, view, function; :chunked writes few large
+  # files, and the two limits belong to it. No effect while output_path is one file.
+  config.file_layout = :per_object
+  # config.max_lines_per_file = 1000 # :chunked
+  # config.overflow_threshold = 1.5 # :chunked, a file may reach 1.5 times that
 
   # Contents. Everything the database supports is dumped; false leaves a kind out.
   # config.include_comments = false

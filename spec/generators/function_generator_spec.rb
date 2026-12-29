@@ -57,7 +57,7 @@ RSpec.describe BetterStructureSql::Generators::FunctionGenerator do
 
     it 'generates every aggregate option in a fixed order, quoting the initial conditions' do
       aggregate = {
-        signature: 'public.everything("any")', hypothetical: true, parallel: 'SAFE', sortop: 'OPERATOR(pg_catalog.>)',
+        signature: 'public.everything("any")', hypothetical: true, support: 'public.su', parallel: 'SAFE', sortop: 'OPERATOR(pg_catalog.>)',
         minitcond: 'it\'s\\', mfinalfunc_modify: 'READ_WRITE', mfinalfunc_extra: true, mfinalfunc: 'public.mf', msspace: 32,
         mstype: 'text', minvfunc: 'public.mi', msfunc: 'public.ms', initcond: '', deserialfunc: 'public.de', serialfunc: 'public.se',
         combinefunc: 'public.co', finalfunc_modify: 'SHAREABLE', finalfunc_extra: true, finalfunc: 'public.f', sspace: 64,
@@ -86,6 +86,7 @@ RSpec.describe BetterStructureSql::Generators::FunctionGenerator do
           MINITCOND = 'it''s\',
           SORTOP = OPERATOR(pg_catalog.>),
           PARALLEL = SAFE,
+          SUPPORT = public.su,
           HYPOTHETICAL
         );
       SQL

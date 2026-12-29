@@ -23,13 +23,20 @@ module BetterStructureSql
         def changes(old_statements, new_statements, dialect)
           return [] if dialect == :postgresql
 
-          old_orders, new_orders = [old_statements, new_statements].map { |statements| orders(statements, dialect) }
-          old_orders.filter_map do |moment, old_names|
-            new_names = new_orders.fetch(moment, [])
+          moved(OBJECT_TYPE, *[old_statements, new_statements].map { |statements| orders(statements, dialect) }, dialect)
+        end
+
+        # @param object_type [String] Of the changes
+        # @param old_orders [Hash<String, Array<String>>] What has an order => names in it
+        # @param new_orders [Hash<String, Array<String>>]
+        # @param dialect [Symbol]
+        # @return [Array<Change>] One for each whose names, as far as both have them, changed places
+        def moved(object_type, old_orders, new_orders, dialect)
+          old_orders.filter_map do |name, old_names|
+            new_names = new_orders.fetch(name, [])
             next if (old_names & new_names) == (new_names & old_names)
 
-            key = ObjectKey.new(object_type: OBJECT_TYPE, name: moment)
-            Change.between(key, old_names.join("\n"), new_names.join("\n"), dialect)
+            Change.between(ObjectKey.new(object_type:, name:), old_names.join("\n"), new_names.join("\n"), dialect)
           end
         end
 

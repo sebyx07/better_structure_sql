@@ -70,8 +70,11 @@ RSpec.describe BetterStructureSql::Configuration do
       expect(config.add_section_spacing).to be true
     end
 
-    it 'enables table sorting by default' do
+    it 'accepts sort_tables, which has no effect, because initializers of 0.1 to 0.3 set it' do
       expect(config.sort_tables).to be true
+
+      config.sort_tables = false
+      expect { config.validate! }.not_to raise_error
     end
 
     it 'sets max_lines_per_file to 500' do
@@ -86,6 +89,7 @@ RSpec.describe BetterStructureSql::Configuration do
       expect(config.generate_manifest).to be true
     end
 
+    # The installer sets :per_object. Another default here would rename the files of existing applications
     it 'chunks files and detects the adapter by default' do
       expect([config.file_layout, config.adapter]).to eq(%i[chunked auto])
     end

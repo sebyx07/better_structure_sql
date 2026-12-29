@@ -118,13 +118,41 @@ RSpec.describe 'schema diff rake tasks' do
       end
     end
 
-    it 'does not compare hand-written files: no dump contains what they do' do
+    { chunked: :per_object, per_object: :chunked }.each do |committed, configured|
+      it "compares a #{committed} directory with a database that is dumped #{configured}, and says that the next dump renames the files" do
+        config.output_path = 'db/schema'
+        config.file_layout = committed
+        BetterStructureSql::Dumper.new.dump(store_version: false)
+        config.file_layout = configured
+
+        expect(invoke('db:schema:verify')).to eq([0, <<~TEXT, ''])
+          --- db/schema
+          +++ the database
+
+          No schema changes
+
+          db/schema was not written with config.file_layout = #{configured.inspect}. Dump again, which renames its files: rails db:schema:dump_better
+        TEXT
+      end
+    end
+
+    it 'names hand-written files instead of comparing them: no dump contains what they do, but a load runs them' do
       config.output_path = 'db/schema'
       BetterStructureSql::Dumper.new.dump(store_version: false)
       temp_dir.join('db/schema/30_custom').mkpath
       temp_dir.join('db/schema/30_custom/grants.sql').write('GRANT SELECT ON users TO PUBLIC;')
+      temp_dir.join('db/schema/05_tables/extra.sql').write('CREATE TABLE extra (id int);')
 
-      expect(invoke('db:schema:verify').first).to eq(0)
+      status, output, = invoke('db:schema:verify')
+
+      expect(status).to eq(0)
+      expect(output).to end_with(<<~TEXT)
+        No schema changes
+
+        Not compared, because no dump wrote them (rails db:schema:load runs them all the same):
+          db/schema/05_tables/extra.sql
+          db/schema/30_custom/grants.sql
+      TEXT
     end
 
     it 'exits 2 when there is no schema to compare with' do
@@ -140,6 +168,16 @@ RSpec.describe 'schema diff rake tasks' do
       temp_dir.join('db/structure.sql').chmod(0)
 
       expect(invoke('db:schema:verify')).to match([2, '', %r{\ACould not verify the schema: Cannot read the schema at db/structure.sql: Permission denied}])
+    end
+
+    it 'exits 2 for a file that is not UTF-8, and names it' do
+      temp_dir.join('db/schema/05_tables').mkpath
+      temp_dir.join('db/schema/_header.sql').write('')
+      temp_dir.join('db/schema/05_tables/000001.sql').binwrite("COMMENT ON TABLE users IS 'caf\xE9';\n".b)
+      config.output_path = 'db/schema'
+
+      expect(invoke('db:schema:verify'))
+        .to eq([2, '', "Could not verify the schema: Cannot read the schema at db/schema: 05_tables/000001.sql is not valid UTF-8\n"])
     end
 
     it 'exits 2 for a Ruby schema' do
@@ -181,7 +219,7 @@ RSpec.describe 'schema diff rake tasks' do
       {
         'does not exist' => ActiveRecord::NoDatabaseError, 'refuses the connection' => ActiveRecord::DatabaseConnectionError,
         'closes the connection' => ActiveRecord::ConnectionFailed, 'cancels the query' => ActiveRecord::QueryCanceled,
-        'waits for a lock too long' => ActiveRecord::LockWaitTimeout
+        'waits for a lock too long' => ActiveRecord::LockWaitTimeout, 'refuses the account a table' => ActiveRecord::StatementInvalid
       }.each do |problem, error|
         it "exits 2 from #{task} when the database #{problem}" do
           allow(BetterStructureSql).to receive(:connection).and_raise(error.new('no answer'))
@@ -191,11 +229,12 @@ RSpec.describe 'schema diff rake tasks' do
         end
       end
 
-      it "does not hide an SQL error of #{task}" do
-        allow(BetterStructureSql).to receive(:connection).and_raise(ActiveRecord::StatementInvalid.new('syntax error'))
-        allow(BetterStructureSql::SchemaVersion).to receive(:table_exists?).and_raise(ActiveRecord::StatementInvalid.new('syntax error'))
+      # Exit status 1 is an answer. Rake would use it for a bug as well
+      it "exits 2 from #{task} on a bug, with its backtrace" do
+        allow(BetterStructureSql).to receive(:connection).and_raise(NoMethodError, 'undefined method x')
+        allow(BetterStructureSql::SchemaVersion).to receive(:table_exists?).and_raise(NoMethodError, 'undefined method x')
 
-        expect { invoke(task, *arguments) }.to raise_error(ActiveRecord::StatementInvalid, 'syntax error')
+        expect(invoke(task, *arguments)).to match([2, '', /\ACould not #{action}: \S+\.rb:\d+:in .*undefined method x \(NoMethodError\)\n\tfrom .*\.rb:\d+/m])
       end
     end
   end
@@ -315,6 +354,13 @@ RSpec.describe 'schema diff rake tasks' do
       BetterStructureSql::SchemaVersion.delete_all
       Rake::Task['db:schema:diff'].reenable
       expect(invoke('db:schema:diff')).to eq([2, '', "Could not compare schemas: Needs two stored SQL versions, found 0. Store one with: rails db:schema:store\n"])
+    end
+
+    it 'exits 2 and says what a table of version 0.1.0 lacks' do
+      allow(BetterStructureSql::SchemaVersions).to receive(:table_exists?).and_raise(BetterStructureSql::SchemaVersionError, 'Table x has no column content_hash')
+
+      expect(invoke('db:schema:diff')).to eq([2, '', "Could not compare schemas: Table x has no column content_hash\n"])
+      expect(invoke('db:schema:history', 'users')).to eq([2, '', "Could not read the schema history: Table x has no column content_hash\n"])
     end
 
     it 'exits 2 and says how to create the versions table when there is none' do

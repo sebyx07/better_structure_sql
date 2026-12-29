@@ -133,10 +133,17 @@ module BetterStructureSql
       def kept_sequences(side, other)
         gone = other.removed.to_set(&:key)
         side.removed.each do |entry|
-          sequence = side.side[[SchemaDiff::ObjectKey.new('sequence', entry.object.name), nil, 1]] if entry.object.object_type == 'sequence owner'
+          sequence = side.side[owned_sequence(entry)] if entry.object.object_type == 'sequence owner'
           dispute(sequence, 'the other side removed it with the column that owned it') if sequence && gone.include?(sequence.key)
         end
+        # In the base it was the one of a serial column, which nobody has to say who owns
+        side.added.each do |entry|
+          sequence = other.side[owned_sequence(entry)] if entry.object.object_type == 'sequence owner' && !other.side.key?(entry.key)
+          dispute(entry, 'the other side took the sequence from the column') if sequence && other.new?(sequence)
+        end
       end
+
+      def owned_sequence(entry) = [SchemaDiff::ObjectKey.new('sequence', entry.object.name), nil, 1]
 
       # 3. Both sides added something of the same name
       def same_names
@@ -183,12 +190,9 @@ module BetterStructureSql
         end
       end
 
-      # PostgreSQL: the sequence of an identity column, when it was given a name
+      # PostgreSQL: the sequences of serial and identity columns. The server gives one another name when that is taken
       def sequence_names(side, entry)
-        side.new_elements(entry).filter_map do |element|
-          name = element.text[/\bSEQUENCE NAME (#{SchemaDiff::ObjectKey::NAME})/o, 1] if @dialect == :postgresql && element.column?
-          [NAMESPACES.fetch(@dialect).first, SchemaDiff::ObjectKey.unquoted(name).downcase] if name
-        end
+        side.sequences(entry, side.new_elements(entry)).map { |name| [NAMESPACES.fetch(@dialect).first, name.downcase] }
       end
 
       # 4. What a table has goes to the tables that inherit it, and two partitions may overlap. An index of a

@@ -14,6 +14,9 @@ module BetterStructureSql
         # Start of the first history partition of a system-versioned table
         HISTORY_START = /\APARTITION BY SYSTEM_TIME .* STARTS /
 
+        # MariaDB 11.8: a constant that an expression compares a TIMESTAMP with
+        LOCAL_TIME = %r{TIMESTAMP/\*WITH LOCAL TIME ZONE\*/'[^']*'}
+
         # Engines of tables that live on another server
         REMOTE_ENGINES = %w[CONNECT FEDERATED SPHINX SPIDER].freeze
 
@@ -24,14 +27,18 @@ module BetterStructureSql
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
         # @return [Array<Hash>] Array of table hashes with :name, :schema, :engine, :collation, :columns,
         #   :primary_key (column names) and :primary_key_definition, :constraints, :other_items (further
-        #   entries of the CREATE TABLE list), :options and :partitioning (SQL fragments or nil), :settings
+        #   entries of the CREATE TABLE list: keys and foreign keys too), :options and :partitioning (SQL fragments or nil), :settings
         #   (session variables the statement needs)
         def fetch_tables(connection)
           tables = table_definitions(connection)
           spatial_references = fetch_spatial_references(connection, tables)
+          foreign_keys = foreign_keys_of(tables).group_by { |foreign_key| foreign_key[:table] }
+          nullable = tables.to_h { |table| [table[:name], table[:definition].columns.to_h { |column| column.values_at(:name, :nullable) }] }
 
           tables.map do |table|
             definition = table[:definition]
+            table_foreign_keys = foreign_keys.fetch(table[:name], [])
+            lenient = refused_column?(table) || table_foreign_keys.any? { |foreign_key| refused_foreign_key?(foreign_key, nullable) }
 
             {
               name: table[:name],
@@ -41,11 +48,12 @@ module BetterStructureSql
               columns: definition.columns.map { |column| dump_column(connection, table, column, spatial_references[[table[:name], column[:name]]]) },
               primary_key: definition.primary_key,
               primary_key_definition: definition.primary_key_definition,
-              constraints: definition.constraints.sort_by { |constraint| name_order(constraint[:name]) },
-              other_items: definition.other_items + inline_keys(table).map { |key| key_item(key) },
+              constraints: definition.constraints.sort_by { |constraint| constraint[:name] },
+              other_items: definition.other_items + sorted_keys(definition).map { |key| key_item(key) } +
+                table_foreign_keys.map { |foreign_key| foreign_key_item(foreign_key) },
               options: definition.options,
               partitioning: definition.partitioning,
-              settings: { **time_zone_settings(definition), **table[:settings] }
+              settings: { **time_zone_settings(definition), **({ sql_mode: '' } if lenient) }
             }
           end
         end
@@ -60,19 +68,18 @@ module BetterStructureSql
 
         # @return [Array<Array(String, String)>] Name and engine of these tables
         def remote_table_engines(connection)
-          connection.select_rows(<<~SQL.squish)
+          connection.select_rows(<<~SQL.squish).sort
             SELECT TABLE_NAME, ENGINE
             FROM information_schema.TABLES
             WHERE TABLE_SCHEMA = DATABASE()
               AND ENGINE IN (#{quoted_list(connection, REMOTE_ENGINES)})
-            ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
           SQL
         end
 
         # Tables with their parsed definition: read once per dump, for the tables, indexes and foreign keys
         #
         # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
-        # @return [Array<Hash>] Table hashes with :name, :schema, :engine, :collation, :versioned, :settings and :definition
+        # @return [Array<Hash>] Table hashes with :name, :schema, :engine, :collation, :definition and :repeated_values
         def table_definitions(connection)
           @table_definitions || with_dump_session(connection, nil) { @table_definitions }
         end
@@ -81,35 +88,95 @@ module BetterStructureSql
           rows = table_rows(connection)
           # In any character set, the server prints some 4-byte characters of an expression as "????"
           connection.execute('SET SESSION character_set_results = binary')
-          tables = rows.map do |name, schema, engine, collation, type|
-            definition = TableDefinition.new(show_create(connection, "SHOW CREATE TABLE #{quote_identifier(name)}", 1))
-            { name:, schema:, engine:, collation:, versioned: type == 'SYSTEM VERSIONED', settings: table_settings(definition), definition: }
+          tables = rows.map do |name, schema, engine, collation|
+            { name:, schema:, engine:, collation:, definition: read_definition(connection, "SHOW CREATE TABLE #{quote_identifier(name)}") }
           end
           connection.execute('SET SESSION character_set_results = utf8mb4')
-          tables
+          repeating = tables_with_repeated_values(connection, tables)
+          tables.map { |table| table.merge(repeated_values: repeating.include?(table[:name])) }
+        end
+
+        # Tables with an ENUM or SET that lists a value twice. The collation tells what is the same value: upper and lower
+        # case, but also 'resume' and 'résumé', or 'ss' and 'ß'. The server is asked about the few lists that can have such
+        # values, once for all of them.
+        #
+        # @return [Array<String>] Their names
+        def tables_with_repeated_values(connection, tables)
+          repeated, others = value_lists(connection, tables).partition { |list| list[:values].uniq.size < list[:values].size }
+          unclear = others.reject { |list| list[:collation].match?(/bin(?:ary)?\z/) || different_in_any_language?(list[:values]) }
+          return repeated.pluck(:table) if unclear.empty?
+
+          queries = unclear.map.with_index do |list, index|
+            first, *rest = list[:values]
+            "SELECT #{index} FROM (SELECT #{first} AS value#{rest.map { |value| " UNION ALL SELECT #{value}" }.join}) list " \
+              "HAVING COUNT(*) > COUNT(DISTINCT CONVERT(value USING #{list[:collation][/\A[^_]+/]}) COLLATE #{list[:collation]})"
+          end
+          repeated.pluck(:table) | unclear.values_at(*connection.select_values(driver_text(queries.join(' UNION ALL ')))).pluck(:table)
+        end
+
+        # Only case makes printable ASCII characters equal, except that a few languages have i = j = y and u = v
+        def different_in_any_language?(values)
+          values.all?(/\A[ -~]*\z/) && values.uniq { |value| value.downcase.tr('jyv', 'iiu') }.size == values.size
+        end
+
+        # @return [Array<Hash>] :table, :values (as SQL) and :collation of each ENUM and SET column
+        def value_lists(connection, tables)
+          tables.flat_map do |table|
+            table[:definition].columns.select { |column| column[:type].match?(/\A(?:enum|set)\(/) }.map do |column|
+              collation = column[:collation] || default_collation(connection, column[:charset]) || table[:collation]
+              { table: table[:name], values: column[:type].scan(TableDefinition::STRING), collation: }
+            end
+          end
+        end
+
+        # The servers convert times to the time zone of the session. MySQL's is the one of the dump throughout.
+        #
+        # MariaDB keeps a {LOCAL_TIME} as it was written, and takes it for a time in the zone of whoever opened the
+        # table first. That is the zone the application has, and most likely this session.
+        def read_definition(connection, show)
+          sql = show_create(connection, show, 1)
+          definition = TableDefinition.new(sql)
+          return definition unless mariadb? && time_zone_settings(definition).any?
+
+          local_times = sql.scan(LOCAL_TIME)
+          connection.execute("SET @dump_time_zone = @@SESSION.time_zone, SESSION time_zone = '#{Session::DUMP_TIME_ZONE}'")
+          begin
+            TableDefinition.new(show_create(connection, show, 1).gsub(LOCAL_TIME) { local_times.shift })
+          ensure
+            connection.execute('SET SESSION time_zone = @dump_time_zone')
+          end
         end
 
         def table_rows(connection)
           rows = connection.select_rows(<<~SQL.squish)
-            SELECT TABLE_NAME, TABLE_SCHEMA, ENGINE, TABLE_COLLATION, TABLE_TYPE
+            SELECT TABLE_NAME, TABLE_SCHEMA, ENGINE, TABLE_COLLATION
             FROM information_schema.TABLES
             WHERE TABLE_SCHEMA = DATABASE()
               AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
-            ORDER BY TABLE_NAME, CAST(TABLE_NAME AS BINARY)
           SQL
-          rows = rows.reject { |_name, _schema, engine, *| REMOTE_ENGINES.include?(engine) }
-          # MySQL ignores case or not by lower_case_table_names, which depends on the operating system
-          mariadb? ? rows : rows.sort_by(&:first)
+          rows.reject { |_name, _schema, engine, _collation| REMOTE_ENGINES.include?(engine) }.sort_by(&:first)
         end
 
-        # MySQL refuses zero dates by default, in CREATE TABLE and again whenever the table is altered
-        #
-        # @return [Hash<Symbol, String>] Session variables for statements on the table
-        def table_settings(definition)
-          return {} if mariadb?
+        # Whether the server refuses a column in its strict default mode: a zero date (MySQL), an ENUM or SET that lists a
+        # value twice
+        def refused_column?(table)
+          table[:repeated_values] || table[:definition].columns.any? { |column| zero_date?(column) }
+        end
 
-          zero_dates = definition.columns.any? { |column| column[:type].match?(/\Adate|\Atimestamp/) && ZERO_DATE.match?(column[:default].to_s) }
-          zero_dates ? { sql_mode: '' } : {}
+        # The same for a foreign key. Recent releases of MariaDB refuse one that would cascade a NULL to a NOT NULL column,
+        # where older ones have created it
+        #
+        # @param nullable [Hash<String, Hash<String, Boolean>>] Table => column => whether it allows NULL
+        def refused_foreign_key?(foreign_key, nullable)
+          return false unless mariadb? && foreign_key[:foreign_schema].nil? && foreign_key[:on_update] == 'CASCADE'
+
+          columns = nullable.fetch(foreign_key[:table])
+          foreign_columns = nullable.fetch(foreign_key[:foreign_table], {})
+          foreign_key[:columns].zip(foreign_key[:foreign_columns]).any? { |column, foreign_column| !columns[column] && foreign_columns[foreign_column] }
+        end
+
+        def zero_date?(column)
+          !mariadb? && column[:type].match?(/\Adate|\Atimestamp/) && ZERO_DATE.match?(column[:default].to_s)
         end
 
         # The definition was read in this time zone, see {Session::DUMP_TIME_ZONE}

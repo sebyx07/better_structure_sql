@@ -67,6 +67,11 @@ module BetterStructureSql
       # @return [String, nil]
       def tables_preamble = nil
 
+      # Whether CREATE TABLE carries the indexes, so the dump has no index section
+      #
+      # @return [Boolean]
+      def inline_indexes? = false
+
       # Whether CREATE TABLE carries the foreign keys, so the dump has no foreign key section
       #
       # @return [Boolean]
@@ -75,6 +80,9 @@ module BetterStructureSql
       # Introspection every adapter implements
 
       # Fetch tables with columns and constraints
+      #
+      # On PostgreSQL a column that creates its own sequence has a :serial type next to its :type and :default.
+      # That sequence is not in {#fetch_sequences}.
       #
       # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database connection
       # @return [Array<Hash>] Array of table hashes with :name, :schema, :columns, :primary_key, :constraints

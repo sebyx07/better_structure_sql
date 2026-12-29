@@ -3,6 +3,7 @@
 require 'strscan'
 require_relative '../schema_diff/object_key'
 require_relative '../schema_diff/definition'
+require_relative '../schema_diff/serial_columns'
 
 module BetterStructureSql
   class SchemaMerge
@@ -22,6 +23,9 @@ module BetterStructureSql
       HEAD = /\ACREATE\s+(?:TEMP\w*\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?#{SchemaDiff::ObjectKey::NAME}\s*\z/i
       CONSTRAINT_NAME = /\A(?:CONSTRAINT|(?:\w+\s+)?(?:KEY|INDEX))\s+(#{IDENTIFIER})/i
       PRIMARY_KEY = /\A(?:CONSTRAINT\s+#{IDENTIFIER}\s+)?PRIMARY\s+KEY\b/i
+      # A column with a sequence. A dump names it only when it is not the usual name
+      SEQUENCE_NAME = /\bSEQUENCE NAME (#{SchemaDiff::ObjectKey::NAME})/
+      SEQUENCE_COLUMN = /\A\s*(?:big|small)?serial\b|\bAS IDENTITY\b/
 
       # @param sql [String] A statement
       # @param dialect [Symbol] :postgresql, :mysql or :sqlite
@@ -43,6 +47,7 @@ module BetterStructureSql
       # @param sql [String]
       # @param dialect [Symbol]
       def initialize(sql, dialect)
+        @sql = sql
         @dialect = dialect
         @patterns = SchemaDiff::Definition::PATTERNS.fetch(dialect)
         scanner = StringScanner.new(sql)
@@ -59,10 +64,35 @@ module BetterStructureSql
         elements.reject { |element| texts[element.key] == element.text }
       end
 
+      # @param other [Table]
+      # @param element [Element]
+      # @return [Boolean] Whether the other version has the same under another text: dumps before 1.0 spell a serial column out
+      def respelled?(other, element) = spelled_out[element.key] == other.spelled_out[element.key]
+
+      # @param column [Element]
+      # @return [String, nil] Name of the sequence PostgreSQL creates with the column
+      def sequence_of(column)
+        return unless @dialect == :postgresql && unquoted(column.text).match?(SEQUENCE_COLUMN)
+
+        name = column.text[SEQUENCE_NAME, 1]
+        name ? SchemaDiff::ObjectKey.unquoted(name) : SchemaDiff::SerialColumns.sequence_name(SchemaDiff::ObjectKey.unquoted(head[/#{IDENTIFIER}(?=\s*\z)/o]), column.name)
+      end
+
       # @param sql [String]
       # @return [String] The text without strings and quoted names
       def unquoted(sql)
         sql.gsub(/#{@patterns.string}|#{SchemaDiff::ObjectKey::QUOTED_IDENTIFIER}/, '')
+      end
+
+      protected
+
+      # @return [Hash] Key => text of the element, without the short forms of 1.0
+      def spelled_out
+        @spelled_out ||= begin
+          sql, = SchemaDiff::SerialColumns.spell_out([@sql]) { {} } if @dialect == :postgresql
+          table = sql.nil? || sql == @sql ? self : Table.new(sql, @dialect)
+          table.elements.to_h { |element| [element.key, element.text] }
+        end
       end
 
       private
@@ -91,7 +121,7 @@ module BetterStructureSql
         return Element.new(key: [:column, name], name:, text:, source:, position: [0]) if column
 
         primary = text.match?(PRIMARY_KEY)
-        Element.new(key: [:constraint, primary ? :primary_key : name || text], name:, text:, source:, position: [1, primary ? 0 : 1, name.to_s])
+        Element.new(key: [:constraint, primary ? :primary_key : name || text], name:, text:, source:, position: [1, primary ? 0 : 1, SchemaDiff::ObjectKey.unquoted(text[CONSTRAINT_NAME, 1].to_s)])
       end
 
       # The name as the database compares it

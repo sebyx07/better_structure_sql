@@ -53,16 +53,25 @@ module BetterStructureSql
         @tail = scanner.rest
       end
 
+      # @return [Array<String>] The columns, constraints or values in the list
+      attr_reader :elements
+
+      # @param elements [Array<String>]
+      # @return [String] The statement with these in the list, a line for each
+      def with(elements)
+        "#{@head}(\n#{elements.map { |element| "  #{element}" }.join(",\n")}\n)#{@tail}"
+      end
+
       # @return [Definition] The same with a line per element, when the statement stands on one line
       def in_lines
         return self if @elements.empty? || @sql.include?("\n")
 
-        self.class.new("#{@head}(\n#{@elements.map { |element| "  #{element}" }.join(",\n")}\n)#{@tail}", @dialect)
+        self.class.new(with(@elements), @dialect)
       end
 
       # @return [Array<String>] Its lines
       def lines
-        @sql.lines(chomp: true)
+        @sql.split("\n", -1)
       end
 
       # @return [Array<String>] What to compare the lines by: without a comma between elements at their end. The
@@ -70,7 +79,7 @@ module BetterStructureSql
       def line_keys
         sql = @sql.b
         @commas.each { |position| sql.setbyte(position, 0) }
-        sql.lines(chomp: true).map { |line| line.delete_suffix("\0") }
+        sql.split("\n", -1).map { |line| line.delete_suffix("\0") }
       end
 
       # @return [Boolean] Whether every column is in the statement: a partition, a typed table or an inheritance
@@ -102,7 +111,13 @@ module BetterStructureSql
       # @param column [Column]
       # @return [Boolean]
       def not_null?(column)
-        option?(column, /\bNOT\s+NULL\b/i)
+        serial?(column) || option?(column, /\bNOT\s+NULL\b/i)
+      end
+
+      # @param column [Column]
+      # @return [Boolean] Whether it has a sequence of its own that no other statement mentions
+      def serial?(column)
+        @dialect == :postgresql && column.text.match?(/\A(?:big|small)?serial\b/)
       end
 
       # @param column [Column]

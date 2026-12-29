@@ -93,6 +93,22 @@ RSpec.describe BetterStructureSql::Adapters::Postgresql::Comments do
     SQL
   end
 
+  it 'lists columns in table order, those of an inheritance child by name: a reload can move them' do
+    connection.execute(<<~SQL)
+      CREATE TABLE comments_parent (b integer, a integer);
+      CREATE TABLE comments_child (z integer, b integer, a integer);
+      ALTER TABLE comments_child INHERIT comments_parent;
+      COMMENT ON COLUMN comments_parent.a IS 'a';
+      COMMENT ON COLUMN comments_parent.b IS 'b';
+      COMMENT ON COLUMN comments_child.a IS 'a';
+      COMMENT ON COLUMN comments_child.b IS 'b';
+      COMMENT ON COLUMN comments_child.z IS 'z';
+    SQL
+    columns = adapter.fetch_comments(connection).map { |comment| comment.values_at(:parent, :object_name).join('.') }
+
+    expect(columns).to eq(%w[comments_child.a comments_child.b comments_child.z comments_parent.b comments_parent.a])
+  end
+
   it 'names routines by a signature COMMENT ON accepts' do
     connection.execute(<<~SQL)
       CREATE SCHEMA comments_types;

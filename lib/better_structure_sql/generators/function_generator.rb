@@ -8,7 +8,7 @@ module BetterStructureSql
       AGGREGATE_OPTIONS = %i[
         sfunc stype sspace finalfunc finalfunc_extra finalfunc_modify combinefunc serialfunc deserialfunc initcond
         msfunc minvfunc mstype msspace mfinalfunc mfinalfunc_extra mfinalfunc_modify minitcond
-        sortop parallel hypothetical
+        sortop parallel support hypothetical
       ].freeze
       LITERAL_OPTIONS = %i[initcond minitcond].freeze
 

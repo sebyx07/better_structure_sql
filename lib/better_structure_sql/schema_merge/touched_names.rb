@@ -27,6 +27,9 @@ module BetterStructureSql
         'text search dictionary', 'text search configuration', *BUILDERS
       ].freeze
 
+      # A serial column creates its sequence with the table: too late for whoever else needs it
+      SEQUENCE_USERS = ['table setting', 'partition', *NAMED].freeze
+
       PRIMARY_KEY = /\bPRIMARY\s+KEY\b/i
       KEY = /\A(?:CONSTRAINT\s.*?\s)?(?:PRIMARY KEY|UNIQUE)\b/im
       # Everything before the body of a PostgreSQL function
@@ -55,9 +58,10 @@ module BetterStructureSql
         when 'setting' then [named(old).with(words: Set[], only: STORED_CODE)]
         # MySQL needs one for a column that is AUTO_INCREMENT, and SQLite has the foreign keys in the tables
         when 'index' then [named(old), *indexed_columns(old).map { |touched| @dialect == :postgresql ? touched : touched.with(only: [*touched.only, 'table']) }]
-        when 'table' then new && !@changes.taken_over?(old) ? taken_elements(old, new) : [named(old)]
+        when 'table' then new && !@changes.taken_over?(old) ? taken_elements(old, new) : [named(old), *lost_sequences(old, @changes.elements(old), [])]
         when 'type' then new && labels(old).any? && labels(old) == labels(new) & labels(old) ? [] : [named(old)]
         when *Names::ROUTINES then new && old.text[SIGNATURE] && old.text[SIGNATURE] == new.text[SIGNATURE] ? [] : [named(old)]
+        when 'sequence' then new.nil? && serial_sequences.include?(old.object) ? [named(old).with(only: SEQUENCE_USERS)] : [named(old)]
         when *NAMED then [named(old)]
         else []
         end
@@ -73,17 +77,32 @@ module BetterStructureSql
       end
 
       def taken_elements(old, new)
-        gone = @changes.beyond(old, new) or return [named(old)]
+        gone = @changes.lost(old, new) or return [named(old)]
 
         now = @changes.elements(new).index_by(&:key)
         # REFERENCES may leave out the column in SQLite, and means the primary key
         referenced = named(old).with(only: ['table']) if @dialect == :sqlite && gone.any? { |element| element.text.match?(PRIMARY_KEY) }
-        [*referenced] + gone.flat_map do |element|
+        kept = @changes.sequences(new, now.values)
+        [*referenced, *lost_sequences(old, gone, kept)] + gone.flat_map do |element|
           next key_columns(element).push(*element.name).flat_map { |name| part_of(old, name) } unless element.column?
 
           part_of(old, element.name).map { |touched| same_but_options?(element, now[element.key]) ? touched.with(only: OPTION_USERS) : touched }
         end
       end
+
+      # Those of serial and identity columns, unless a statement of its own creates the sequence now
+      def lost_sequences(table, elements, kept)
+        (@changes.sequences(table, elements.to_a) - kept).map { |name| sequence(name) }.reject { |object| @changes.side.key?([object, nil, 1]) }
+                                                         .map { |object| Touched.new(name: "sequence #{object.name}", words: Names.words(object.name)) }
+      end
+
+      # @return [Set<SchemaDiff::ObjectKey>] Sequences this side has without a statement for them
+      def serial_sequences
+        @serial_sequences ||= @changes.side.each_value.select { |entry| entry.object.object_type == 'table' }
+                                      .flat_map { |entry| @changes.sequences(entry, @changes.elements(entry).to_a) }.to_set { |name| sequence(name) }
+      end
+
+      def sequence(name) = SchemaDiff::ObjectKey.of(%(CREATE SEQUENCE "#{name.gsub('"', '""')}"), @dialect)
 
       def same_but_options?(element, other)
         other && @dialect != :sqlite && element.text.sub(COLUMN_OPTIONS, '') == other.text.sub(COLUMN_OPTIONS, '')

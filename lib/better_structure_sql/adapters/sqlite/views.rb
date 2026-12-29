@@ -14,7 +14,9 @@ module BetterStructureSql
         # @return [Array<Hash>] Array of view hashes with :schema, :name, :definition, :sql, :updatable
         #   (:definition is the SELECT statement; :sql the original CREATE VIEW statement)
         def fetch_views(connection)
-          connection.select_rows("SELECT name, sql FROM sqlite_master WHERE type = 'view' ORDER BY name").map do |name, sql|
+          connection.select_rows("SELECT name, sql FROM sqlite_master WHERE type = 'view' ORDER BY name").map do |name, stored|
+            # SQLite stores a view without the whitespace at its end, unless a tag follows
+            sql = QueryLogTags.strip(stored, dialect: :sqlite).rstrip
             {
               schema: 'main',
               name:,

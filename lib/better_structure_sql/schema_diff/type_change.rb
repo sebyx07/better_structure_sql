@@ -6,7 +6,8 @@ module BetterStructureSql
     #
     # Only what this table knows: whole numbers with a smaller range, shorter strings, binaries
     # and bit strings, fewer numeric digits, numbers that lost their sign, fewer fractional seconds,
-    # enums and sets that lost a value, and conversions that round or cut. Any other change is not judged.
+    # enums and sets that lost a value, conversions that round or cut, and those between a uuid and a
+    # number or a date, which no database has. Any other change is not judged.
     module TypeChange
       INTEGER_BITS = { 'tinyint' => 8, 'smallint' => 16, 'mediumint' => 24, 'integer' => 32, 'bigint' => 64 }.freeze
 
@@ -33,8 +34,12 @@ module BetterStructureSql
       ALIASES = {
         'character varying' => 'varchar', 'character' => 'char', 'int' => 'integer', 'decimal' => 'numeric',
         'double precision' => 'double', 'timestamp without time zone' => 'timestamp',
-        'timestamp with time zone' => 'timestamptz', 'time without time zone' => 'time'
+        'timestamp with time zone' => 'timestamptz', 'time without time zone' => 'time',
+        'bigserial' => 'bigint', 'serial' => 'integer', 'smallserial' => 'smallint'
       }.freeze
+
+      # What no uuid can be converted to or from
+      NEVER_UUID = [*INTEGER_BITS.keys, *FLOAT_DIGITS.keys, *TIMES, 'numeric', 'date', 'boolean'].freeze
 
       # A type without its arguments, and the arguments
       Type = Data.define(:name, :numbers, :values, :unsigned)
@@ -49,7 +54,7 @@ module BetterStructureSql
           return lossy?(old_type.delete_suffix('[]'), new_type.delete_suffix('[]'), dialect) if [old_type, new_type].all? { |type| type.end_with?('[]') }
 
           old, new = [old_type, new_type].map { |type| parse(type, dialect) }
-          LOSSY[old.name]&.include?(new.name) || loses_sign?(old, new) || smaller?(old, new, dialect)
+          LOSSY[old.name]&.include?(new.name) || unrelated?(old, new) || loses_sign?(old, new) || smaller?(old, new, dialect)
         end
 
         private
@@ -60,6 +65,10 @@ module BetterStructureSql
           name = words.sub(/ unsigned\b.*/, '').strip
           Type.new(name: ALIASES.fetch(name, name), numbers: arguments.scan(/-?\d+/).map(&:to_i),
                    values: arguments.scan(Definition::PATTERNS.fetch(dialect).string), unsigned: words.include?(' unsigned'))
+        end
+
+        def unrelated?(old, new)
+          [[old, new], [new, old]].any? { |type, other| type.name == 'uuid' && NEVER_UUID.include?(other.name) }
         end
 
         def loses_sign?(old, new)

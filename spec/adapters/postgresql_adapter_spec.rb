@@ -114,7 +114,7 @@ RSpec.describe BetterStructureSql::Adapters::PostgresqlAdapter do
           { 'table_oid' => 1, 'name' => 'name_check', 'definition' => 'CHECK (true) NOT VALID', 'type' => 'c',
             'validated' => false, 'columns' => nil }
         ]
-        sequences_result = [{ 'table_oid' => 1, 'sequence_name' => 'users_id_seq', 'column_name' => 'id' }]
+        sequences_result = [{ 'table_oid' => 1, 'sequencename' => 'users_id_seq', 'column_name' => 'id' }]
         allow(connection).to receive(:select_all)
           .and_return(tables_result, columns_result, constraints_result, sequences_result)
 

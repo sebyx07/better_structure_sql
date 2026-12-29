@@ -19,7 +19,7 @@ module BetterStructureSql
         SERVER_STAMP_OPTION = 'pg_attver'
 
         # What CREATE TABLE says about a column; the other keys of a column are read to decide what else to dump
-        COLUMN_KEYS = %i[name type default nullable not_null collation generated identity].freeze
+        COLUMN_KEYS = %i[name type default nullable not_null collation generated identity serial].freeze
 
         # What a partition takes from its parent and may override
         INHERITED_KEYS = %i[name default nullable generated storage compression].freeze
@@ -53,6 +53,8 @@ module BetterStructureSql
               #{options_list('a.attoptions', except: SERVER_STAMP_OPTION)} AS options,
               sc.relname AS sequence_name,
               seq.seqtypid::regtype::text AS sequence_type,
+              CASE WHEN sc.relpersistence <> c.relpersistence THEN CASE sc.relpersistence WHEN 'u' THEN 'UNLOGGED' ELSE 'LOGGED' END END
+                AS sequence_persistence,
               seq.seqstart, seq.seqincrement, seq.seqmin, seq.seqmax, seq.seqcache, seq.seqcycle
             FROM pg_attribute a
             JOIN pg_class c ON c.oid = a.attrelid
@@ -106,7 +108,7 @@ module BetterStructureSql
         # @return [Hash] Column metadata
         def build_column(row)
           generated = row['generated'].presence
-          expression = stable_sql(row['expression'])
+          expression = stable_sql(row['expression']) { %(column "#{row['table_name']}"."#{row['column_name']}") }
           {
             table: row['table_name'],
             name: row['column_name'],
@@ -130,8 +132,9 @@ module BetterStructureSql
         #
         # @param row [Hash] Row from fetch_all_columns
         # @return [Hash] Identity metadata with :generation and sequence options, and :sequence_name
-        #   when the sequence does not have the name PostgreSQL generates. The options of a sequence that has
-        #   another type than its column are in :altered_sequence, with its :name and :data_type.
+        #   when the sequence does not have the name PostgreSQL generates. What an identity clause cannot say is in
+        #   :altered_sequence, with its :name: the options of a sequence that has another type than its column, with
+        #   that :data_type, and the :persistence of one that is logged when its table is not, or the other way around
         def build_identity(row)
           identity = { generation: row['identity'] == 'a' ? 'ALWAYS' : 'BY DEFAULT' }
           name = row['sequence_name']
@@ -139,9 +142,27 @@ module BetterStructureSql
 
           options = { start_value: row['seqstart'], increment: row['seqincrement'], min_value: row['seqmin'],
                       max_value: row['seqmax'], cache_size: row['seqcache'], cycle: row['seqcycle'] }
-          return identity.merge(options) if row['sequence_type'] == row['data_type']
+          altered = {}
+          # PostgreSQL 14 has no unlogged sequences: there, the one of an unlogged table is logged
+          altered[:persistence] = row['sequence_persistence'] if row['sequence_persistence'] && version_at_least?(database_version, '15')
+          if row['sequence_type'] == row['data_type']
+            identity.merge!(options)
+          else
+            altered.merge!(data_type: row['sequence_type'], **options)
+          end
+          altered.any? ? identity.merge(altered_sequence: { name:, **altered }) : identity
+        end
 
-          identity.merge(altered_sequence: { name:, data_type: row['sequence_type'], **options })
+        # Name the :serial type of the columns that create their sequence. They keep their :type and :default
+        #
+        # @param columns [Hash<Integer, Array<Hash>>] Columns by table oid
+        # @param sequences [Hash<Integer, Array<Hash>>] Owned sequences by table oid
+        def mark_serial_columns(columns, sequences)
+          sequences.each do |oid, owned|
+            owned.select { |sequence| sequence[:serial] }.each do |sequence|
+              columns[oid].find { |column| column[:name] == sequence[:column] }[:serial] = sequence[:serial]
+            end
+          end
         end
 
         # Point each column at its valid not-null constraint, which PostgreSQL has from version 18 on
@@ -171,6 +192,26 @@ module BetterStructureSql
         # children inherit do not count, because they are created later.
         def descends_from?(oid, ancestor, parents)
           Array(parents[oid]).any? { |parent| parent[:oid] == ancestor || descends_from?(parent[:oid], ancestor, parents) }
+        end
+
+        # Put the columns of inheritance children where INHERITS puts them: those of the parents first, in their order
+        #
+        # A child that got a parent, or whose parent got a column, when it already existed has another order. No
+        # statement restores that one, so the dump of a loaded database would list the columns differently.
+        #
+        # @param columns [Hash<Integer, Array<Hash>>] Columns by table oid
+        # @param parents [Hash<Integer, Array<Hash>>] Parents by oid of the inheritance child
+        # @param oids [Array<Integer>] The children to look at
+        # @param ordered [Set<Integer>] The children that are done
+        def order_inherited_columns(columns, parents, oids = parents.keys, ordered = Set.new)
+          oids.each do |oid|
+            from = parents.fetch(oid, []).pluck(:oid)
+            next if from.empty? || !ordered.add?(oid)
+
+            order_inherited_columns(columns, parents, from, ordered)
+            position = columns.values_at(*from).flatten.pluck(:name).uniq.each_with_index.to_h
+            columns[oid] = columns[oid].sort_by.with_index { |column, index| [position.fetch(column[:name], position.size), index] }
+          end
         end
 
         # What the parents of an inheritance child give each of its columns

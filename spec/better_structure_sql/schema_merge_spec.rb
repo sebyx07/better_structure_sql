@@ -255,6 +255,17 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       expect_conflict(base, with('PRIMARY KEY ("a")'), with('CONSTRAINT "key" PRIMARY KEY ("b")'), 'table t')
     end
 
+    # It makes one constraint of them, and says nothing. A dump has the second one in a statement of its own
+    it 'are a conflict when PostgreSQL would take the one of each side for the same key' do
+      expect_conflict(base, with('CONSTRAINT "k" UNIQUE (a, "b c")'), with('CONSTRAINT "m" UNIQUE (a, "b c")'), 'table t')
+      expect_conflict(base, with('PRIMARY KEY ("a")'), with('CONSTRAINT "m" UNIQUE NULLS NOT DISTINCT (a)'), 'table t')
+      expect_conflict(base, with('CONSTRAINT "k" EXCLUDE USING gist (a WITH &&)'), with('CONSTRAINT "m" EXCLUDE USING gist (a WITH &&)'), 'table t')
+
+      expect(merge(base, with('CONSTRAINT "k" UNIQUE (a, b)'), with('CONSTRAINT "m" UNIQUE (b, a)')).conflicts).to be_empty
+      sqlite = ->(sql) { "PRAGMA foreign_keys = ON;\n\n#{sql}" }
+      expect(merge(*[base, with('CONSTRAINT "k" UNIQUE (a)'), with('CONSTRAINT "m" UNIQUE (a)')].map(&sqlite)).conflicts).to be_empty
+    end
+
     it 'are a conflict when one side renames what the other one drops' do
       check = ->(name) { "CONSTRAINT \"#{name}\" CHECK ((b > 0))" }
 
@@ -616,6 +627,98 @@ RSpec.describe BetterStructureSql::SchemaMerge do
     end
   end
 
+  # A dump does not name the sequence of a serial column, nor the one of an identity column when it has the usual name
+  describe 'the sequence of a column' do
+    let(:base) { dump(tables: [table('a', '"id" bigserial', '"x" int')]) }
+
+    def dump(**sections) = super(sequences: [], **sections)
+
+    it 'is a name like any other: the server would give the second one another' do
+      [table('b', '"id" bigserial'), table('b', '"id" bigint NOT NULL GENERATED ALWAYS AS IDENTITY (START WITH 1)')].each do |new_table|
+        ours = dump(tables: [table('a', '"id" bigserial', '"x" int'), new_table])
+        theirs = dump(sequences: ['CREATE SEQUENCE IF NOT EXISTS "b_id_seq";'], tables: [table('a', '"id" bigserial', '"x" int')])
+
+        expect_conflict(base, ours, theirs, 'table b', 'sequence b_id_seq')
+      end
+    end
+
+    it 'is gone with the column, or with the serial type, for whoever uses it' do
+      uses = [table('b', %q("n" bigint DEFAULT nextval('a_id_seq'::regclass)))]
+      serial = table('a', '"id" bigserial', '"x" int')
+
+      expect_conflict(base, dump(tables: [table('z', '"q" int')]), dump(tables: [serial, *uses]), 'table b')
+      expect_conflict(base, dump(tables: [table('a', '"id" bigint NOT NULL', '"x" int')]), dump(tables: [serial, *uses]), 'table b')
+    end
+
+    it 'is not gone with the table when a dump names it from now on' do
+      sequence = %(CREATE SEQUENCE IF NOT EXISTS "a_id_seq"\n  START WITH 1;)
+      renamed = dump(sequences: [sequence], tables: [table('c', %q("id" bigint NOT NULL DEFAULT nextval('a_id_seq'::regclass)), '"x" int')])
+      uses = dump(tables: [table('a', '"id" bigserial', '"x" int')], comments: [%(COMMENT ON SEQUENCE "a_id_seq" IS 'x';)])
+
+      expect(merge(base, renamed, uses).conflicts).to eq([])
+    end
+
+    # Another table uses it on one side, which is why a dump spells it out there. The other side took it from the column
+    it 'does not get its column back from the side that only spells it out' do
+      sequence = %(CREATE SEQUENCE IF NOT EXISTS "a_id_seq"\n  START WITH 1;)
+      column = table('a', %q("id" bigint NOT NULL DEFAULT nextval('a_id_seq'::regclass)), '"x" int')
+      owner = %(ALTER SEQUENCE "a_id_seq" OWNED BY "a"."id";)
+      user = table('b', %q("n" bigint DEFAULT nextval('a_id_seq'::regclass)))
+
+      expect_conflict(base, dump(sequences: [sequence], tables: [column]), dump(sequences: [sequence], tables: ["#{column}\n\n#{owner}", user]), 'sequence owner a_id_seq')
+    end
+
+    # The dump of a branch from before 1.0 has three statements for it
+    describe 'when one side spells it out' do
+      def spelled_out(name) = [%(CREATE SEQUENCE IF NOT EXISTS "#{name}_id_seq"\n  START WITH 1\n  MINVALUE 1\n  MAXVALUE 9223372036854775807;), %(ALTER SEQUENCE "#{name}_id_seq" OWNED BY "#{name}"."id";)]
+
+      def old_dump(tables, indexes: [], sequences: tables.keys)
+        parts = tables.map do |name, lines|
+          sql = table(name, %("id" bigint NOT NULL DEFAULT nextval('#{name}_id_seq'::regclass)), *lines)
+          sequences.include?(name) ? "#{sql}\n\n#{spelled_out(name).last}" : sql
+        end
+        dump(sequences: sequences.map { |name| spelled_out(name).first }, tables: parts, indexes:)
+      end
+
+      let(:old_base) { old_dump({ 'a' => ['"x" int'] }) }
+
+      it 'merges what has nothing to do with it, into the form of the other side' do
+        by_column = [old_dump({ 'a' => ['"x" int', '"y" int'] }), dump(tables: [table('a', '"id" bigserial', '"x" int', '"y" int')])]
+        by_index = [old_dump({ 'a' => ['"x" int'] }, indexes: [index('i', 'a', 'id')]), dump(tables: [table('a', '"id" bigserial', '"x" int')], indexes: [index('i', 'a', 'id')])]
+
+        [by_column, by_index].each do |theirs, merged|
+          expect(merge(old_base, base, theirs).conflicts).to eq([])
+          expect(merge(old_base, base, theirs).to_s).to eq(merged)
+          expect(merge(old_base, theirs, base).to_s).to eq(merged)
+        end
+      end
+
+      it 'keeps the form of a new table, whole' do
+        theirs = old_dump({ 'a' => ['"x" int'], 'b' => ['"y" int'] })
+        merged = merge(old_base, base, theirs)
+
+        expect(merged.conflicts).to eq([])
+        expect(merged.to_s.scan(/bigserial|b_id_seq|a_id_seq/)).to eq(%w[b_id_seq bigserial b_id_seq b_id_seq])
+      end
+
+      it 'is a conflict when that side uses the sequence somewhere else, which may load before the table' do
+        theirs = old_dump({ '0' => [%q("n" bigint DEFAULT nextval('a_id_seq'::regclass))], 'a' => ['"x" int'] })
+        described = "#{old_base}\n-- Comments\nCOMMENT ON SEQUENCE \"a_id_seq\" IS 'x';\n"
+
+        expect_conflict(old_base, base, theirs, 'table 0')
+        expect(merge(old_base, base, described).conflicts).to eq([])
+      end
+
+      it 'is a conflict when that side changed something about the sequence' do
+        faster = old_base.sub('START WITH 1', "START WITH 1\n  INCREMENT BY 5")
+        unowned = old_base.sub(/\n\nALTER SEQUENCE[^;]*;/, '')
+
+        expect_conflict(old_base, base, faster, 'sequence a_id_seq', 'table a')
+        expect_conflict(old_base, base, unowned, 'sequence a_id_seq')
+      end
+    end
+  end
+
   describe 'the same name on both sides' do
     it 'is a conflict where the database has one namespace' do
       expect_conflict("\n", "#{index('i', 't', 'a')}\n", "#{index('i', 'u', 'a')}\n", 'index i on t', 'index i on u')
@@ -793,8 +896,36 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       "INSERT INTO \"schema_migrations\" (version) VALUES\n#{versions.map { |version| "('#{version}')" }.join(",\n")}\nON CONFLICT DO NOTHING;\n"
     end
 
-    it 'is the sorted union of what both sides added, without what either removed' do
+    it 'is the union of what both sides added, without what either removed, in the order of time' do
       expect(merge(insert(1, 2, 3), insert(1, 3, 5), insert(1, 2, 3, 4)).to_s).to eq(insert(1, 3, 4, 5))
+      expect(merge(insert(11, 12, 30), insert(11, 12, 30, 41), insert(11, 12, 23, 30)).to_s).to eq(insert(11, 12, 23, 30, 41))
+    end
+
+    # Dumps before 1.0 have one INSERT per 500 versions
+    it 'takes a list in several INSERTs, or in another order, for the same set' do
+      several = "#{insert(11, 12)}\n#{insert(30)}"
+      one = insert(11, 12, 30)
+
+      expect(merge(several, one, several).to_s).to eq(one)
+      expect(merge(several, one, "#{insert(11, 12)}\n#{insert(30, 41)}").to_s).to eq(insert(11, 12, 30, 41))
+      expect(merge(several, "#{insert(11, 12)}\n#{insert(30, 41)}", one).to_s).to eq(insert(11, 12, 30, 41))
+      expect(merge(several, insert(12, 30), "#{insert(11, 12)}\n#{insert(30, 31)}").to_s).to eq(insert(12, 30, 31))
+      expect(merge(several, several, several.sub("('30')", "('30'),\n('31')")).to_s).to eq("#{insert(11, 12)}\n#{insert(30, 31)}")
+      expect(merge(one, insert(30, 11, 41, 12), insert(11, 12, 30, 50)).to_s).to eq(insert(11, 12, 30, 41, 50))
+    end
+
+    # In a directory the driver sees one file, and git may have merged another one wrongly without a conflict.
+    # This list is what makes somebody look
+    %w[000001 schema_migrations].each do |file|
+      it "is a conflict in a schema directory when both sides ran migrations: #{file}.sql" do
+        path = "db/structure/20_migrations/#{file}.sql"
+        merged = merge(insert(11, 20), insert(11, 20, 31), insert(11, 20, 40), path:)
+
+        expect(merged.conflicts).to eq(['both sides ran migrations, and git may have merged other files of this directory wrongly. Take either side, migrate and dump again'])
+        expect(merged.to_s).to eq(insert(11, 20, 31).sub("('31')\n", "<<<<<<< ours\n('31')\n=======\n('40')\n>>>>>>> theirs\n"))
+        expect(merge(insert(11, 20), insert(11, 20, 31), insert(11, 20, 31), path:).conflicts).to eq([])
+        expect(merge(insert(11, 20), insert(11, 20, 31), "#{insert(11)}\n#{insert(20)}", path:).to_s).to eq(insert(11, 20, 31))
+      end
     end
 
     it 'keeps the INSERT of MySQL and SQLite' do
@@ -866,6 +997,134 @@ RSpec.describe BetterStructureSql::SchemaMerge do
       result = merge("#{setting}#{procedure['m']}\n", "#{setting}#{procedure['a']}\n\n#{procedure['m']}\n", "\n")
 
       expect(result.conflicts).to eq(['procedure a: the other side changed setting collation_connection'])
+    end
+  end
+
+  # Dumps before 1.0 have a statement for each key, later ones write them into the table
+  describe 'the keys in a MySQL table' do
+    def table(name, *) = "#{super.delete_suffix(';')} ENGINE=InnoDB;".tr('"', '`')
+
+    let(:columns) { ['"id" bigint NOT NULL AUTO_INCREMENT', '"email" varchar(50)', '"account_id" bigint', 'PRIMARY KEY ("id")'] }
+    let(:accounts)    { table('accounts', '"id" bigint', 'PRIMARY KEY ("id")') }
+    let(:foreign_key) { 'CONSTRAINT "fk" FOREIGN KEY ("account_id") REFERENCES "accounts" ("id")' }
+
+    def users(*keys, columns: self.columns) = "SET foreign_key_checks = 0;\n\n#{dump(tables: [accounts, table('users', *columns, *keys)])}"
+
+    # As 0.4 wrote it
+    def old_users(indexes: [], foreign_keys: [], columns: self.columns)
+      dump(tables: [accounts, table('users', *columns)], indexes:, foreign_keys:)
+    end
+
+    it 'merge like the statements they were' do
+      base = users('KEY "a" ("email")')
+      merged = merge(base, users('KEY "a" ("email")', 'KEY "c" ("account_id")', foreign_key), users('KEY "a" ("email")', 'UNIQUE KEY "b" ("email")'))
+
+      expect(merged.conflicts).to eq([])
+      expect(merged.to_s).to eq(users('KEY "a" ("email")', 'UNIQUE KEY "b" ("email")', 'KEY "c" ("account_id")', foreign_key))
+      expect(merge(base, users, users('KEY "a" ("email")', columns: [*columns[0, 3], '"age" int', columns.last])).to_s).to eq(users(columns: [*columns[0, 3], '"age" int', columns.last]))
+    end
+
+    # As in every other database. The servers compare names without case, and MySQL and MariaDB do it differently
+    it 'stand in the order of the bytes of their names, like checks and views' do
+      check = ->(name) { %(CONSTRAINT "#{name}" CHECK (("id" > 0))) }
+      key = ->(name) { %(KEY "#{name}" ("email")) }
+      sides = [%w[a], %w[B d]].map { |names| table('users', *columns, *[*names, 'c'].sort.map(&check), *[*names, 'k'].sort.map(&key)) }
+      merged = merge(table('users', *columns, check['c'], key['k']), *sides, path: 'db/structure/05_tables/users.sql', header: '')
+      names = merged.to_s.scan(/(?:CONSTRAINT|KEY) `(\w+)`/).flatten
+
+      expect(merged.conflicts).to eq([])
+      expect(names).to eq(%w[B a c d B a d k])
+
+      views = %w[a B].map { |name| "SET foreign_key_checks = 0;\n\n#{dump(views: [view(name, '1')])}" }
+      expect(merge("SET foreign_key_checks = 0;\n", *views).to_s.scan(/VIEW "(\w+)/).flatten).to eq(%w[B a])
+    end
+
+    # New ones fire behind those of the same table, timing and event, whatever their names are
+    it 'have triggers in the order of the dump: by timing and event, then as they fire' do
+      trigger = ->(name, moment) { "CREATE TRIGGER `#{name}` #{moment} ON `t` FOR EACH ROW SET @a = 1;" }
+      kept = [trigger['m', 'BEFORE UPDATE'], trigger['before insert', 'AFTER INSERT']]
+      ours = [kept[0], trigger['c', 'BEFORE UPDATE'], kept[1], trigger['a', 'AFTER DELETE']]
+      theirs = [trigger['z', 'BEFORE INSERT'], *kept, trigger['b', 'AFTER UPDATE OR DELETE']]
+      merged = merge(*[kept, ours, theirs].map { |triggers| "SET foreign_key_checks = 0;\n\n-- Triggers\n#{triggers.join("\n\n")}\n" })
+
+      expect(merged.conflicts).to eq([])
+      expect(merged.to_s.scan(/TRIGGER `([^`]+)`/).flatten).to eq(['z', 'm', 'c', 'before insert', 'b', 'a'])
+    end
+
+    it 'are a conflict of their own when both sides changed one, or one side dropped its column' do
+      base = users('KEY "a" ("email")')
+
+      expect_conflict(base, users('KEY "a" ("id")'), users('KEY "a" ("account_id")'), 'index a on users')
+      expect_conflict(users, users(columns: columns.values_at(0, 1, 3)), users('KEY "c" ("account_id")'), 'index c on users')
+      expect_conflict(users('KEY "a" ("email")', 'KEY "b" ("email")'), base, users('KEY "b" ("email")'), 'index a on users', 'index b on users')
+      expect(merge(base, users('KEY "a" ("id")'), users('KEY "a" ("account_id")')).to_s).to include("-- Indexes\n<<<<<<< ours\nCREATE INDEX `a` ON `users` (`id`);\n=======\n")
+    end
+
+    # Without them MySQL refuses a table with an AUTO_INCREMENT column, whichever version a person picks
+    it 'stand in both versions of a table that is in conflict' do
+      versions = %w[int bigint text].map { |type| users('KEY "a" ("email")', columns: [*columns, "\"n\" #{type}"]) }
+      merged = merge(*versions)
+
+      expect(merged.conflicts).to eq(['table users: the other side changed users.n'])
+      expect(merged.to_s.scan(/^  KEY `a` \(`email`\)\n\)|^CREATE INDEX/).size).to eq(2)
+    end
+
+    it 'stay in the file of the table in a directory' do
+      files = [[], ['KEY "c" ("account_id")'], ['KEY "b" ("email")']].map { |keys| "#{table('users', *columns, 'KEY "a" ("email")', *keys)}\n" }
+      merged = merge(*files, path: 'db/structure/05_tables/users.sql', header: "SET foreign_key_checks = 0;\n")
+
+      expect(merged.conflicts).to eq([])
+      expect(merged.to_s).to eq("#{table('users', *columns, 'KEY "a" ("email")', 'KEY "b" ("email")', 'KEY "c" ("account_id")')}\n")
+    end
+
+    # Its header does not switch the checks off, so a foreign key in a table could not refer to a later one
+    it 'stay where they are when both dumps are from before 1.0' do
+      counter = table('t', '"n" bigint AUTO_INCREMENT', 'KEY "n" ("n")')
+      old = ->(*indexes) { dump(tables: [counter, table('users', *columns)], indexes: indexes.map { |name| %(CREATE INDEX "#{name}" ON "users" ("email");).tr('"', '`') }) }
+
+      expect(merge(old['a'], old['a', 'b'], old['a', 'c']).to_s).to eq(old['a', 'b', 'c'])
+    end
+
+    # Whoever has not installed 1.0 yet writes the old form again. It has no use for the setting the tables need
+    it 'keep the settings they need when a branch was dumped by the older version afterwards' do
+      base = users('KEY "a" ("email")', foreign_key).sub("0;\n", "0;\nSET restrict_fk_on_non_standard_key = OFF;\n")
+      ours = base.sub(',\n  CONSTRAINT', ",\n  KEY `c` (`account_id`),\n  CONSTRAINT")
+      theirs = old_users(indexes: ['CREATE INDEX `a` ON `users` (`email`);'], columns: [*columns[0, 3], '"age" int', columns.last],
+                         foreign_keys: ["SET @saved_x = @@x, x = 'OFF';\nALTER TABLE `users` ADD #{foreign_key.tr('"', '`')};\nSET x = @saved_x;"])
+
+      [merge(base, ours, theirs), merge(base, theirs, ours)].each do |merged|
+        expect(merged.conflicts).to eq([])
+        expect(merged.to_s).to eq(ours.sub("  PRIMARY KEY (`id`),\n  KEY", "  `age` int,\n  PRIMARY KEY (`id`),\n  KEY"))
+      end
+      expect(merge(base, users, base).to_s).to eq(users)
+    end
+
+    it 'keep the one that stands in for the primary key in front, whatever an older version made of the order' do
+      lines = ['"z" int NOT NULL', '"a" int NOT NULL']
+      base = users('UNIQUE KEY "z" ("z")', 'UNIQUE KEY "a" ("a")', columns: lines)
+      indexes = %w[a z].map { |name| %(CREATE UNIQUE INDEX "#{name}" ON "users" ("#{name}");).tr('"', '`') }
+      theirs = old_users(indexes:, columns: [*lines, '"n" int'])
+
+      [merge(base, users('UNIQUE KEY "z" ("z")', 'UNIQUE KEY "a" ("a")', 'KEY "b" ("a")', columns: lines), theirs), merge(base, base, theirs)].each do |merged|
+        expect(merged.conflicts).to eq([])
+        expect(merged.to_s.scan(/KEY `(\w+)`/).flatten.first(2)).to eq(%w[z a])
+      end
+    end
+
+    it 'merge with the dump of a branch from before 1.0, into the table' do
+      index = ->(name, column) { %(CREATE INDEX "#{name}" ON "users" ("#{column}");).tr('"', '`') }
+      constraint = %(ALTER TABLE "users" ADD #{foreign_key};).tr('"', '`')
+      old_base = old_users(indexes: [index['a', 'email']], foreign_keys: [constraint])
+      ours = users('KEY "a" ("email")', foreign_key)
+      theirs = old_users(indexes: [index['a', 'email'], index['b', 'id']], foreign_keys: [constraint], columns: [*columns[0, 3], '"age" int', columns.last])
+      merged = users('KEY "a" ("email")', 'KEY "b" ("id")', foreign_key, columns: [*columns[0, 3], '"age" int', columns.last])
+
+      [merge(old_base, ours, theirs), merge(old_base, theirs, ours)].each do |result|
+        expect(result.conflicts).to eq([])
+        expect(result.to_s).to eq(merged)
+      end
+      expect(merge(old_base, ours, old_users(indexes: [index['a', 'email']])).to_s).to eq(users('KEY "a" ("email")'))
+      expect(merge(old_base, old_base, theirs).to_s).to eq(theirs)
     end
   end
 
@@ -960,43 +1219,94 @@ RSpec.describe BetterStructureSql::SchemaMerge do
   end
 
   describe 'the manifest' do
-    def manifest(tables, triggers = nil, **settings)
-      directories = { '05_tables' => tables, '09_triggers' => triggers }.compact.transform_values { |files, lines| { files:, lines: } }
-      totals = directories.values.then { |all| { total_files: all.sum { |one| one[:files] }, total_lines: all.sum { |one| one[:lines] } } }
-      "#{JSON.pretty_generate(version: '1.0', **totals, max_lines_per_file: 500, **settings, directories:)}\n"
-    end
+    def manifest(**settings) = "#{JSON.pretty_generate(version: '1.0', **settings)}\n"
 
     def merge(*) = described_class.for('db/schema/_manifest.json', *)
 
-    it 'adds up the lines both sides added, and the totals of what is left' do
-      expect(merge(manifest([1, 10]), manifest([1, 14], [1, 3]), manifest([1, 15])).to_s).to eq(manifest([1, 19], [1, 3]))
-      expect(merge(manifest([1, 10], [1, 5]), manifest([1, 10]), manifest([1, 12])).to_s).to eq(manifest([1, 12]))
+    let(:current) { manifest(file_layout: 'chunked') }
+
+    # As dumps before 1.0 wrote it
+    def with_counts(lines, **settings)
+      manifest(total_files: 1, total_lines: lines, max_lines_per_file: 500, **settings, directories: { '05_tables' => { files: 1, lines: } })
     end
 
-    it 'counts the files again when both sides added some, each another number' do
-      merged = merge(manifest([2, 10]), manifest([4, 30]), manifest([2, 10], [1, 3]))
+    it 'is a conflict when the manifest is JSON of another kind' do
+      ['[1, 2]', '"text"', '3', 'null'].each do |json|
+        merged = merge(manifest, manifest(file_layout: 'chunked'), "#{json}\n")
 
-      expect(merged.to_s).to eq(manifest([4, 30], [1, 3]))
+        expect(merged.conflicts).to eq(['it is not the manifest of a dump']), json
+        expect(merged.to_s).to include('<<<<<<< ours', '=======', json, '>>>>>>> theirs')
+      end
+    end
+
+    it 'never is a conflict for the counts of an older dump, which the next one leaves out' do
+      expect(merge(with_counts(10), current, with_counts(12)).to_s).to eq(current)
+      expect(merge(with_counts(10), with_counts(12), current).to_s).to eq(current)
+      expect(merge(with_counts(10), with_counts(12), with_counts(14)).to_s).to eq(manifest)
+      expect(merge('', current, current).to_s).to eq(current)
     end
 
     it 'takes a setting from the side that changed it' do
-      expect(merge(manifest([1, 10]), manifest([1, 11]), manifest([1, 10], max_lines_per_file: 800)).to_s).to eq(manifest([1, 11], max_lines_per_file: 800))
-      expect(merge('', manifest([1, 10]), manifest([1, 10])).conflicts).to eq(['files'])
+      expect(merge(current, current, manifest(file_layout: 'per_object')).to_s).to eq(manifest(file_layout: 'per_object'))
+      expect(merge(current, manifest(file_layout: 'per_object'), current).conflicts).to be_empty
     end
 
-    it 'is a conflict when both sides have other files, which may be the same ones, or other settings' do
-      result = merge(manifest([1, 10]), manifest([1, 10], [1, 3]), manifest([1, 10], [1, 4]))
+    it 'is a conflict when both sides changed the settings, in different ways' do
+      result = merge(manifest, current, manifest(file_layout: 'per_object'))
 
-      expect(result.conflicts).to eq(['files'])
-      expect(result.to_s.lines.grep(/<<<|===|>>>|"lines"/).map(&:strip))
-        .to eq(['<<<<<<< ours', '"lines": 10', '"lines": 3', '=======', '"lines": 10', '"lines": 4', '>>>>>>> theirs'])
-      expect(merge(manifest([1, 10]), manifest([1, 10], max_lines_per_file: 300), manifest([1, 10], max_lines_per_file: 800)).conflicts).to eq(['max_lines_per_file'])
+      expect(result.conflicts).to eq(['both sides changed the settings of the dump'])
+      expect(result.to_s).to include("<<<<<<< ours\n  \"file_layout\": \"chunked\"\n=======\n  \"file_layout\": \"per_object\"\n>>>>>>> theirs\n")
+    end
+  end
+
+  # What a cut off file lacks looks as if that branch had removed it
+  describe 'a damaged dump' do
+    let(:complete) do
+      { postgresql: "#{table('t', '"a" int')}\n\n#{function('f')}\n\nCOMMENT ON TABLE t IS 'a; b';\n",
+        mysql: "CREATE TABLE `t` (\n  `a` int\n);\n\nCREATE PROCEDURE `p`()\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND;\n\nCREATE TABLE `u` (\n  `a` int\n);\n",
+        sqlite: "PRAGMA foreign_keys = ON;\n\nCREATE TABLE \"t\" (\"a\" int);\n\nCREATE TRIGGER x AFTER INSERT ON t BEGIN SELECT 1; SELECT 2; END;\n" }
     end
 
-    it 'leaves the settings of one file per object alone' do
-      json = "{\n  \"version\": \"1.0\",\n  \"file_layout\": \"per_object\"\n}\n"
+    it 'is a conflict wherever it is cut off within a statement' do
+      complete.each_value do |sql|
+        ends = described_class::Dump.new(sql, dialect: described_class::Dump.dialect_of(nil, [sql]), path: 'structure.sql').entries.map { |entry| sql.index(entry.text) + entry.text.size }
+        inside = (1...sql.rstrip.size).reject { |position| ends.include?(sql[0, position].rstrip.size) || sql[0, position].strip.empty? }
+        silent = inside.reject { |position| [[sql, sql[0, position]], [sql[0, position], sql]].all? { |sides| merge(sql, *sides).conflicts.any? } }
 
-      expect(merge('', json, json).to_s).to eq(json)
+        expect(silent.map { |position| sql[0, position] }).to eq([])
+      end
+    end
+
+    it 'is a conflict when it has no list of migrations any more, which is the end of a dump' do
+      base = "#{table('t', '"a" int')}\n\n#{table('u', '"a" int')}\n\n-- Schema Migrations\nINSERT INTO \"schema_migrations\" (version) VALUES\n('1')\nON CONFLICT DO NOTHING;\n"
+      cut = "#{table('t', '"a" int')}\n"
+
+      [[base, cut], [cut, base], [base.sub("('1')", "('1'),\n('2')"), cut]].each do |sides|
+        expect(merge(base, *sides).conflicts).to eq(['only one side has the list of migrations: the dump of the other one may be cut off'])
+      end
+      expect(merge(cut, base, base.sub("'1'", "'2'")).to_s).to include("('1'),\n('2')\n")
+    end
+
+    it 'is a conflict with the markers of an earlier one in it, wherever they stand' do
+      marked = [
+        table('t', '"a" int', "\"b\" int\n<<<<<<< HEAD", "\"c\" int\n=======", "\"d\" int\n>>>>>>> topic"),
+        "#{table('t', '"a" int')}\n\n#{function('f').sub('SELECT 1', "\n<<<<<<< ours\nSELECT 1\n=======\nSELECT 2\n>>>>>>> theirs\n")}",
+        "#{table('t', '"a" int')}\n\n<<<<<<< ours\n#{function('f')}\n=======\n>>>>>>> theirs"
+      ]
+      base = "#{table('t', '"a" int')}\n"
+
+      marked.flat_map { |sql| [sql, sql.gsub("\n", "\r\n")] }.each do |sql|
+        [[base, "#{sql}\n", base], [base, base, "#{sql}\n"], ["#{sql}\n", base, base]].each do |versions|
+          expect(merge(*versions).conflicts).to eq(['it still has the markers of an earlier conflict'])
+        end
+      end
+    end
+
+    it 'is a conflict when the manifest is no JSON' do
+      result = described_class.for('db/schema/_manifest.json', "{}\n", "{\n  \"a\": 1\n}\n", "{\n  \"a\": 2,\n")
+
+      expect(result.conflicts).to eq(['it is not valid JSON'])
+      expect(result.to_s).to include('<<<<<<< ours', '"a": 1', '=======', '"a": 2', '>>>>>>> theirs')
     end
   end
 

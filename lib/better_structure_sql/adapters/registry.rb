@@ -18,6 +18,7 @@ module BetterStructureSql
           case adapter_override == :auto ? detect(connection) : adapter_override
           when :postgresql
             require_relative 'postgresql_adapter'
+            require_driver!('pg', 'PostgreSQL')
             PostgresqlAdapter.new(connection)
           when :mysql
             require_relative 'mysql_adapter'
@@ -61,7 +62,7 @@ module BetterStructureSql
         end
 
         # Require a database driver gem, failing with installation instructions
-        # @param gem_name [String] Driver gem (mysql2, trilogy, sqlite3)
+        # @param gem_name [String] Driver gem (pg, mysql2, trilogy, sqlite3)
         # @param database [String] Human-readable database name
         # @raise [AdapterError] If the gem is not installed
         def require_driver!(gem_name, database)

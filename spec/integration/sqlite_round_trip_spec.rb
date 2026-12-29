@@ -166,6 +166,64 @@ RSpec.describe 'SQLite dump round-trip' do
     end
   end
 
+  # A new Rails application tags its queries in development, not in test or on CI
+  describe 'query log tags' do
+    # @param tags [Hash, nil] Tags of every statement, as ActiveRecord::QueryLogs writes them
+    def create_schema(connection, tags, format)
+      logs = ActiveRecord::QueryLogs
+      before = [ActiveRecord.query_transformers, logs.tags]
+      ActiveRecord.query_transformers = tags ? [logs] : []
+      logs.tags = [tags].compact
+      write_tags_as(format)
+      statements.each { |statement| statement.is_a?(Array) ? connection.public_send(*statement) : connection.execute(statement) }
+    ensure
+      ActiveRecord.query_transformers, logs.tags = before
+      write_tags_as(:legacy)
+    end
+
+    # Rails 7.1 has the first method, and an accessor of the second name that takes a formatter
+    def write_tags_as(format)
+      logs = ActiveRecord::QueryLogs
+      logs.respond_to?(:update_formatter) ? logs.update_formatter(format) : logs.tags_formatter = format
+    end
+
+    def tagged_objects(connection)
+      connection.select_values("SELECT name FROM sqlite_master WHERE sql LIKE '%/*application%' ORDER BY name")
+    end
+
+    let(:statements) do
+      [
+        %i[create_table posts], %i[add_column posts title string], %i[add_column posts body text], %i[add_index posts title],
+        'CREATE TABLE settings (key TEXT PRIMARY KEY) STRICT, WITHOUT ROWID', "ALTER TABLE settings ADD COLUMN value ANY /* mine */ CHECK (value <> ')')\n",
+        "CREATE TABLE lines (id INTEGER)\n", "CREATE INDEX lines_id ON lines (id)\n  WHERE id > 1\n", 'CREATE TABLE copied AS SELECT 1 AS id',
+        "CREATE VIEW titles AS\n  SELECT title FROM posts -- it's mine\n", 'CREATE VIEW ids AS SELECT id FROM posts /*owner:billing*/;', 'CREATE VIEW bodies AS SELECT body FROM posts',
+        'CREATE TRIGGER touch AFTER INSERT ON posts BEGIN SELECT 1; END', 'CREATE VIRTUAL TABLE search USING fts5(title)'
+      ]
+    end
+
+    { legacy: 'My::Blog', sqlcommenter: "it's /* my */ blog" }.each do |format, name|
+      it "dumps and loads the same as without them (#{format})" do
+        create_schema(source, { application: name }, format)
+        with_target { create_schema(ActiveRecord::Base.connection, nil, format) }
+        # Not only what the dump has to remove: that SQLite stores the tags is a fact this spec stands on
+        expect(tagged_objects(source)).to eq(%w[bodies index_posts_on_title lines_id posts settings titles])
+        untagged_master = with_target { fingerprint(ActiveRecord::Base.connection) }
+        allow(ActiveRecord::QueryLogs).to receive(:tags).and_return([{ application: name }])
+
+        tagged_dump = dump(source, 'first', 'structure.sql', {})
+        expect(tagged_dump).to eq(with_target { dump(ActiveRecord::Base.connection, 'untagged', 'structure.sql', {}) })
+
+        with_target do
+          ActiveRecord::Base.establish_connection(adapter: 'sqlite3', database: ':memory:')
+          BetterStructureSql::SchemaLoader.new.load(temp_dir.join('first/structure.sql'))
+
+          expect(fingerprint(ActiveRecord::Base.connection)).to eq(untagged_master)
+          expect(dump(ActiveRecord::Base.connection, 'second', 'structure.sql', {})).to eq(tagged_dump)
+        end
+      end
+    end
+  end
+
   it 'dumps the same text whatever the order the objects were created in' do
     statements = <<~SQL.lines(chomp: true)
       CREATE TABLE b (id INTEGER)

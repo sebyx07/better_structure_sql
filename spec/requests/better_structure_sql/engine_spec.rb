@@ -70,8 +70,8 @@ RSpec.describe 'BetterStructureSql::Engine mounted in a host app', type: :reques
       version.delete
     end
 
-    status, headers, body = Rails.application.call(Rack::MockRequest.env_for("/admin/schema/schema_versions/#{version.id}/raw"))
-    expect([status, body.enum_for(:each).to_a.join]).to eq([404, 'Schema version not found'])
+    status, headers, body = Rails.application.call(Rack::MockRequest.env_for("/admin/schema/schema_versions/#{version.id}/raw", 'HTTP_ACCEPT' => '*/*'))
+    expect([status, body.enum_for(:each).to_a.join]).to match([404, start_with('Schema version not found')])
     expect(headers.transform_keys(&:downcase)).not_to include('content-disposition')
     body.close
   end

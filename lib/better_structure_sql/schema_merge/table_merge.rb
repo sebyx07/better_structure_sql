@@ -11,12 +11,15 @@ module BetterStructureSql
       ONCE = [/\bAUTO_INCREMENT\b/i, /\bPRIMARY\s+KEY\b/i].freeze
       # The name of an identity column's sequence, or something quoted that only looks like it
       SEQUENCE = /#{SchemaDiff::ObjectKey::SINGLE_QUOTED}|\bSEQUENCE NAME (#{SchemaDiff::ObjectKey::NAME})|#{SchemaDiff::ObjectKey::QUOTED_IDENTIFIER}/
+      # What a constraint of PostgreSQL makes unique: the list of columns of a key, or all of an EXCLUDE
+      UNIQUE_KEY = /\A(?:CONSTRAINT #{SchemaDiff::ObjectKey::IDENTIFIER} )?(?:(?:PRIMARY KEY|UNIQUE)[^(]*(?<columns>\((?:[^()"]|#{SchemaDiff::ObjectKey::QUOTED_IDENTIFIER})*\))|(?<exclusion>EXCLUDE .*))/m
 
       # @param base [String] The statement both sides started from
       # @param ours [String]
       # @param theirs [String]
       # @param dialect [Symbol] :postgresql, :mysql or :sqlite
       def initialize(base, ours, theirs, dialect)
+        @dialect = dialect
         @tables = [base, ours, theirs].map { |sql| Table.parse(sql, dialect) }
         @lists = ThreeWay.new(*@tables.map(&:elements)) if @tables.all?
       end
@@ -60,10 +63,20 @@ module BetterStructureSql
         elements = order.filter_map { |key| merge_element(*@lists.versions(key)) }
         return if elements.include?(:conflict) || !columns.map(&:key).intersect?(elements.map(&:key))
 
-        return if elements.flat_map { |element| element.text.scan(SEQUENCE).flatten.compact }.uniq!
+        return if elements.flat_map { |element| element.text.scan(SEQUENCE).flatten.compact }.uniq! || equal_keys?(elements)
 
         texts = elements.map { |element| @tables.first.unquoted(element.text) }
         elements if ONCE.none? { |pattern| texts.many? { |text| text.match?(pattern) } }
+      end
+
+      # PostgreSQL makes one constraint of equal keys in one CREATE TABLE. A dump therefore adds the second one behind the table
+      def equal_keys?(elements)
+        return false unless @dialect == :postgresql
+
+        keys = elements.reject(&:column?).filter_map { |element| element.text.match(UNIQUE_KEY) }.map do |key|
+          key[:exclusion] || key[:columns].scan(SchemaDiff::ObjectKey::IDENTIFIER).map { |name| SchemaDiff::ObjectKey.unquoted(name) }
+        end
+        keys.uniq.size < keys.size
       end
 
       # SQLite keeps the text of a table as it was written, and adds a column after the line break at its end.

@@ -117,3 +117,9 @@ ALTER TABLE idx_visits_2024_high RENAME CONSTRAINT idx_visits_middle_fk TO idx_v
 CREATE TABLE idx_regions (id int, region text, PRIMARY KEY (id, region)) PARTITION BY LIST (region);
 CREATE TABLE idx_regions_eu PARTITION OF idx_regions FOR VALUES IN ('eu');
 ALTER TABLE idx_parts ADD CONSTRAINT idx_parts_region_fk FOREIGN KEY (id, region) REFERENCES idx_regions MATCH FULL;
+
+-- The index of a constraint can have statistics targets too
+CREATE TABLE idx_bookings (room integer, during tstzrange,
+  CONSTRAINT "idx_Bookings overlap" EXCLUDE USING gist (int4range(room, room, '[]') WITH &&, during WITH &&, tstzrange(lower(during), NULL) WITH &&));
+ALTER INDEX "idx_Bookings overlap" ALTER COLUMN 1 SET STATISTICS 50;
+ALTER INDEX "idx_Bookings overlap" ALTER COLUMN 3 SET STATISTICS 0;

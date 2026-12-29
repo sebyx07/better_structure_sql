@@ -21,8 +21,9 @@ module SchemaFuzzer
 
     private
 
+    # clobber: a new pool, and with it an empty in-memory database, also for the configuration in use
     def establish(role, config)
-      with(role) { ActiveRecord::Base.establish_connection(config) }
+      with(role) { ActiveRecord::Base.connection_handler.establish_connection(config, clobber: true) }
     end
   end
 
@@ -56,7 +57,16 @@ module SchemaFuzzer
     def server_version = @server_version ||= @server.select_value('SHOW server_version_num').to_i
 
     def reset
-      ROLES.each { |role| connection(role).execute('DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; RESET search_path') }
+      elsewhere = PostgresqlBystanders::ELSEWHERE
+      ROLES.each do |role|
+        connection(role).execute(<<~SQL)
+          DISCARD TEMP;
+          DROP SCHEMA IF EXISTS public, #{elsewhere} CASCADE;
+          DROP FOREIGN DATA WRAPPER IF EXISTS #{elsewhere} CASCADE;
+          CREATE SCHEMA public;
+          RESET search_path
+        SQL
+      end
     end
 
     def hostile_session

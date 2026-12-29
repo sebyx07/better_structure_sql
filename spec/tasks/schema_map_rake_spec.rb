@@ -41,6 +41,17 @@ RSpec.describe 'db:schema:map' do
     expect(temp_dir.join('schema_map.md').read).to start_with("# Schema map\n").and include('**map_people**')
   end
 
+  it 'creates the directory of OUT, and says why it cannot write there' do
+    ENV['OUT'] = 'docs/schema/map.md'
+    expect { invoke }.to output("Schema map written to docs/schema/map.md\n").to_stdout
+    expect(temp_dir.join('docs/schema/map.md').read).to start_with("# Schema map\n")
+
+    ENV['OUT'] = 'docs'
+    Rake::Task['db:schema:map'].reenable
+    expect { invoke }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+      .and output(/\AError mapping the schema: Is a directory/).to_stderr
+  end
+
   it 'fails with the name of an unknown table' do
     ENV['TABLES'] = 'map_people, nope'
 

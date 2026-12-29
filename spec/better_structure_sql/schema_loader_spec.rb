@@ -18,7 +18,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     allow(connection).to receive(:quote) { |value| "'#{value}'" }
     allow(connection).to receive(:select_value).with(/current_setting/).and_return('none')
     allow(connection).to receive(:select_value).with('SHOW client_encoding').and_return('UTF8')
-    allow(connection).to receive_messages(select_rows: [], data_sources: [], show_variable: 0)
+    allow(connection).to receive_messages(select_rows: [], data_sources: [], show_variable: 0, pool: ActiveRecord::Base.connection_pool)
   end
 
   after { FileUtils.rm_rf(temp_dir) }
@@ -76,7 +76,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       # Variables whose value a load has changed
       let(:session)        { {} }
       # Without the statements that set the session
-      let(:loaded) { executed.drop(3) }
+      let(:loaded) { executed.drop(4) }
 
       before do
         adapter = double('adapter', load_sql_mode: 'STRICT_TRANS_TABLES')
@@ -102,13 +102,14 @@ RSpec.describe BetterStructureSql::SchemaLoader do
           session.update('lc_time_names' => 'de_DE', 'sql_mode' => 'STRICT_TRANS_TABLES', 'time_zone' => '+05:00')
           raise ActiveRecord::StatementInvalid, 'syntax error'
         end
-        variables = %w[character_set_client character_set_results collation_connection lc_time_names sql_mode time_zone]
+        variables = %w[character_set_client character_set_results collation_connection innodb_strict_mode lc_time_names sql_mode time_zone]
 
         expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /:2: syntax error/)
         expect(executed).to eq(
           [
             "SET #{variables.map { |name| "@load_#{name} = @@SESSION.#{name}" }.join(', ')}, SESSION sql_mode = ''",
             "SET SESSION sql_mode = 'STRICT_TRANS_TABLES'",
+            'SET SESSION innodb_strict_mode = OFF',
             "SET SESSION character_set_client = utf8mb4, SESSION collation_connection = COLLATION(CONVERT('' USING utf8mb4))",
             'SET @saved_time_zone = @@time_zone, @saved_lc_time_names = @@lc_time_names, ' \
             "time_zone = '+05:00', lc_time_names = 'de_DE'",
@@ -280,6 +281,87 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     end
   end
 
+  context 'when the application has several databases' do
+    def configure(**databases)
+      settings = databases.to_h { |name, database| [name.to_s, { 'adapter' => 'postgresql', 'database' => database }] }
+      configurations = ActiveRecord::DatabaseConfigurations.new('test' => settings, 'production' => { 'primary' => { 'adapter' => 'postgresql', 'database' => 'live' } })
+      allow(ActiveRecord::Base).to receive(:configurations).and_return(configurations)
+      configurations.configs_for(env_name: 'test')
+    end
+
+    it 'names the one to drop: without a name, db:drop drops them all' do
+      primary, animals = configure(primary: 'shop', animals: 'zoo')
+
+      expect(described_class.rails_command(animals, 'db:drop', 'db:schema:load')).to eq('rails db:drop:animals db:schema:load:animals')
+      expect(described_class.rails_command(primary, 'db:migrate')).to eq('rails db:migrate:primary')
+      expect(described_class.rails_command(configure(primary: 'shop').first, 'db:drop', 'db:create')).to eq('rails db:drop db:create')
+      # Not the database that the plain command would drop
+      expect(described_class.rails_command(animals, 'db:drop')).to eq('rails db:drop:animals')
+    end
+
+    it 'does so in the message about a database that has the tables already' do
+      _, animals = configure(primary: 'shop', animals: 'zoo')
+      allow(connection).to receive_messages(pool: double(db_config: animals), select_rows: [%w[public cats]])
+      allow(connection).to receive(:select_value).with('SELECT current_schema()').and_return('public')
+      write('05_tables/a.sql', "CREATE TABLE IF NOT EXISTS cats (id int);\n")
+
+      expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: cats\. .*\(rails db:drop:animals db:create:animals db:schema:load:animals\)\. .*rails db:migrate:animals\z/)
+    end
+  end
+
+  describe '.check' do
+    let(:dialects)   { %i[postgresql mysql sqlite] }
+    let(:unfinished) { BetterStructureSql::FileWriter.const_get(:UNFINISHED_HEADER, false) }
+
+    def refusal(path, dialect)
+      described_class.check(path, dialect:)
+      nil
+    rescue described_class::LoadError => e
+      e.message
+    end
+
+    before { allow(BetterStructureSql).to receive(:connection).and_raise('needs no connection') }
+
+    it 'tells how many statements a load would read, in a file or a directory' do
+      write('_header.sql', "SET a = 1;\n")
+      write('05_tables/a.sql', "-- Tables\nCREATE TABLE a (id int);\n\nCREATE TABLE b (id int);\n")
+      write('notes.sql', "'")
+
+      dialects.each do |dialect|
+        expect(described_class.check(schema_dir, dialect:)).to eq(3)
+        expect(described_class.check(schema_dir.join('05_tables/a.sql').to_s, dialect:)).to eq(2)
+        expect(described_class.check(schema_dir.join('_header.sql'), dialect:)).to eq(1)
+      end
+    end
+
+    it 'refuses what a load refuses before it runs anything, with the file and the line' do
+      write('_header.sql', "SET a = 1;\n")
+      { "SELECT 1;\nSELECT 'cut" => ":2: the file ends within a string or name after ', it may be cut off", "SELECT 1;\n\nSELECT '\xFF';\n" => ':3: the statement is not UTF-8 text' }.each do |sql, reason|
+        write('05_tables/a.sql', sql)
+        write('05_tables/b.sql', "SELECT 'odd number of quotes;")
+
+        dialects.each { |dialect| expect(refusal(schema_dir, dialect)).to eq("#{schema_dir}/05_tables/a.sql#{reason}") }
+      end
+      expect(refusal(temp_dir.join('missing'), :sqlite)).to include('Schema path not found')
+    end
+
+    it 'refuses the header of a dump that was interrupted, also when it is all there is' do
+      write('_header.sql', unfinished)
+
+      dialects.each do |dialect|
+        expect(refusal(schema_dir, dialect)).to eq("#{schema_dir}/_header.sql:1: the file ends within a comment, it may be cut off")
+        expect(refusal(schema_dir.join('_header.sql'), dialect)).to end_with('_header.sql:1: the file ends within a comment, it may be cut off')
+      end
+    end
+
+    it 'goes by the dialect: a line end of old Macs ends a comment on PostgreSQL only' do
+      write('05_tables/a.sql', "-- Tables\rCREATE TABLE a (id int);\r")
+
+      expect(described_class.check(schema_dir, dialect: :postgresql)).to eq(1)
+      %i[mysql sqlite].each { |dialect| expect(refusal(schema_dir, dialect)).to include('05_tables/a.sql:1: a comment ') }
+    end
+  end
+
   describe '.join' do
     def statements_of(*contents)
       files = contents.each.with_index(1).to_h { |content, index| ["30_custom/#{index}.sql", content] }
@@ -309,5 +391,21 @@ RSpec.describe BetterStructureSql::SchemaLoader do
 
   it 'raises errors that rescuing BetterStructureSql::Error catches' do
     expect(described_class::LoadError.ancestors).to include(BetterStructureSql::Error)
+  end
+
+  describe '.schema_sha1' do
+    # As a file pattern, the brackets would match other names, and a checksum of nothing never changes
+    it 'reads the files of a directory whose path has brackets' do
+      root = temp_dir.join('app[1]{2}')
+      file = root.join('05_tables', '000001.sql')
+      FileUtils.mkdir_p(file.dirname)
+      schemas = ['CREATE TABLE a (id int);', 'CREATE TABLE b (id int);']
+      checksums = schemas.map do |sql|
+        File.write(file, sql)
+        described_class.schema_sha1(root)
+      end
+
+      expect(checksums).to eq(schemas.map { |sql| OpenSSL::Digest::SHA1.hexdigest(sql) })
+    end
   end
 end

@@ -236,16 +236,19 @@ module BetterStructureSql
         "ALTER TABLE #{quote_identifier(table[:name])} ADD #{constraint_definition(constraint)};"
       end
 
-      # Build ALTER SEQUENCE statements for identity sequences of another type than their column
+      # Build ALTER SEQUENCE statements for what an identity clause cannot say: another type than the one of
+      # the column, another persistence than the one of the table
       #
-      # An identity clause cannot name the type. RESTART moves the new sequence to its new start.
+      # RESTART moves the new sequence to its new start.
       #
       # @param table [Hash] Table metadata
       # @return [Array<String>] ALTER SEQUENCE statements
       def identity_sequence_statements(table)
-        [*table[:columns], *table[:column_settings]].filter_map { |column| column.dig(:identity, :altered_sequence) }.map do |sequence|
-          options = SequenceGenerator.new(config, adapter).options(sequence).join(' ')
-          "ALTER SEQUENCE #{quote_identifier(sequence[:name])} AS #{sequence[:data_type]} #{options} RESTART;"
+        [*table[:columns], *table[:column_settings]].filter_map { |column| column.dig(:identity, :altered_sequence) }.flat_map do |sequence|
+          changes = []
+          changes << "AS #{sequence[:data_type]} #{SequenceGenerator.new(config, adapter).options(sequence).join(' ')} RESTART" if sequence[:data_type]
+          changes << "SET #{sequence[:persistence]}" if sequence[:persistence]
+          changes.map { |change| "ALTER SEQUENCE #{quote_identifier(sequence[:name])} #{change};" }
         end
       end
 
@@ -272,7 +275,7 @@ module BetterStructureSql
       # @param table [Hash] Table metadata (for its default :collation)
       # @return [String] Column definition
       def column_definition(column, table)
-        parts = [quote_identifier(column[:name]), column[:type]]
+        parts = [quote_identifier(column[:name]), column[:serial] || column[:type]]
 
         parts << "COLLATE #{column[:collation]}" if column[:collation] && column[:collation] != table[:collation]
         parts << generated_clause(column[:generated]) if column[:generated]
@@ -287,9 +290,11 @@ module BetterStructureSql
       end
 
       # @param column [Hash] Column metadata; its :default is SQL, never a raw value. NOT NULL is left out
-      #   when :not_null says it is :inherited
+      #   when :not_null says it is :inherited. A :serial type stands for both, unless the constraint has a name of its own
       # @return [Array<String>] NOT NULL and DEFAULT clauses
       def column_options(column)
+        return [(not_null_clause(column) if column.dig(:not_null, :name))].compact if column[:serial]
+
         [(not_null_clause(column) unless column[:nullable] || column.dig(:not_null, :inherited)), ("DEFAULT #{column[:default]}" if column[:default])].compact
       end
 

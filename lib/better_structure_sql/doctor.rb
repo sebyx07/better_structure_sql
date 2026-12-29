@@ -46,7 +46,10 @@ module BetterStructureSql
 
     INITIALIZER = 'config/initializers/better_structure_sql.rb'
 
-    private_constant :HIDING_TOGGLES, :LOAD_CLIENTS, :DUMP_CLIENTS, :MAX_NAMES, :INITIALIZER
+    # MySQL's errors for a table and for a column the account may not read
+    MYSQL_ACCESS_ERRORS = [1142, 1143].freeze
+
+    private_constant :HIDING_TOGGLES, :LOAD_CLIENTS, :DUMP_CLIENTS, :MAX_NAMES, :INITIALIZER, :MYSQL_ACCESS_ERRORS
 
     # @param config [Configuration] Configuration the dump is made with
     # @param connection [ActiveRecord::ConnectionAdapters::AbstractAdapter] Database to check
@@ -56,15 +59,14 @@ module BetterStructureSql
     end
 
     # @return [Array<Finding>] Most severe first; empty when everything is fine
+    # @raise [ConfigurationError] If a setting is invalid
     def findings
       config.validate!
       found = [
-        undumped_objects, hidden_by_toggles, hidden_from_account, unknown_version, cycles,
+        undumped_objects, hidden_by_toggles, hidden_from_account, unreadable_migrations, unknown_version, cycles,
         output_path, ignored_by_git, renamed_files, default_tasks, *(application if primary?)
       ].flatten.compact
       SEVERITIES.flat_map { |severity| found.select { |finding| finding.severity == severity } }
-    rescue ConfigurationError => e
-      [error(e.message, "Correct it in #{INITIALIZER}")]
     end
 
     private
@@ -115,7 +117,7 @@ module BetterStructureSql
         next if objects.empty?
 
         names = objects.map { |object| object[:name] || object[:object_name] || object[:table] }
-        warning("config.#{toggle} = false leaves out #{list(names.uniq)}", "Remove the setting from #{INITIALIZER}")
+        warning("config.#{toggle} = false leaves out #{list(names.uniq)}", "Remove the setting from #{INITIALIZER}. The dump does not load when something in it needs one of them")
       end
     end
 
@@ -124,6 +126,34 @@ module BetterStructureSql
         warning("The database hides #{kind} from this account, so a dump misses them without an error",
                 "Grant the account #{privilege}, or dump with another account")
       end
+    end
+
+    # The one table whose rows a dump reads
+    def unreadable_migrations
+      return unless connection.table_exists?('schema_migrations')
+
+      # In a savepoint: on PostgreSQL, a query that fails ends the transaction around it
+      connection.transaction(requires_new: true) { connection.select_value('SELECT version FROM schema_migrations LIMIT 1') }
+      nil
+    rescue ActiveRecord::StatementInvalid => e
+      raise unless access_denied?(e.cause)
+
+      error('This account may not read schema_migrations, so a dump fails',
+            "As the owner of the table: GRANT SELECT ON schema_migrations TO #{account}. Or dump with another account")
+    end
+
+    # @param error [Exception, nil] Of the driver: pg, trilogy or mysql2
+    def access_denied?(error)
+      error.class.name == 'PG::InsufficientPrivilege' || MYSQL_ACCESS_ERRORS.include?(error.try(:error_code) || error.try(:error_number))
+    end
+
+    # @return [String] The account of the connection, as GRANT needs it
+    def account
+      name = connection.select_value('SELECT CURRENT_USER')
+      return connection.quote_column_name(name) unless adapter.dialect == :mysql
+
+      user, _at, host = name.rpartition('@')
+      "#{connection.quote(user)}@#{connection.quote(host)}"
     end
 
     def unknown_version
@@ -195,12 +225,7 @@ module BetterStructureSql
 
     # Files of a directory that the next dump replaces because config.file_layout changed
     def renamed_files
-      return unless multi_file?
-
-      directories = section_directories - [full_path.join(FileWriter::SECTION_DIRECTORIES[:migrations])] # chunked in both layouts
-      chunks, others = directories.flat_map { |directory| directory.glob('*.sql') }
-                                  .partition { |file| chunk?(file) }
-      return if config.file_layout == :chunked ? others.none? { |file| generated_object?(file) } : chunks.empty?
+      return unless multi_file? && SchemaDiff.other_layout?(config.output_path, config.file_layout)
 
       info("#{output} was not written with config.file_layout = #{config.file_layout.inspect}: the next dump renames its files",
            'Dump once and commit the renamed files on their own')

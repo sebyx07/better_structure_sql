@@ -19,7 +19,7 @@ module BetterStructureSql
           options = aggregate_options
           query = <<~SQL.squish
             WITH dumped_aggregate AS MATERIALIZED (
-              SELECT a.*, n.nspname, p.proname, p.proparallel
+              SELECT a.*, n.nspname, p.proname, p.proparallel, p.prosupport
               FROM pg_aggregate a
               JOIN pg_proc p ON p.oid = a.aggfnoid
               JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -114,6 +114,7 @@ module BetterStructureSql
                FROM pg_operator op JOIN pg_namespace opn ON opn.oid = op.oprnamespace WHERE op.oid = a.aggsortop)
             SQL
             parallel: "CASE a.proparallel WHEN 's' THEN 'SAFE' WHEN 'r' THEN 'RESTRICTED' END",
+            support: support_function('a.prosupport'), # PostgreSQL 19+
             hypothetical: "NULLIF(a.aggkind = 'h', false)"
           }
         end

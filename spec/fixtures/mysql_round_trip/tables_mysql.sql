@@ -35,6 +35,12 @@ SET sql_generate_invisible_primary_key = ON;
 CREATE TABLE mytables_my_no_key (a int);
 SET sql_generate_invisible_primary_key = OFF;
 
+-- None of these keys can stand in for the missing primary key: an expression, a virtual column, a column that allows NULL
+CREATE TABLE mytables_my_no_stand_in (
+  a int NOT NULL, b int, v int AS (a + 1) VIRTUAL NOT NULL,
+  UNIQUE KEY mytables_my_z (a, (a + 1)), UNIQUE KEY mytables_my_m (v), UNIQUE KEY mytables_my_a (b)
+);
+
 -- Zero dates: the server refuses them unless told otherwise
 CREATE TABLE mytables_my_zero_ref (id int PRIMARY KEY);
 SET @saved_sql_mode = @@sql_mode, sql_mode = '';

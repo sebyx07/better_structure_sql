@@ -22,9 +22,19 @@ module BetterStructureSql
           column = column.merge(
             type: spatial_reference ? "#{column[:type]} REF_SYSTEM_ID=#{spatial_reference}" : column[:type],
             collation: column[:collation] || default_collation(connection, column[:charset]),
-            default: unqualify_sequences(column[:default], table[:schema])
+            default: unqualify_sequences(column[:default], table[:schema]),
+            attributes: attributes_with_null(column)
           )
           mariadb_json?(table, column) ? as_json_column(column) : column
+        end
+
+        # AUTO_INCREMENT makes a column NOT NULL, unless NULL follows it. The servers do not print that NULL.
+        #
+        # @return [String, nil]
+        def attributes_with_null(column)
+          return column[:attributes] unless column[:auto_increment] && column[:nullable]
+
+          ['NULL', column[:attributes]].compact.join(' ')
         end
 
         # Spatial reference systems of MariaDB columns, which its SHOW CREATE TABLE leaves out

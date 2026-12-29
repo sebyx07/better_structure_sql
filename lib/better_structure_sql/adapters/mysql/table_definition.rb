@@ -51,6 +51,9 @@ module BetterStructureSql
         # Types whose default the dump writes without the quotes MySQL prints
         NUMERIC_TYPE = /\A(?:tinyint|smallint|mediumint|int|bigint|decimal|float|double|year)\b/
 
+        # Part of a key: the first characters of a column
+        PREFIX = /`\(\d+\)/
+
         PRIMARY_KEY = /\APRIMARY KEY (?<key_parts>#{GROUP})(?<options>.*)\z/m
         KEY = /\A(?:(?<kind>\w+) )?KEY (?<name>#{IDENTIFIER}) (?<key_parts>#{GROUP})(?<options>.*)\z/m
         CHECK = /\ACONSTRAINT (?<name>#{IDENTIFIER}) (?<definition>CHECK .*)\z/m
@@ -66,10 +69,6 @@ module BetterStructureSql
         # Written from information_schema.TABLES, a value that changes with the data, or one that can hold a password:
         # a table keeps the CONNECTION of its former engine
         OMITTED_OPTION = /\A(?:DEFAULT\z|(?:ENGINE|CHARSET|COLLATE|AUTO_INCREMENT|CONNECTION)=)/
-
-        QUOTED = /#{STRING}|#{IDENTIFIER}/
-        ESCAPE = /''|\\[0nr\\]/n
-        ESCAPED = { "''" => "'", '\\0' => "\0", '\\n' => "\n", '\\r' => "\r", '\\\\' => '\\' }.freeze
 
         # @return [Array<Hash>] Columns in table order
         attr_reader :columns
@@ -103,9 +102,7 @@ module BetterStructureSql
         # @param sql [String] Statement printed by SHOW CREATE TABLE
         # @raise [IntrospectionError] If the text is not such a statement
         def initialize(sql)
-          text = printable(sql)
-          text = text.gsub(SERVER_COMMENT, '\k<kept>') if text.include?('/*')
-          scanner = StringScanner.new(text)
+          scanner = StringScanner.new(sql.include?('/*') ? sql.gsub(SERVER_COMMENT, '\k<kept>') : sql)
           scanner.skip(CREATE_TABLE)
           body = scanner.scan(GROUP)
           raise IntrospectionError, "Unable to parse table definition: #{sql}" unless body
@@ -121,17 +118,6 @@ module BetterStructureSql
         end
 
         private
-
-        # MariaDB before 11 prints a binary default as raw bytes: those that are not text become x'...', as later versions write them
-        def printable(sql)
-          return sql if sql.valid_encoding?
-
-          sql.b.gsub(QUOTED) do |token|
-            next token if token.force_encoding(sql.encoding).valid_encoding?
-
-            "x'#{token.b[1..-2].gsub(ESCAPE, ESCAPED).unpack1('H*')}'"
-          end.force_encoding(sql.encoding)
-        end
 
         def read_item(item)
           case item

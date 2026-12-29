@@ -1,3 +1,9 @@
+# The spec suite's. bin/check and CI replace the database with DATABASE_URL
 test:
   adapter: sqlite3
   database: ":memory:"
+  # No background thread of Rails. Since 8.1 it checks the connections that nobody has leased, every 20 seconds.
+  # From a request in an example to the end of the example ours is one of them: the executor gives it back
+  # with DatabaseCleaner's transaction open, and the clean-up rolls back without leasing it. When both use it
+  # at once, one takes the answer the other waits for: a spec run that hangs, or fails after 5 minutes.
+  reaping_frequency: 0

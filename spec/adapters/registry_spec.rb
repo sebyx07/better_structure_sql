@@ -42,6 +42,13 @@ RSpec.describe BetterStructureSql::Adapters::Registry do
         end.to raise_error(BetterStructureSql::AdapterError, /requires the mysql2 gem.*gem "mysql2"/)
       end
 
+      it 'names the gem that PostgreSQL needs as well' do
+        allow(described_class).to receive(:require).with('pg').and_raise(LoadError, 'cannot load such file -- pg')
+
+        expect { described_class.adapter_for(connection, adapter_override: :postgresql) }
+          .to raise_error(BetterStructureSql::AdapterError, 'PostgreSQL support requires the pg gem (cannot load such file -- pg). Add to your Gemfile: gem "pg"')
+      end
+
       it 'detects SQLite adapter' do
         allow(connection).to receive(:adapter_name).and_return('SQLite3')
         allow(described_class).to receive(:require).with('sqlite3').and_return(true)

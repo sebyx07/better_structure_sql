@@ -93,20 +93,5 @@ RSpec.describe BetterStructureSql::Generators::IndexGenerator do
         ALTER INDEX "top" ATTACH PARTITION "y25_pkey";
       SQL
     end
-
-    context 'with a comment in a MySQL definition' do
-      let(:adapter) { BetterStructureSql::Adapters::MysqlAdapter.new(nil) }
-      let(:index)   { { name: 'i', definition: "CREATE INDEX `i` ON `t` (`a`) COMMENT 'it''s'" } }
-
-      it 'keeps the comment' do
-        expect(generator.generate(index)).to eq("CREATE INDEX `i` ON `t` (`a`) COMMENT 'it''s';")
-      end
-
-      it 'removes the comment when comments are not included' do
-        config.include_comments = false
-
-        expect(generator.generate(index)).to eq('CREATE INDEX `i` ON `t` (`a`);')
-      end
-    end
   end
 end

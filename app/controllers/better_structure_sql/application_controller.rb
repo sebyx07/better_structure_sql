@@ -48,11 +48,9 @@ module BetterStructureSql
         BetterStructureSql::Engine.authentication_handled_by_routes!
     MESSAGE
 
-    # Response body sent while the schema versions table does not exist
+    # Shown while the schema versions table does not exist
     MISSING_TABLE_MESSAGE = <<~MESSAGE.freeze
-      BetterStructureSql: the table #{SchemaVersion.table_name} does not exist in this database.
-
-      Create it, then store a version:
+      The table #{SchemaVersion.table_name} does not exist in this database. Create it, then store a version:
 
         rails generate better_structure_sql:migration
         rails db:migrate
@@ -134,13 +132,23 @@ module BetterStructureSql
     end
 
     def render_not_found
-      render plain: 'Schema version not found', status: :not_found
+      render_problem 'Schema version not found', 'It never existed, or it was deleted: config.schema_versions_limit says how many are kept.',
+                     status: :not_found
     end
 
     def explain_missing_table(error)
       raise error if BetterStructureSql.connection(SchemaVersion).table_exists?(SchemaVersion.table_name)
 
-      render plain: MISSING_TABLE_MESSAGE, status: :service_unavailable
+      render_problem 'No schema versions table', MISSING_TABLE_MESSAGE, status: :service_unavailable
+    end
+
+    # A page for browsers. Other clients accept anything, and get the first format: text
+    def render_problem(title, text, status:)
+      respond_to do |format|
+        format.text { render plain: "#{title}\n\n#{text}", status: }
+        format.html { render 'better_structure_sql/application/problem', locals: { title:, text: }, status: }
+        format.any { render plain: "#{title}\n\n#{text}", status: }
+      end
     end
   end
 end

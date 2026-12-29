@@ -9,23 +9,31 @@ class SimulatedDatabase
   # Something an object needs does not exist yet, or a check exists already
   class Error < StandardError; end
 
-  attr_reader :keys, :defaults, :checks
+  attr_reader :keys, :defaults, :checks, :domain_defaults, :domain_checks
 
   def initialize
     @keys = Set.new
     @defaults = {}
     @checks = {}
+    @domain_defaults = {}
+    @domain_checks = {}
     @children = Hash.new { |hash, name| hash[name] = [] }
   end
 
   def execute(object)
     return alter(object) if object.key?(:owner)
+    return change_domain(object) if object[:type] == 'domain' && object[:exists]
     return give_view_default(object) unless object.key?(:key)
 
     exist!(object[:key], *object[:needs])
     @keys << object[:key]
     case object[:kind]
     when :table then create_table(object, object[:inherits])
+    when :domain
+      @domain_defaults[object[:name]] = nil
+      @domain_checks[object[:name]] = Set.new
+      # A CREATE DOMAIN with a default or check that names the domain fails
+      change_domain(object, @keys - [object[:key]])
     when :view
       @defaults[object[:name]] = nil
       give_view_default(object)
@@ -33,6 +41,19 @@ class SimulatedDatabase
   end
 
   private
+
+  def change_domain(domain, existing = @keys)
+    if domain[:default]
+      raise Error, "#{domain[:name]} needs #{domain[:default]}" unless existing.include?(domain[:default]) && @domain_defaults.key?(domain[:name])
+
+      @domain_defaults[domain[:name]] = domain[:default]
+    end
+    domain[:constraints].each do |check|
+      raise Error, "#{check[:name]} needs #{check[:definition]}" unless existing.include?(check[:definition]) && @domain_checks.key?(domain[:name])
+
+      @domain_checks[domain[:name]] << check[:name]
+    end
+  end
 
   # Of a view that was created before, in the same statement or in an earlier one
   def give_view_default(view)

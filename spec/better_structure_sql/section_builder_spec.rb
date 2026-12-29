@@ -88,6 +88,15 @@ RSpec.describe BetterStructureSql::SectionBuilder do
   end
 
   describe 'tables' do
+    # MariaDB lists them by the collation of its catalog
+    it 'are sorted by name, whatever order the adapter returns and sort_tables says' do
+      config.sort_tables = false
+
+      sections = build(tables: %w[ArticleTags article_tags usersb users_a user_z].map { |name| table(name) })
+
+      expect(outline(sections)).to eq([[:tables, :tables, %w[ArticleTags article_tags user_z users_a usersb]]])
+    end
+
     it 'moves an inheritance child right after the last of its parents, one level up' do
       tables = [table('a', inherits: %w[y z]), table('b', inherits: ['y']), table('c', inherits: ['b']), table('m'), table('y'), table('z')]
       dependencies = { 'relation:a' => %w[relation:y relation:z], 'relation:b' => ['relation:y'], 'relation:c' => ['relation:b'] }
@@ -228,6 +237,70 @@ RSpec.describe BetterStructureSql::SectionBuilder do
       expect(levels(sections, :types)).to eq([['z_german', 0], ['z_words', 0], ['a_synonyms', 1], ['kind', 0], ['a_name', 1]])
     end
 
+    it 'get a check after the function it calls when that needs a table with a column of the domain' do
+      code = type('code', 'domain').merge(schema: 'public', constraints: %w[known short].map { |name| { name:, definition: "CHECK (#{name}(VALUE))" } })
+      sections = build(
+        tables: [table('codes'), table('orders')], custom_types: [code], functions: %w[known short].map { |name| function(name, arguments: 'text') },
+        dependencies: {
+          'type:code' => %w[check:code.known check:code.short], 'check:code.known' => ['function:known(text)'], 'check:code.short' => ['function:short(text)'],
+          'function:known(text)' => ['relation:codes'], 'relation:codes' => ['type:code'], 'relation:orders' => ['type:code']
+        }
+      )
+
+      expect(outline(sections)).to eq(
+        [
+          [:functions, :functions, ['short']], [:domains, :functions, ['code']], [:tables, :tables, ['codes']],
+          [:functions, :tables, ['known']], [:domains, :tables, ['code']], [:tables, :tables, ['orders']]
+        ]
+      )
+      expect(sections[1].statements.sole.sql).to eq('CREATE DOMAIN "code" AS integer CONSTRAINT "short" CHECK (short(VALUE));')
+      expect(sections[4].statements.sole).to have_attributes(sql: 'ALTER DOMAIN "public"."code" ADD CONSTRAINT "known" CHECK (known(VALUE));', level: 2)
+      expect(logger).not_to have_received(:warn)
+    end
+
+    # PostgreSQL adds no check to a domain while a table has an array or a composite type of it
+    it 'get such a check before the tables and types that use the domain, if it does not need them' do
+      code = type('code', 'domain').merge(schema: 'public', constraints: [{ name: 'known', definition: 'CHECK (known(VALUE))' }])
+      sections = build(
+        tables: [table('a_lists'), table('b_pairs'), table('codes')], custom_types: [code, type('pair', 'composite')], functions: [function('known', arguments: 'text')],
+        dependencies: {
+          'type:code' => ['check:code.known'], 'check:code.known' => ['function:known(text)'], 'function:known(text)' => ['relation:codes'],
+          'relation:codes' => ['type:code'], 'relation:a_lists' => ['type:code'], 'type:pair' => ['type:code'], 'relation:b_pairs' => ['type:pair']
+        }
+      )
+
+      names = sections.flat_map(&:statements).map(&:name)
+      expect(names).to eq(%w[code codes known code a_lists pair b_pairs])
+      expect(logger).not_to have_received(:warn)
+    end
+
+    # Each check needs a table that the other one would have to come before
+    it 'do not need each other because of two such checks' do
+      code = type('code', 'domain').merge(schema: 'public', constraints: %w[one two].map { |name| { name:, definition: "CHECK (#{name}(VALUE))" } })
+      build(
+        tables: [table('a'), table('b')], custom_types: [code], functions: %w[one two].map { |name| function(name, arguments: 'text') },
+        dependencies: {
+          'type:code' => %w[check:code.one check:code.two], 'check:code.one' => ['function:one(text)'], 'check:code.two' => ['function:two(text)'],
+          'function:one(text)' => ['relation:a'], 'function:two(text)' => ['relation:b'], 'relation:a' => ['type:code'], 'relation:b' => ['type:code']
+        }
+      )
+
+      expect(logger).not_to have_received(:warn)
+    end
+
+    it 'get a default after the function it calls when that returns the domain' do
+      code = type('code', 'domain').merge(schema: 'public', default: 'next_code()')
+      sections = build(
+        custom_types: [code], functions: [function('next_code')],
+        dependencies: { 'type:code' => ['domain_default:code'], 'domain_default:code' => ['function:next_code()'], 'function:next_code()' => ['type:code'] }
+      )
+
+      expect(sections.flat_map(&:statements).map(&:sql)).to eq(
+        ['CREATE DOMAIN "code" AS integer;', 'CREATE FUNCTION next_code();', 'ALTER DOMAIN "public"."code" SET DEFAULT next_code();']
+      )
+      expect(logger).not_to have_received(:warn)
+    end
+
     it 'are created after the tables when they use a row type' do
       sections = build(tables: [table('orders')], custom_types: [type('pair', 'composite')], dependencies: { 'type:pair' => ['relation:orders'] })
 
@@ -298,6 +371,33 @@ RSpec.describe BetterStructureSql::SectionBuilder do
     end
   end
 
+  it 'creates an index of a materialized view after the function that takes a row of it, then its statistics and settings' do
+    index = ->(name) { { name:, table: 'totals', definition: "CREATE INDEX #{name}" } }
+    totals = view('totals').merge(indexes: [index['by_id'], index['by_label']], cluster_index: 'by_label', statistics: [{ name: 's', table: 'totals', definition: 'CREATE STATISTICS s' }])
+    sections = build(
+      materialized_views: [totals], functions: [function('label', arguments: 'totals')],
+      dependencies: {
+        'relation:totals' => %w[view_index:by_label view_statistics:s], 'view_index:by_label' => ['function:label(totals)'],
+        'view_statistics:s' => ['function:label(totals)'], 'function:label(totals)' => ['relation:totals']
+      }
+    )
+
+    expect(outline(sections)).to eq(
+      [
+        [:materialized_views, :views, ['totals']], [:functions, :views, ['label']], [:indexes, :views, ['totals']],
+        [:statistics, :views, ['totals']], [:table_settings, :views, ['totals']]
+      ]
+    )
+    expect(sections.flat_map(&:statements).map(&:sql)).to eq(
+      [
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS \"totals\" AS\nSELECT 1;\n\nCREATE INDEX by_id;", 'CREATE FUNCTION label(totals);',
+        'CREATE INDEX by_label;', 'CREATE STATISTICS s;', 'ALTER TABLE "totals" CLUSTER ON "by_label";'
+      ]
+    )
+    expect(levels(sections, :views).map(&:last)).to eq([0, 1, 2, 2, 3])
+    expect(logger).not_to have_received(:warn)
+  end
+
   # INSTEAD OF triggers and ON INSERT rules
   it 'leaves out the triggers and rules of a view with the views' do
     trigger = ->(name) { { name: 'touch', table_name: name, schema: 'public', definition: "CREATE TRIGGER touch ON #{name}", enabled: 'O' } }
@@ -354,6 +454,7 @@ RSpec.describe BetterStructureSql::SectionBuilder do
       end
       schema.values.select { |object| object[:kind] == :table }.each { |table| add_parts(table, table[:inherits].map { |name| schema["relation:#{name}"] }, schema, random) }
       schema.values.select { |object| object[:kind] == :view }.each { |view| add_default(view, schema, random) }
+      schema.values.select { |object| object[:kind] == :domain }.each { |domain| add_domain_parts(domain, schema, random) }
       schema
     end
 
@@ -396,6 +497,13 @@ RSpec.describe BetterStructureSql::SectionBuilder do
       view.merge!(default: function, column_defaults: [{ column: 'v', default: function }]) if function && random.rand < 0.5
     end
 
+    # Set when everything existed: what one needs may need the domain itself
+    def add_domain_parts(domain, schema, random)
+      candidates = schema.keys.grep(/\A(?:function|type):/).sample(random.rand(0..3), random:)
+      domain[:default] = candidates.pop if random.rand < 0.5
+      domain[:constraints] = candidates.each_with_index.map { |needed, index| { name: "#{domain[:name]}#{index}", definition: needed } }
+    end
+
     def members(table) = [table, *table[:partitions].flat_map { |partition| members(partition) }]
 
     # As the PostgreSQL adapter reports them: parts of a partition count for the root table
@@ -405,6 +513,16 @@ RSpec.describe BetterStructureSql::SectionBuilder do
         if object[:default] && object[:kind] == :view
           dependencies[object[:key]] |= ["default:#{object[:name]}.v"]
           dependencies["default:#{object[:name]}.v"] = [object[:default]]
+        end
+        if object[:default] && object[:kind] == :domain
+          dependencies[object[:key]] |= ["domain_default:#{object[:name]}"]
+          dependencies["domain_default:#{object[:name]}"] = [object[:default]]
+        end
+        Array(object[:constraints]).each do |check|
+          next unless object[:kind] == :domain
+
+          dependencies[object[:key]] |= [key = "check:#{object[:name]}.#{check[:name]}"]
+          dependencies[key] = [check[:definition]]
         end
         next unless object[:kind] == :table
 
@@ -427,6 +545,9 @@ RSpec.describe BetterStructureSql::SectionBuilder do
       expect(database.keys).to eq(schema.keys.to_set), "seed #{seed}"
       expect(database.defaults).to eq((tables + views).to_h { |relation| [relation[:name], relation[:default]] }), "seed #{seed}"
       expect(database.checks.transform_values(&:sort)).to eq(tables.to_h { |table| [table[:name], table[:checks].pluck(:name).sort] }), "seed #{seed}"
+      domains = schema.values.select { |object| object[:kind] == :domain }
+      expect(database.domain_defaults).to eq(domains.to_h { |domain| [domain[:name], domain[:default]] }), "seed #{seed}"
+      expect(database.domain_checks).to eq(domains.to_h { |domain| [domain[:name], domain[:constraints].to_set { |check| check[:name] }] }), "seed #{seed}"
     end
 
     it 'load in the order of a single file, and by directory, level and name' do
@@ -446,5 +567,15 @@ RSpec.describe BetterStructureSql::SectionBuilder do
       end
       expect(logger).not_to have_received(:warn)
     end
+  end
+
+  it 'has no section for indexes and foreign keys that CREATE TABLE carries' do
+    index = { table: 'orders', name: 'i', definition: 'CREATE INDEX i ON orders (id)' }
+    foreign_key = { table: 'orders', name: 'f', definition: 'FOREIGN KEY (id) REFERENCES users (id)' }
+    lists = { tables: [table('orders')], indexes: [index], foreign_keys: [foreign_key] }
+
+    expect(build(lists).map(&:kind)).to eq(%i[tables indexes foreign_keys])
+    allow_any_instance_of(adapter_class).to receive_messages(inline_indexes?: true, inline_foreign_keys?: true)
+    expect(build(lists).map(&:kind)).to eq(%i[tables])
   end
 end

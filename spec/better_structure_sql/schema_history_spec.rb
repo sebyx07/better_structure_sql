@@ -134,6 +134,86 @@ RSpec.describe BetterStructureSql::SchemaHistory do
     expect(history).to be_in_oldest_version
   end
 
+  it 'follows the sequence of a serial column from the statements of dumps before 1.0 into the column' do
+    spelled_out = <<~SQL
+      CREATE SEQUENCE IF NOT EXISTS "users_id_seq"
+        START WITH 1
+        MINVALUE 1
+        MAXVALUE 9223372036854775807;
+      CREATE TABLE IF NOT EXISTS "users" (
+        "id" bigint NOT NULL DEFAULT nextval('users_id_seq'::regclass)
+      );
+      ALTER SEQUENCE "users_id_seq" OWNED BY "users"."id";
+    SQL
+    serial = %(CREATE TABLE IF NOT EXISTS "users" (\n  "id" bigserial\n);)
+    store(spelled_out, serial, "#{serial}\nCREATE INDEX i ON users (id);", serial.sub('bigserial', 'bigint NOT NULL'))
+
+    history = described_class.new('users_id_seq', object_type: nil)
+    expect(history.entries.map { |entry| [entry.change.action, entry.change.object_type] }).to eq([[:removed, 'sequence'], [:removed, 'sequence owner']])
+    expect(history).to be_in_oldest_version
+    expect(described_class.new('users').entries.map { |entry| entry.change.destructive? }).to eq([true])
+  end
+
+  # What SchemaDiff takes for the same schema. The page of the web UI links every entry to that comparison
+  describe 'with dumps of before and after 1.0 of the same database' do
+    def dialect(dialect)
+      adapter = instance_double(BetterStructureSql::Adapters::BaseAdapter, dialect:)
+      allow(BetterStructureSql::Adapters::Registry).to receive(:adapter_for).and_return(adapter)
+    end
+
+    def changes_of(*names) = names.index_with { |name| summary(described_class.new(name, object_type: nil)).map { |_id, *change| change } }.reject { |_, changes| changes.empty? }
+
+    it 'has no entry for a serial column, its sequence and the order of the versions' do
+      inserts = ->(*versions) { versions.map { |list| "INSERT INTO \"schema_migrations\" (version) VALUES\n#{list.map { |version| "('#{version}')" }.join(",\n")}\nON CONFLICT DO NOTHING;" }.join("\n") }
+      old_dump = <<~SQL
+        CREATE SEQUENCE IF NOT EXISTS "t_id_seq"
+          START WITH 1
+          MINVALUE 1
+          MAXVALUE 9223372036854775807;
+        CREATE TABLE IF NOT EXISTS "t" (
+          "id" bigint NOT NULL DEFAULT nextval('t_id_seq'::regclass)
+        );
+        ALTER SEQUENCE "t_id_seq" OWNED BY "t"."id";
+        #{inserts[%w[1 2], %w[3]]}
+      SQL
+      store(old_dump, %(CREATE TABLE IF NOT EXISTS "t" (\n  "id" bigserial\n);\n#{inserts[%w[3 1 2]]}))
+
+      expect(changes_of('t', 't_id_seq', 'schema_migrations')).to eq({})
+      expect(%w[t t_id_seq schema_migrations].map { |name| described_class.new(name, object_type: nil) }).to all(be_in_oldest_version)
+    end
+
+    it 'has no entry for MySQL keys, the settings they need, and query log tags' do
+      dialect(:mysql)
+      columns = "  `id` bigint NOT NULL,\n  `a_id` bigint"
+      store("CREATE TABLE IF NOT EXISTS `t` (\n#{columns}\n);\nCREATE INDEX `i` ON `t` (`a_id`);\nALTER TABLE `t` ADD CONSTRAINT `fk` FOREIGN KEY (`a_id`) REFERENCES `a` (`id`);",
+            "SET foreign_key_checks = 0;\nCREATE TABLE IF NOT EXISTS `t` (\n#{columns},\n  KEY `i` (`a_id`),\n  CONSTRAINT `fk` FOREIGN KEY (`a_id`) REFERENCES `a` (`id`)\n);")
+
+      expect(changes_of('t', 'i', 'fk', 'foreign_key_checks')).to eq({})
+
+      dialect(:sqlite)
+      store(%(CREATE INDEX "tagged" ON "t" ("id") /*application='Blog'*/;), 'CREATE INDEX "tagged" ON "t" ("id");')
+      expect(described_class.new('tagged', object_type: 'index', versions: BetterStructureSql::SchemaVersion.last(2).then { |last| BetterStructureSql::SchemaVersion.where(id: last) }).entries).to eq([])
+    end
+
+    it 'has no entry for the line breaks of a checkout on Windows' do
+      dump = "#{users}\n\n#{posts}\n".gsub('(', "(\n  ")
+      store(dump, dump.gsub("\n", "\r\n"))
+
+      expect(changes_of('users', 'posts')).to eq({})
+    end
+  end
+
+  it 'finds the versions of migrations, one by one or as the list' do
+    list = ->(*versions) { "INSERT INTO \"schema_migrations\" (version) VALUES #{versions.map { |version| "('#{version}')" }.join(', ')};" }
+    first, second = store(list['1', '20260101'], list['1', '20260101', '20260202'])
+
+    expect(first.id).to be < second.id
+    expect(summary(described_class.new('20260202', object_type: 'migration'))).to eq([[second.id, :added, 'migration', '20260202']])
+    expect(summary(described_class.new('schema_migrations', object_type: nil))).to eq([[second.id, :added, 'migration', '20260202']])
+    expect(described_class.new('20260101', object_type: 'migration')).to be_in_oldest_version
+    expect(described_class.new('20260202', object_type: 'migration')).not_to be_in_oldest_version
+  end
+
   it 'skips Ruby schemas' do
     first = store(posts).first
     store('ActiveRecord::Schema.define { create_table "users" }', format_type: 'rb')
