@@ -256,9 +256,15 @@ module BetterStructureSql
       return if existing.empty?
 
       db_config = connection.pool.db_config
-      raise LoadError, "The database has tables of this schema already: #{existing.first(MAX_NAMED_TABLES).join(', ')}#{' ...' if existing.size > MAX_NAMED_TABLES}. " \
-                       "A schema loads into an empty database, and #{db_config.database} is not (#{self.class.rails_command(db_config, 'db:drop', 'db:create', 'db:schema:load')}). " \
-                       "To update this one, run #{self.class.rails_command(db_config, 'db:migrate')}"
+      database = dialect == :sqlite ? db_config.database : connection.current_database
+      message = "The database has tables of this schema already: #{existing.first(MAX_NAMED_TABLES).join(', ')}#{' ...' if existing.size > MAX_NAMED_TABLES}. " \
+                "A schema loads into an empty database, and #{database} is not"
+      # Rails' tasks go by the configuration. Over a connection to another database they would drop the wrong one
+      if ActiveRecord::Base.configurations.configs_for(env_name: db_config.env_name, name: db_config.name)&.database == database
+        message += ". To replace it: #{self.class.rails_command(db_config, 'db:drop', 'db:create', 'db:schema:load')}. " \
+                   "To update it: #{self.class.rails_command(db_config, 'db:migrate')}"
+      end
+      raise LoadError, message
     end
 
     # The statements that create a table after another one that may have made room for it: it has the name of the table in it

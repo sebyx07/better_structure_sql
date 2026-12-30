@@ -18,7 +18,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     allow(connection).to receive(:quote) { |value| "'#{value}'" }
     allow(connection).to receive(:select_value).with(/current_setting/).and_return('none')
     allow(connection).to receive(:select_value).with('SHOW client_encoding').and_return('UTF8')
-    allow(connection).to receive_messages(select_rows: [], data_sources: [], show_variable: 0, pool: ActiveRecord::Base.connection_pool)
+    allow(connection).to receive_messages(select_rows: [], data_sources: [], show_variable: 0, current_database: 'other', pool: ActiveRecord::Base.connection_pool)
   end
 
   after { FileUtils.rm_rf(temp_dir) }
@@ -308,11 +308,18 @@ RSpec.describe BetterStructureSql::SchemaLoader do
 
     it 'does so in the message about a database that has the tables already' do
       _, animals = configure(primary: 'shop', animals: 'zoo')
-      allow(connection).to receive_messages(pool: double(db_config: animals), select_rows: [%w[public cats]])
+      allow(connection).to receive_messages(pool: double(db_config: animals), current_database: 'zoo', select_rows: [%w[public cats]])
       allow(connection).to receive(:select_value).with('SELECT current_schema()').and_return('public')
       write('05_tables/a.sql', "CREATE TABLE IF NOT EXISTS cats (id int);\n")
 
-      expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: cats\. .*\(rails db:drop:animals db:create:animals db:schema:load:animals\)\. .*rails db:migrate:animals\z/)
+      expect { loader.load(schema_dir) }.to raise_error(
+        described_class::LoadError, 'The database has tables of this schema already: cats. A schema loads into an empty database, and zoo is not. ' \
+                                    'To replace it: rails db:drop:animals db:create:animals db:schema:load:animals. To update it: rails db:migrate:animals'
+      )
+
+      # After USE, or over a connection of one's own, the commands would drop another database
+      allow(connection).to receive(:current_database).and_return('zoo_copy')
+      expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: cats\. A schema loads into an empty database, and zoo_copy is not\z/)
     end
   end
 
