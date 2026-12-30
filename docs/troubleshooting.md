@@ -46,6 +46,8 @@ rails db:drop db:create db:schema:load
 
 In an application with several databases that drops all of them. Name the one you mean, as the error message does: `rails db:drop:<name> db:create:<name> db:schema:load:<name>`.
 
+In development, `rails db:schema:load` also loads the test database. When that is the one with tables, the message names it, and its commands start with `RAILS_ENV=test`.
+
 To update the database you have, run `rails db:migrate` instead.
 
 ### A statement fails

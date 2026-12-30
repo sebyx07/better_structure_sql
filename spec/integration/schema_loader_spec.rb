@@ -146,7 +146,10 @@ RSpec.describe BetterStructureSql::SchemaLoader do
         INSERT INTO "schema_migrations" ("version") VALUES ('1');
       SQL
 
-      expect(load_error(file).message).to start_with('The database has tables of this schema already: users, Order. ')
+      # No commands: the tasks of Rails know nothing of this database
+      expect(load_error(file).message).to eq(
+        "The database has tables of this schema already: users, Order. A schema loads into an empty database, and #{connection.current_database} is not"
+      )
       expect(tables).to eq(%w[Order other schema_migrations users])
       expect(connection.select_value('SELECT count(*) FROM schema_migrations')).to eq(0)
     end

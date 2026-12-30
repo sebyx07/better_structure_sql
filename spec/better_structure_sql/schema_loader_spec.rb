@@ -18,7 +18,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
     allow(connection).to receive(:quote) { |value| "'#{value}'" }
     allow(connection).to receive(:select_value).with(/current_setting/).and_return('none')
     allow(connection).to receive(:select_value).with('SHOW client_encoding').and_return('UTF8')
-    allow(connection).to receive_messages(select_rows: [], data_sources: [], show_variable: 0, pool: ActiveRecord::Base.connection_pool)
+    allow(connection).to receive_messages(select_rows: [], data_sources: [], show_variable: 0, current_database: 'other', pool: ActiveRecord::Base.connection_pool)
   end
 
   after { FileUtils.rm_rf(temp_dir) }
@@ -299,13 +299,44 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       expect(described_class.rails_command(animals, 'db:drop')).to eq('rails db:drop:animals')
     end
 
+    it 'names the environment when it is another one: in development, Rails loads the test database too' do
+      configure(primary: 'shop')
+      live = ActiveRecord::Base.configurations.configs_for(env_name: 'production').first
+
+      expect(described_class.rails_command(live, 'db:drop', 'db:create')).to eq('RAILS_ENV=production rails db:drop db:create')
+    end
+
     it 'does so in the message about a database that has the tables already' do
       _, animals = configure(primary: 'shop', animals: 'zoo')
-      allow(connection).to receive_messages(pool: double(db_config: animals), select_rows: [%w[public cats]])
+      allow(connection).to receive_messages(pool: double(db_config: animals), current_database: 'zoo', select_rows: [%w[public cats]])
       allow(connection).to receive(:select_value).with('SELECT current_schema()').and_return('public')
       write('05_tables/a.sql', "CREATE TABLE IF NOT EXISTS cats (id int);\n")
 
-      expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: cats\. .*\(rails db:drop:animals db:create:animals db:schema:load:animals\)\. .*rails db:migrate:animals\z/)
+      expect { loader.load(schema_dir) }.to raise_error(
+        described_class::LoadError, 'The database has tables of this schema already: cats. A schema loads into an empty database, and zoo is not. ' \
+                                    'To replace it: rails db:drop:animals db:create:animals db:schema:load:animals. To update it: rails db:migrate:animals'
+      )
+
+      # After USE, or over a connection of one's own, the commands would drop another database
+      allow(connection).to receive(:current_database).and_return('zoo_copy')
+      expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: cats\. A schema loads into an empty database, and zoo_copy is not\z/)
+      elsewhere = ActiveRecord::DatabaseConfigurations::HashConfig.new('test', 'animals', { adapter: 'postgresql', database: 'zoo', host: 'elsewhere' })
+      allow(connection).to receive_messages(pool: double(db_config: elsewhere), current_database: 'zoo')
+      expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /and zoo is not\z/)
+    end
+
+    context 'when a file for MySQL creates a table in a second database' do
+      let(:adapter_name) { 'Mysql2' }
+
+      it 'hints at no command: it would drop the first one, which is not in the way' do
+        shop = configure(shop: 'shop').first # Not "primary", which Rails takes from DATABASE_URL
+        allow(connection).to receive_messages(pool: double(db_config: shop), current_database: 'shop', data_sources: ['users'], select_rows: [%w[archive users]])
+        write('05_tables/a.sql', "CREATE TABLE IF NOT EXISTS archive.users (id int);\n")
+        expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: archive\.users\. A schema loads into an empty database\z/)
+
+        write('05_tables/a.sql', "CREATE TABLE IF NOT EXISTS users (id int);\n")
+        expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: users\. .*To replace it: rails db:drop db:create db:schema:load\. To update it: rails db:migrate\z/)
+      end
     end
   end
 
