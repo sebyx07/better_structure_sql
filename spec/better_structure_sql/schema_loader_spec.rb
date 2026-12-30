@@ -320,6 +320,23 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       # After USE, or over a connection of one's own, the commands would drop another database
       allow(connection).to receive(:current_database).and_return('zoo_copy')
       expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: cats\. A schema loads into an empty database, and zoo_copy is not\z/)
+      elsewhere = ActiveRecord::DatabaseConfigurations::HashConfig.new('test', 'animals', { adapter: 'postgresql', database: 'zoo', host: 'elsewhere' })
+      allow(connection).to receive_messages(pool: double(db_config: elsewhere), current_database: 'zoo')
+      expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /and zoo is not\z/)
+    end
+
+    context 'when a file for MySQL creates a table in a second database' do
+      let(:adapter_name) { 'Mysql2' }
+
+      it 'hints at no command: it would drop the first one, which is not in the way' do
+        shop = configure(shop: 'shop').first # Not "primary", which Rails takes from DATABASE_URL
+        allow(connection).to receive_messages(pool: double(db_config: shop), current_database: 'shop', data_sources: ['users'], select_rows: [%w[archive users]])
+        write('05_tables/a.sql', "CREATE TABLE IF NOT EXISTS archive.users (id int);\n")
+        expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: archive\.users\. .*, and shop is not\z/)
+
+        write('05_tables/a.sql', "CREATE TABLE IF NOT EXISTS users (id int);\n")
+        expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: users\. .*To replace it: rails db:drop db:create db:schema:load\. To update it: rails db:migrate\z/)
+      end
     end
   end
 

@@ -259,12 +259,19 @@ module BetterStructureSql
       database = dialect == :sqlite ? db_config.database : connection.current_database
       message = "The database has tables of this schema already: #{existing.first(MAX_NAMED_TABLES).join(', ')}#{' ...' if existing.size > MAX_NAMED_TABLES}. " \
                 "A schema loads into an empty database, and #{database} is not"
-      # Rails' tasks go by the configuration. Over a connection to another database they would drop the wrong one
-      if ActiveRecord::Base.configurations.configs_for(env_name: db_config.env_name, name: db_config.name)&.database == database
+      if reached_by_tasks?(db_config, database, existing, dialect)
         message += ". To replace it: #{self.class.rails_command(db_config, 'db:drop', 'db:create', 'db:schema:load')}. " \
                    "To update it: #{self.class.rails_command(db_config, 'db:migrate')}"
       end
       raise LoadError, message
+    end
+
+    # Whether Rails' tasks drop the database with these tables. They go by the configuration, so it can be another one: over
+    # a connection of one's own, after USE, or when a file for MySQL creates a table in a second database
+    def reached_by_tasks?(db_config, database, tables, dialect)
+      configured = ActiveRecord::Base.configurations.configs_for(env_name: db_config.env_name, name: db_config.name)
+      configured&.configuration_hash == db_config.configuration_hash && configured.database == database &&
+        (dialect == :postgresql || tables.all? { |table| table.exclude?('.') || table.start_with?("#{database}.") })
     end
 
     # The statements that create a table after another one that may have made room for it: it has the name of the table in it
