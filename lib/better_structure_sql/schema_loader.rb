@@ -255,23 +255,23 @@ module BetterStructureSql
         end
       return if existing.empty?
 
-      db_config = connection.pool.db_config
-      database = dialect == :sqlite ? db_config.database : connection.current_database
       message = "The database has tables of this schema already: #{existing.first(MAX_NAMED_TABLES).join(', ')}#{' ...' if existing.size > MAX_NAMED_TABLES}. " \
-                "A schema loads into an empty database, and #{database} is not"
-      if reached_by_tasks?(db_config, database, existing, dialect)
-        message += ". To replace it: #{self.class.rails_command(db_config, 'db:drop', 'db:create', 'db:schema:load')}. " \
-                   "To update it: #{self.class.rails_command(db_config, 'db:migrate')}"
-      end
-      raise LoadError, message
+                'A schema loads into an empty database'
+      raise LoadError, message + way_out(connection, dialect, existing)
     end
 
-    # Whether Rails' tasks drop the database with these tables. They go by the configuration, so it can be another one: over
-    # a connection of one's own, after USE, or when a file for MySQL creates a table in a second database
-    def reached_by_tasks?(db_config, database, tables, dialect)
+    # The database in the way, unless a file for MySQL creates the tables in a second one, and the commands that replace or
+    # update it. Rails' tasks go by the configuration: over a connection of one's own, or after USE, they would drop another
+    def way_out(connection, dialect, tables)
+      db_config = connection.pool.db_config
+      database = dialect == :sqlite ? db_config.database : connection.current_database
+      return '' unless dialect == :postgresql || tables.all? { |table| table.exclude?('.') || table.start_with?("#{database}.") }
+
       configured = ActiveRecord::Base.configurations.configs_for(env_name: db_config.env_name, name: db_config.name)
-      configured&.configuration_hash == db_config.configuration_hash && configured.database == database &&
-        (dialect == :postgresql || tables.all? { |table| table.exclude?('.') || table.start_with?("#{database}.") })
+      return ", and #{database} is not" unless configured&.configuration_hash == db_config.configuration_hash && configured.database == database
+
+      ", and #{database} is not. To replace it: #{self.class.rails_command(db_config, 'db:drop', 'db:create', 'db:schema:load')}. " \
+        "To update it: #{self.class.rails_command(db_config, 'db:migrate')}"
     end
 
     # The statements that create a table after another one that may have made room for it: it has the name of the table in it

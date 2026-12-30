@@ -332,7 +332,7 @@ RSpec.describe BetterStructureSql::SchemaLoader do
         shop = configure(shop: 'shop').first # Not "primary", which Rails takes from DATABASE_URL
         allow(connection).to receive_messages(pool: double(db_config: shop), current_database: 'shop', data_sources: ['users'], select_rows: [%w[archive users]])
         write('05_tables/a.sql', "CREATE TABLE IF NOT EXISTS archive.users (id int);\n")
-        expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: archive\.users\. .*, and shop is not\z/)
+        expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: archive\.users\. A schema loads into an empty database\z/)
 
         write('05_tables/a.sql', "CREATE TABLE IF NOT EXISTS users (id int);\n")
         expect { loader.load(schema_dir) }.to raise_error(described_class::LoadError, /already: users\. .*To replace it: rails db:drop db:create db:schema:load\. To update it: rails db:migrate\z/)
