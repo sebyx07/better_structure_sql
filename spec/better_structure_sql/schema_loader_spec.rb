@@ -299,6 +299,13 @@ RSpec.describe BetterStructureSql::SchemaLoader do
       expect(described_class.rails_command(animals, 'db:drop')).to eq('rails db:drop:animals')
     end
 
+    it 'names the environment when it is another one: in development, Rails loads the test database too' do
+      configure(primary: 'shop')
+      live = ActiveRecord::Base.configurations.configs_for(env_name: 'production').first
+
+      expect(described_class.rails_command(live, 'db:drop', 'db:create')).to eq('RAILS_ENV=production rails db:drop db:create')
+    end
+
     it 'does so in the message about a database that has the tables already' do
       _, animals = configure(primary: 'shop', animals: 'zoo')
       allow(connection).to receive_messages(pool: double(db_config: animals), select_rows: [%w[public cats]])

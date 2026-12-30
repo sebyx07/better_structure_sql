@@ -149,14 +149,16 @@ module BetterStructureSql
       new.instance_eval { read_statements(sql_files(Rails.root.join(path)), dialect).size }
     end
 
-    # A command for one database. Without a name, db:drop drops every database of the environment
+    # A command for one database. Without a name, db:drop drops every database of the environment. In development, Rails
+    # also loads that of the test environment
     #
     # @param db_config [ActiveRecord::DatabaseConfigurations::DatabaseConfig]
     # @param tasks [Array<String>] For example "db:drop", "db:create", "db:schema:load"
     # @return [String] "rails db:drop db:create", or "rails db:drop:animals db:create:animals" next to other databases
     def self.rails_command(db_config, *tasks)
       only_one = ActiveRecord::Base.configurations.configs_for(env_name: db_config.env_name).map(&:database) == [db_config.database]
-      "rails #{tasks.map { |task| only_one ? task : "#{task}:#{db_config.name}" }.join(' ')}"
+      environment = "RAILS_ENV=#{db_config.env_name} " unless db_config.env_name == ActiveRecord::ConnectionHandling::DEFAULT_ENV.call
+      "#{environment}rails #{tasks.map { |task| only_one ? task : "#{task}:#{db_config.name}" }.join(' ')}"
     end
 
     # A hand-written file may lack the last ";". The first statement of the next file would then belong to it.
@@ -255,7 +257,7 @@ module BetterStructureSql
 
       db_config = connection.pool.db_config
       raise LoadError, "The database has tables of this schema already: #{existing.first(MAX_NAMED_TABLES).join(', ')}#{' ...' if existing.size > MAX_NAMED_TABLES}. " \
-                       "A schema loads into an empty database (#{self.class.rails_command(db_config, 'db:drop', 'db:create', 'db:schema:load')}). " \
+                       "A schema loads into an empty database, and #{db_config.database} is not (#{self.class.rails_command(db_config, 'db:drop', 'db:create', 'db:schema:load')}). " \
                        "To update this one, run #{self.class.rails_command(db_config, 'db:migrate')}"
     end
 
