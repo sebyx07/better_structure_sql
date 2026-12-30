@@ -112,7 +112,8 @@ module BetterStructureSql
         raise ZipError, 'Invalid ZIP archive: it is empty' if zip_binary.to_s.empty?
 
         begin
-          Zip::File.open_buffer(StringIO.new(zip_binary)).entries
+          # As bytes: in a string that Ruby takes for UTF-8, rubyzip would count characters
+          Zip::File.open_buffer(StringIO.new(zip_binary.b)).entries
         rescue StandardError => e
           # A truncated archive fails with whatever rubyzip's parser trips over, NoMethodError included
           raise ZipError, "Invalid ZIP archive: #{e.message}"
